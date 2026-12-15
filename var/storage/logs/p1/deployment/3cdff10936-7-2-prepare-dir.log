@@ -1,0 +1,6 @@
+$ sudo mkdir -p /opt/vvp-app && sudo chown $(id -u):$(id -g) /opt/vvp-app
+--- stdout ---
+
+--- stderr ---
+
+exit=0

@@ -1,0 +1,226 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, File, Form, Query, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from sqlalchemy import func, select
+
+from app.audit import record_audit
+from app.deps import CurrentUser, DbSession, ensure_project_access
+from app.environment.diff import compare_snapshots
+from app.environment.import_service import (
+    import_environment_report,
+    snapshot_to_dict,
+)
+from app.errors import ApiError
+from app.models import Customer, EnvironmentFact, EnvironmentProfile, EnvironmentSnapshot
+from app.storage.local import storage
+
+router = APIRouter(tags=["environment"])
+
+DOMAINS = ("cpu", "os", "lib", "container", "storage", "network", "security", "param", "external")
+
+
+class DiffRequest(BaseModel):
+    base_snapshot_id: int
+    target_snapshot_id: int
+
+
+@router.post("/projects/{project_id}/customers", status_code=201)
+def create_customer(project_id: int, payload: dict[str, Any], user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id, "delivery")
+    name = str(payload.get("name", "")).strip()
+    if not name:
+        raise ApiError("INVALID_FIELD", "客户名称不能为空", status_code=400)
+    customer = Customer(project_id=project_id, name=name, code=str(payload.get("code", ""))[:64])
+    session.add(customer)
+    record_audit(session, action="customer.create", user=user, project_id=project_id, object_type="customer", object_id=0, detail={"name": name})
+    session.commit()
+    return {"id": customer.id, "name": customer.name, "code": customer.code}
+
+
+@router.get("/projects/{project_id}/customers")
+def list_customers(project_id: int, user: CurrentUser, session: DbSession) -> list[dict]:
+    ensure_project_access(session, user, project_id)
+    rows = session.scalars(select(Customer).where(Customer.project_id == project_id).order_by(Customer.id)).all()
+    return [{"id": c.id, "name": c.name, "code": c.code} for c in rows]
+
+
+@router.post("/projects/{project_id}/environment-reports/import", status_code=201)
+async def import_report(
+    project_id: int,
+    user: CurrentUser,
+    session: DbSession,
+    file: UploadFile = File(...),
+    customer_id: int | None = Form(default=None),
+    host_alias: str | None = Form(default=None),
+) -> dict:
+    ensure_project_access(session, user, project_id, "delivery")
+    raw = await file.read()
+    project = ensure_project_access(session, user, project_id, "delivery")
+    snapshot, duplicate = import_environment_report(
+        session,
+        project=project,
+        user=user,
+        raw=raw,
+        filename=file.filename or "report.json",
+        customer_id=customer_id,
+        host_alias=host_alias,
+    )
+    record_audit(
+        session,
+        action="environment.import" + (".duplicate" if duplicate else ""),
+        user=user,
+        project_id=project_id,
+        object_type="environment_snapshot",
+        object_id=snapshot.id,
+        detail={"report_id": snapshot.report_id, "duplicate": duplicate},
+    )
+    session.commit()
+    data = snapshot_to_dict(snapshot)
+    data["duplicate"] = duplicate
+    return data
+
+
+@router.get("/projects/{project_id}/environment-profiles")
+def list_profiles(project_id: int, user: CurrentUser, session: DbSession) -> list[dict]:
+    ensure_project_access(session, user, project_id)
+    rows = session.execute(
+        select(EnvironmentProfile, Customer, func.count(EnvironmentSnapshot.id))
+        .join(Customer, Customer.id == EnvironmentProfile.customer_id)
+        .outerjoin(EnvironmentSnapshot, EnvironmentSnapshot.profile_id == EnvironmentProfile.id)
+        .where(EnvironmentProfile.project_id == project_id)
+        .group_by(EnvironmentProfile.id, Customer.id)
+        .order_by(EnvironmentProfile.id)
+    ).all()
+    return [
+        {
+            "id": p.id,
+            "host_alias": p.host_alias,
+            "description": p.description,
+            "customer": {"id": c.id, "name": c.name},
+            "snapshot_count": count,
+        }
+        for p, c, count in rows
+    ]
+
+
+@router.get("/projects/{project_id}/environment-profiles/{profile_id}")
+def get_profile(project_id: int, profile_id: int, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id)
+    profile = session.get(EnvironmentProfile, profile_id)
+    if profile is None or profile.project_id != project_id:
+        raise ApiError("NOT_FOUND", "环境档案不存在", status_code=404)
+    snapshots = session.scalars(
+        select(EnvironmentSnapshot)
+        .where(EnvironmentSnapshot.profile_id == profile_id)
+        .order_by(EnvironmentSnapshot.collected_at.desc())
+    ).all()
+    return {
+        "id": profile.id,
+        "host_alias": profile.host_alias,
+        "description": profile.description,
+        "customer_id": profile.customer_id,
+        "snapshots": [snapshot_to_dict(s) for s in snapshots],
+    }
+
+
+@router.get("/projects/{project_id}/environment-profiles/{profile_id}/snapshots")
+def list_profile_snapshots(project_id: int, profile_id: int, user: CurrentUser, session: DbSession) -> list[dict]:
+    ensure_project_access(session, user, project_id)
+    rows = session.scalars(
+        select(EnvironmentSnapshot)
+        .where(EnvironmentSnapshot.profile_id == profile_id, EnvironmentSnapshot.project_id == project_id)
+        .order_by(EnvironmentSnapshot.collected_at.desc())
+    ).all()
+    return [snapshot_to_dict(s) for s in rows]
+
+
+@router.get("/projects/{project_id}/environment-snapshots/{snapshot_id}")
+def get_snapshot(
+    project_id: int,
+    snapshot_id: int,
+    user: CurrentUser,
+    session: DbSession,
+    domain: str | None = None,
+    status: str | None = None,
+    q: str | None = None,
+    include_facts: bool = Query(default=True),
+) -> dict:
+    ensure_project_access(session, user, project_id)
+    snapshot = session.get(EnvironmentSnapshot, snapshot_id)
+    if snapshot is None or snapshot.project_id != project_id:
+        raise ApiError("NOT_FOUND", "环境快照不存在", status_code=404)
+    facts: list[EnvironmentFact] = []
+    if include_facts:
+        stmt = select(EnvironmentFact).where(EnvironmentFact.snapshot_id == snapshot_id)
+        if domain:
+            if domain not in DOMAINS:
+                raise ApiError("INVALID_FIELD", f"未知信息域: {domain}", status_code=400)
+            stmt = stmt.where(EnvironmentFact.fact_key.like(f"{domain}.%"))
+        if status:
+            stmt = stmt.where(EnvironmentFact.status == status)
+        if q:
+            like = f"%{q}%"
+            stmt = stmt.where((EnvironmentFact.fact_key.like(like)) | (EnvironmentFact.subject_id.like(like)))
+        facts = list(session.scalars(stmt.order_by(EnvironmentFact.fact_key)).all())
+    return snapshot_to_dict(snapshot, include_facts=include_facts, facts=facts)
+
+
+@router.get("/projects/{project_id}/environment-snapshots/{snapshot_id}/raw")
+def download_raw_report(project_id: int, snapshot_id: int, user: CurrentUser, session: DbSession):
+    ensure_project_access(session, user, project_id)
+    snapshot = session.get(EnvironmentSnapshot, snapshot_id)
+    if snapshot is None or snapshot.project_id != project_id or not snapshot.raw_path:
+        raise ApiError("NOT_FOUND", "原始报告不存在", status_code=404)
+    path = storage.object_path(snapshot.raw_path)
+    if not path.is_file():
+        raise ApiError("NOT_FOUND", "原始报告文件缺失", status_code=404)
+    return FileResponse(path, media_type="application/json", filename=f"{snapshot.report_id}.json")
+
+
+@router.post("/projects/{project_id}/environment-diffs")
+def diff_snapshots(project_id: int, payload: DiffRequest, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id)
+    base = session.get(EnvironmentSnapshot, payload.base_snapshot_id)
+    target = session.get(EnvironmentSnapshot, payload.target_snapshot_id)
+    if base is None or target is None or base.project_id != project_id or target.project_id != project_id:
+        raise ApiError("NOT_FOUND", "快照不存在", status_code=404)
+    if base.id == target.id:
+        raise ApiError("INVALID_REQUEST", "请选择两个不同快照", status_code=400)
+    result = compare_snapshots(session, base, target)
+    record_audit(
+        session,
+        action="environment.diff",
+        user=user,
+        project_id=project_id,
+        object_type="environment_snapshot",
+        object_id=f"{base.id}->{target.id}",
+        detail=result["summary"],
+    )
+    session.commit()
+    return result
+
+
+@router.get("/projects/{project_id}/environment-snapshots")
+def list_snapshots(
+    project_id: int,
+    user: CurrentUser,
+    session: DbSession,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=200),
+) -> dict:
+    ensure_project_access(session, user, project_id)
+    total = session.scalar(
+        select(func.count(EnvironmentSnapshot.id)).where(EnvironmentSnapshot.project_id == project_id)
+    )
+    rows = session.scalars(
+        select(EnvironmentSnapshot)
+        .where(EnvironmentSnapshot.project_id == project_id)
+        .order_by(EnvironmentSnapshot.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    return {"items": [snapshot_to_dict(s) for s in rows], "total": total or 0, "page": page, "page_size": page_size}

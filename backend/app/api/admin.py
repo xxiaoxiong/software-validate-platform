@@ -1,0 +1,367 @@
+"""系统管理、执行节点、审计、资源、预览授权与兼容性矩阵。"""
+from __future__ import annotations
+
+import secrets
+from typing import Any
+
+from fastapi import APIRouter, Query, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+
+from app.audit import record_audit
+from app.config import get_settings
+from app.deps import CurrentUser, DbSession, ensure_project_access, require_admin
+from app.errors import ApiError
+from app.jobs.queue import enqueue
+from app.models import (
+    Artifact,
+    AuditLog,
+    CompatibilityRun,
+    Customer,
+    DeploymentRun,
+    EnvironmentProfile,
+    EnvironmentSnapshot,
+    ExecutionNode,
+    Job,
+    PreviewSession,
+    Product,
+    Report,
+    Reservation,
+    Sandbox,
+    utcnow,
+)
+from app.security import seal_secret, token_hash
+
+router = APIRouter(tags=["admin"])
+
+
+class NodeCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    endpoint: str = Field(min_length=1, max_length=256, description="unix:///run/vvp/agent.sock 或 tcp://host:port")
+    kind: str = "host-agent"
+    agent_token: str = Field(default="", max_length=256, description="节点侧 Agent Bearer token（tcp:// 必填）")
+    notes: str = ""
+
+
+@router.get("/dashboard")
+def dashboard(user: CurrentUser, session: DbSession, project_id: int | None = None) -> dict[str, Any]:
+    if project_id is not None:
+        ensure_project_access(session, user, project_id)
+        project_filter = project_id
+    else:
+        project_filter = None
+
+    def count(model, **filters):
+        stmt = select(func.count()).select_from(model)
+        for key, value in filters.items():
+            stmt = stmt.where(getattr(model, key) == value)
+        if project_filter is not None and hasattr(model, "project_id"):
+            stmt = stmt.where(model.project_id == project_filter)
+        return session.scalar(stmt) or 0
+
+    recent_reports = session.scalars(
+        select(Report).where(*( [Report.project_id == project_filter] if project_filter else [] )).order_by(Report.id.desc()).limit(5)
+    ).all()
+    failed_jobs = session.scalars(
+        select(Job)
+        .where(Job.status.in_(("FAILED", "TIMED_OUT", "NEEDS_MANUAL_RECOVERY")))
+        .order_by(Job.id.desc())
+        .limit(5)
+    ).all()
+    queue_depth = session.scalar(select(func.count(Job.id)).where(Job.status.in_(("QUEUED", "CLAIMED", "RUNNING")))) or 0
+    return {
+        "counts": {
+            "customers": count(Customer),
+            "environment_profiles": count(EnvironmentProfile),
+            "snapshots": count(EnvironmentSnapshot),
+            "products": count(Product),
+            "artifacts": count(Artifact),
+            "sandboxes": count(Sandbox),
+            "deployment_runs": count(DeploymentRun),
+            "reports": count(Report),
+        },
+        "sandbox_states": {
+            state: session.scalar(
+                select(func.count(Sandbox.id)).where(
+                    *( [Sandbox.project_id == project_filter] if project_filter else [] ),
+                    Sandbox.state == state,
+                )
+            )
+            or 0
+            for state in ("CREATING", "RUNNING", "STOPPED", "ERROR", "DELETED")
+        },
+        "reservations": {
+            "vcpu": session.scalar(select(func.coalesce(func.sum(Reservation.vcpu), 0)).where(Reservation.state == "RESERVED")) or 0,
+            "memory_mb": session.scalar(select(func.coalesce(func.sum(Reservation.memory_mb), 0)).where(Reservation.state == "RESERVED")) or 0,
+            "disk_gb": session.scalar(select(func.coalesce(func.sum(Reservation.disk_gb), 0)).where(Reservation.state == "RESERVED")) or 0,
+        },
+        "queue_depth": queue_depth,
+        "recent_reports": [
+            {"id": r.id, "title": r.title, "verdict": r.verdict, "created_at": r.created_at.isoformat()}
+            for r in recent_reports
+        ],
+        "recent_failures": [
+            {"id": j.id, "type": j.type, "status": j.status, "error": j.error} for j in failed_jobs
+        ],
+    }
+
+
+@router.get("/execution-nodes")
+def list_nodes(user: CurrentUser, session: DbSession) -> list[dict]:
+    require_admin(user)
+    rows = session.scalars(select(ExecutionNode).order_by(ExecutionNode.id)).all()
+    return [_node_to_dict(node) for node in rows]
+
+
+def _node_to_dict(node: ExecutionNode) -> dict:
+    caps = dict(node.capabilities or {})
+    caps.pop("agent_token", None)
+    caps.pop("agent_token_sealed", None)
+    return {
+        "id": node.id,
+        "name": node.name,
+        "kind": node.kind,
+        "endpoint": node.endpoint,
+        "arch": node.arch,
+        "status": node.status,
+        "enabled": node.enabled,
+        "capabilities": caps,
+        "last_seen_at": node.last_seen_at.isoformat() if node.last_seen_at else None,
+        "notes": node.notes,
+    }
+
+
+@router.post("/execution-nodes", status_code=201)
+def create_node(payload: NodeCreate, user: CurrentUser, session: DbSession) -> dict:
+    require_admin(user)
+    if payload.endpoint.startswith("tcp://") and len(payload.agent_token) < 16:
+        raise ApiError("AGENT_TOKEN_REQUIRED", "tcp:// 节点必须提供至少 16 字符的 Agent Bearer token", status_code=400)
+    token = secrets.token_urlsafe(32)
+    capabilities: dict[str, Any] = {"arch": "", "kvm": False, "tcg_arches": []}
+    if payload.agent_token:
+        capabilities["agent_token_sealed"] = seal_secret(payload.agent_token)
+    node = ExecutionNode(
+        name=payload.name,
+        kind=payload.kind,
+        endpoint=payload.endpoint,
+        token_hash=token_hash(token),
+        capabilities=capabilities,
+        status="UNKNOWN",
+        notes=payload.notes,
+    )
+    session.add(node)
+    session.flush()
+    record_audit(session, action="node.create", user=user, object_type="execution_node", object_id=node.id)
+    session.commit()
+    data = _node_to_dict(node)
+    data["node_token"] = token  # 平台签发给该节点的心跳/回调令牌，仅此一次返回明文
+    return data
+
+
+@router.post("/execution-nodes/{node_id}/sync")
+def sync_node(node_id: int, user: CurrentUser, session: DbSession) -> dict:
+    require_admin(user)
+    node = session.get(ExecutionNode, node_id)
+    if node is None:
+        raise ApiError("NOT_FOUND", "执行节点不存在", status_code=404)
+    from app.sandbox.agent_client import HostAgentClient
+
+    client = HostAgentClient(node)
+    info = client.node_info()
+    caps = dict(node.capabilities or {})
+    for key, value in info.items():
+        if key in {"domains", "networks", "collected_at"}:
+            continue
+        caps[key] = value
+    caps["arch"] = str(info.get("arch", ""))
+    caps["kvm"] = bool(info.get("kvm_available"))
+    # 允许清单来自 Agent /v1/capabilities（真实查询宿主/QEMU 能力），
+    # 用于兼容性引擎与复现计划，禁止在前端或计划里写死可用基线与型号。
+    report = client.capabilities()
+    caps["allowed_arch"] = [str(a) for a in report.get("allowed_arch", [])]
+    caps["allowed_virt"] = [str(v) for v in report.get("allowed_virt", [])]
+    caps["allowed_cpu_baselines"] = sorted(str(b) for b in report.get("allowed_cpu_baselines", []))
+    caps["allowed_cpu_models"] = sorted(str(m) for m in report.get("allowed_cpu_models", []))
+    caps["allowed_images"] = [str(i) for i in report.get("allowed_images", [])]
+    caps["max_domains"] = int(report.get("max_domains") or info.get("max_domains") or 6)
+    caps["max_vcpu"] = int(report.get("max_vcpu") or info.get("logical_cpus") or 4)
+    caps["max_memory_mib"] = int(report.get("max_memory_mib") or info.get("mem_total_mib") or 8192)
+    caps["max_disk_gib"] = int(report.get("max_disk_gib") or 0)
+    caps["relay_port_range"] = [int(p) for p in report.get("relay_port_range", [])]
+    caps["max_relays_per_domain"] = int(report.get("max_relays_per_domain") or 0)
+    caps["guest_ssh_port"] = int(report.get("guest_ssh_port") or 22)
+    tcg_arches = caps["allowed_arch"] if "tcg" in caps["allowed_virt"] else []
+    caps["tcg_arches"] = tcg_arches
+    caps["limits"] = {
+        "max_vcpu": caps["max_vcpu"],
+        "max_memory_mb": caps["max_memory_mib"],
+        "max_domains": caps["max_domains"],
+    }
+    caps["capabilities_synced_at"] = utcnow().isoformat()
+    node.capabilities = caps
+    node.arch = caps.get("arch", node.arch)
+    node.status = "ONLINE"
+    node.last_seen_at = utcnow()
+    record_audit(session, action="node.sync", user=user, object_type="execution_node", object_id=node.id, detail={"kvm": caps.get("kvm"), "arch": caps["arch"]})
+    session.commit()
+    return _node_to_dict(node)
+
+
+@router.post("/execution-nodes/{node_id}/reconcile", status_code=202)
+def reconcile(node_id: int, user: CurrentUser, session: DbSession) -> dict:
+    require_admin(user)
+    node = session.get(ExecutionNode, node_id)
+    if node is None:
+        raise ApiError("NOT_FOUND", "执行节点不存在", status_code=404)
+    job, created = enqueue(
+        session,
+        project_id=session.scalar(select(func.min(__import__("app.models", fromlist=["Project"]).Project.id))),
+        type="node.reconcile",
+        payload={"node_id": node.id},
+        created_by=user.id,
+        idempotency_key=f"node.reconcile:{node.id}:{utcnow().timestamp():.0f}",
+        timeout_seconds=600,
+        priority=150,
+    )
+    session.commit()
+    return {"job_id": job.id, "duplicate": not created}
+
+
+@router.get("/projects/{project_id}/resources")
+def project_resources(project_id: int, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id)
+    rows = session.execute(
+        select(Reservation.state, func.count(Reservation.id), func.coalesce(func.sum(Reservation.vcpu), 0), func.coalesce(func.sum(Reservation.memory_mb), 0), func.coalesce(func.sum(Reservation.disk_gb), 0))
+        .where(Reservation.project_id == project_id)
+        .group_by(Reservation.state)
+    ).all()
+    nodes = session.scalars(select(ExecutionNode).where(ExecutionNode.enabled.is_(True))).all()
+    return {
+        "reservations": [
+            {"state": r[0], "count": r[1], "vcpu": r[2], "memory_mb": r[3], "disk_gb": r[4]} for r in rows
+        ],
+        "nodes": [
+            {
+                "id": n.id,
+                "name": n.name,
+                "status": n.status,
+                "arch": n.arch,
+                "capabilities": {k: v for k, v in (n.capabilities or {}).items() if k != "agent_token"},
+            }
+            for n in nodes
+        ],
+    }
+
+
+@router.get("/projects/{project_id}/audit-logs")
+def audit_logs(
+    project_id: int,
+    user: CurrentUser,
+    session: DbSession,
+    action: str | None = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+) -> dict:
+    ensure_project_access(session, user, project_id, "delivery")
+    stmt = select(AuditLog).where((AuditLog.project_id == project_id) | (AuditLog.project_id.is_(None)))
+    count_stmt = select(func.count(AuditLog.id)).where((AuditLog.project_id == project_id) | (AuditLog.project_id.is_(None)))
+    if action:
+        stmt = stmt.where(AuditLog.action == action)
+        count_stmt = count_stmt.where(AuditLog.action == action)
+    total = session.scalar(count_stmt) or 0
+    rows = session.scalars(
+        stmt.order_by(AuditLog.id.desc()).offset((page - 1) * page_size).limit(page_size)
+    ).all()
+    return {
+        "items": [
+            {
+                "id": a.id,
+                "username": a.username,
+                "action": a.action,
+                "object_type": a.object_type,
+                "object_id": a.object_id,
+                "detail": a.detail,
+                "created_at": a.created_at.isoformat(),
+            }
+            for a in rows
+        ],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
+
+
+@router.post("/system/reap", status_code=202)
+def trigger_reap(user: CurrentUser, session: DbSession) -> dict:
+    require_admin(user)
+    project_id = session.scalar(select(func.min(Product.project_id)))
+    if project_id is None:
+        raise ApiError("NO_PROJECT", "尚无项目，无法创建清理任务", status_code=409)
+    job, created = enqueue(
+        session,
+        project_id=project_id,
+        type="sandbox.reap",
+        payload={},
+        created_by=user.id,
+        idempotency_key=f"sandbox.reap:{utcnow().timestamp():.0f}",
+        timeout_seconds=1800,
+        priority=150,
+    )
+    session.commit()
+    return {"job_id": job.id, "duplicate": not created}
+
+
+@router.get("/preview/authorize")
+def preview_authorize(token: str, session: DbSession) -> Response:
+    """Nginx auth_request 子请求：校验预览令牌并返回上游 relay 地址。"""
+    settings = get_settings()
+    preview = session.scalar(select(PreviewSession).where(PreviewSession.token_hash == token_hash(token)))
+    if preview is None or preview.state != "ACTIVE":
+        raise ApiError("PREVIEW_DENIED", "预览链接无效或已撤销", status_code=403)
+    if preview.expires_at and preview.expires_at < utcnow():
+        preview.state = "EXPIRED"
+        session.commit()
+        raise ApiError("PREVIEW_EXPIRED", "预览链接已过期", status_code=403)
+    sandbox = session.get(Sandbox, preview.sandbox_id)
+    if sandbox is None or sandbox.state != "RUNNING":
+        raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，预览已关闭", status_code=403)
+    preview.last_access_at = utcnow()
+    session.commit()
+    upstream = f"{settings.preview_backend_host}:{preview.relay_port}"
+    return Response(
+        status_code=200,
+        headers={
+            "X-Preview-Upstream": upstream,
+            "X-Preview-Sandbox": str(preview.sandbox_id),
+        },
+    )
+
+
+@router.get("/projects/{project_id}/compatibility-matrix")
+def compatibility_matrix(project_id: int, user: CurrentUser, session: DbSession) -> dict:
+    """兼容性矩阵：按产品版本/制品/环境组合/后端显示已验证、未验证、失败、条件通过。"""
+    ensure_project_access(session, user, project_id)
+    rows = session.execute(
+        select(CompatibilityRun, EnvironmentSnapshot, Artifact)
+        .join(EnvironmentSnapshot, EnvironmentSnapshot.id == CompatibilityRun.snapshot_id)
+        .outerjoin(Artifact, Artifact.id == CompatibilityRun.artifact_id)
+        .where(CompatibilityRun.project_id == project_id)
+        .order_by(CompatibilityRun.id.desc())
+    ).all()
+    entries = []
+    for run, snapshot, artifact in rows:
+        summary = run.summary or {}
+        entries.append(
+            {
+                "compatibility_run_id": run.id,
+                "product_version_id": run.product_version_id,
+                "artifact": artifact.name if artifact else "",
+                "artifact_arch": artifact.arch if artifact else "",
+                "environment": snapshot.anonymous_host_alias,
+                "target_arch": (snapshot.summary or {}).get("key_facts", {}).get("cpu.arch", {}).get("value", ""),
+                "conclusion": summary.get("conclusion", "UNKNOWN"),
+                "counts": summary.get("counts", {}),
+                "created_at": run.created_at.isoformat(),
+            }
+        )
+    return {"entries": entries, "note": "矩阵仅反映已执行的静态预检；真实部署与人工验收结论见报告"}

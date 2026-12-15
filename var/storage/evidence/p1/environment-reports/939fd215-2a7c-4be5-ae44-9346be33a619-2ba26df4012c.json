@@ -1,0 +1,1169 @@
+{
+  "schema_version": "1.0",
+  "report_id": "939fd215-2a7c-4be5-ae44-9346be33a619",
+  "tool": {
+    "name": "vvp-collector",
+    "version": "0.1.0"
+  },
+  "collected_at": "2026-12-15T01:26:13Z",
+  "mode": "basic",
+  "host": {
+    "anonymous_alias": "guest-vvp-63-4b45c0",
+    "hostname_sha256": "e75e1e4f4a191f6e2d93ba6c7d92002886331bda0d9241153cb512304087e75b",
+    "arch": "x86_64",
+    "kernel_release": "5.15.0-208-generic",
+    "os_name": "Ubuntu",
+    "os_version": "22.04",
+    "collected_by": "vvp"
+  },
+  "authorization": {
+    "declared_by": "未声明",
+    "scope": [
+      "只读采集 /proc /sys /etc/os-release 等标准配置"
+    ],
+    "deep_mode_authorized": false,
+    "notes": "offline=true os=x86_64|Ubuntu|22.04"
+  },
+  "facts": [
+    {
+      "fact_key": "os.name",
+      "scope": "host",
+      "value": "Ubuntu",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/etc/os-release",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.id",
+      "scope": "host",
+      "value": "ubuntu",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/etc/os-release",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.version_id",
+      "scope": "host",
+      "value": "22.04",
+      "value_type": "version",
+      "status": "COLLECTED",
+      "source": "/etc/os-release",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.pretty_name",
+      "scope": "host",
+      "value": "Ubuntu 22.04.5 LTS",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/etc/os-release",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.version",
+      "scope": "host",
+      "value": "22.04.5 LTS (Jammy Jellyfish)",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/etc/os-release",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.kernel_release",
+      "scope": "host",
+      "value": "5.15.0-208-generic",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "uname -r",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.kernel_version",
+      "scope": "host",
+      "value": "Linux version 5.15.0-208-generic (buildd@lcy02-amd64-015) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #218-Ubuntu SMP Wed Dec 2 18:48:38 UTC 2026",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/version",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.package_manager",
+      "scope": "host",
+      "value": "dpkg/apt",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "包管理器可执行文件",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.systemd",
+      "scope": "host",
+      "value": "249",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "systemctl --version",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.cgroup_mode",
+      "scope": "host",
+      "value": "v2",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "statfs /sys/fs/cgroup",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.namespaces",
+      "scope": "host",
+      "value": [
+        "cgroup",
+        "ipc",
+        "mnt",
+        "net",
+        "pid",
+        "pid_for_children",
+        "time",
+        "time_for_children",
+        "user",
+        "uts"
+      ],
+      "value_type": "array",
+      "status": "COLLECTED",
+      "source": "/proc/self/ns",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.kernel_capabilities",
+      "scope": "host",
+      "value": {
+        "ext4": true,
+        "max_user_namespaces": "3666",
+        "nfs": false,
+        "overlayfs": false,
+        "unprivileged_userns_clone": "1",
+        "xfs": false
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "/proc/filesystems, /proc/sys",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.kernel_modules",
+      "scope": "host",
+      "value": [
+        {
+          "loaded": false,
+          "name": "br_netfilter"
+        },
+        {
+          "loaded": false,
+          "name": "ext4"
+        },
+        {
+          "loaded": true,
+          "name": "ip_tables"
+        },
+        {
+          "loaded": false,
+          "name": "kvm"
+        },
+        {
+          "loaded": false,
+          "name": "kvm_amd"
+        },
+        {
+          "loaded": false,
+          "name": "kvm_intel"
+        },
+        {
+          "loaded": false,
+          "name": "nf_conntrack"
+        },
+        {
+          "loaded": false,
+          "name": "nfs"
+        },
+        {
+          "loaded": false,
+          "name": "overlay"
+        },
+        {
+          "loaded": false,
+          "name": "vxlan"
+        },
+        {
+          "loaded": false,
+          "name": "xfs"
+        }
+      ],
+      "value_type": "array",
+      "status": "COLLECTED",
+      "source": "/proc/modules",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.uptime_seconds",
+      "scope": "host",
+      "value": 24,
+      "value_type": "integer",
+      "unit": "s",
+      "status": "COLLECTED",
+      "source": "/proc/uptime",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.arch",
+      "scope": "host",
+      "value": "x86_64",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "runtime.GOARCH/uname",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.vendor",
+      "scope": "host",
+      "value": "GenuineIntel",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/cpuinfo",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.model",
+      "scope": "host",
+      "value": "Common KVM processor",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/cpuinfo",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.logical_count",
+      "scope": "host",
+      "value": 1,
+      "value_type": "integer",
+      "unit": "count",
+      "status": "COLLECTED",
+      "source": "/proc/cpuinfo",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.physical_count",
+      "scope": "host",
+      "value": 1,
+      "value_type": "integer",
+      "unit": "count",
+      "status": "COLLECTED",
+      "source": "/proc/cpuinfo core id",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.flags",
+      "scope": "host",
+      "value": [
+        "fpu",
+        "vme",
+        "de",
+        "pse",
+        "tsc",
+        "msr",
+        "pae",
+        "mce",
+        "cx8",
+        "apic",
+        "sep",
+        "mtrr",
+        "pge",
+        "mca",
+        "cmov",
+        "pat",
+        "pse36",
+        "clflush",
+        "mmx",
+        "fxsr",
+        "sse",
+        "sse2",
+        "syscall",
+        "nx",
+        "lm",
+        "constant_tsc",
+        "nopl",
+        "xtopology",
+        "cpuid",
+        "tsc_known_freq",
+        "pni",
+        "ssse3",
+        "fma",
+        "cx16",
+        "sse4_1",
+        "sse4_2",
+        "x2apic",
+        "movbe",
+        "popcnt",
+        "xsave",
+        "avx",
+        "f16c",
+        "hypervisor",
+        "cpuid_fault",
+        "pti",
+        "bmi1",
+        "avx2",
+        "bmi2"
+      ],
+      "value_type": "array",
+      "status": "COLLECTED",
+      "source": "/proc/cpuinfo",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.topology",
+      "scope": "host",
+      "value": {
+        "sockets": 1,
+        "threads_per_core": 1
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "/sys/devices/system/cpu",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.virtualization",
+      "scope": "host",
+      "value": {
+        "hints": [
+          "hypervisor",
+          "kvm"
+        ],
+        "hypervisor": true
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "/proc/cpuinfo",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "mem.total_kb",
+      "scope": "host",
+      "value": 980296,
+      "value_type": "integer",
+      "unit": "KiB",
+      "status": "COLLECTED",
+      "source": "/proc/meminfo",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "mem.available_kb",
+      "scope": "host",
+      "value": 623892,
+      "value_type": "integer",
+      "unit": "KiB",
+      "status": "COLLECTED",
+      "source": "/proc/meminfo",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "mem.swap_total_kb",
+      "scope": "host",
+      "value": 0,
+      "value_type": "integer",
+      "unit": "KiB",
+      "status": "COLLECTED",
+      "source": "/proc/meminfo",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "lib.glibc",
+      "scope": "host",
+      "value": "2.35",
+      "value_type": "version",
+      "status": "COLLECTED",
+      "source": "/lib/x86_64-linux-gnu/libc.so.6 符号版本",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "lib.musl",
+      "scope": "host",
+      "status": "NOT_PRESENT",
+      "source": "ld-musl",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "lib.libstdcpp",
+      "scope": "host",
+      "value": "3.4.30",
+      "value_type": "version",
+      "status": "COLLECTED",
+      "source": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6 符号版本",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "lib.openssl",
+      "scope": "host",
+      "value": "3.0.2",
+      "value_type": "version",
+      "status": "COLLECTED",
+      "source": "openssl version",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "lib.dynamic_linker",
+      "scope": "host",
+      "value": "/lib64/ld-linux-x86-64.so.2",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "文件存在性",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "lib.runtime.python3",
+      "scope": "host",
+      "value": "3.10.12",
+      "value_type": "version",
+      "status": "COLLECTED",
+      "source": "python3",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "lib.runtime.java",
+      "scope": "host",
+      "status": "NOT_PRESENT",
+      "source": "java",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "lib.runtime.node",
+      "scope": "host",
+      "status": "NOT_PRESENT",
+      "source": "node",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "container.docker.present",
+      "scope": "host",
+      "value": false,
+      "value_type": "boolean",
+      "status": "COLLECTED",
+      "source": "command -v docker",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "container.docker.version",
+      "scope": "host",
+      "status": "NOT_PRESENT",
+      "source": "docker",
+      "collected_at": "2026-12-15T01:26:13Z",
+      "note": "未安装 docker"
+    },
+    {
+      "fact_key": "container.containerd.version",
+      "scope": "host",
+      "status": "NOT_PRESENT",
+      "source": "containerd",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "container.runc.version",
+      "scope": "host",
+      "status": "NOT_PRESENT",
+      "source": "runc",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./.fs",
+      "scope": "host",
+      "value": "ext4",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/mounts",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./.mount_options",
+      "scope": "host",
+      "value": [
+        "rw",
+        "relatime",
+        "discard",
+        "errors=remount-ro"
+      ],
+      "value_type": "array",
+      "status": "COLLECTED",
+      "source": "/proc/mounts",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./.free_bytes",
+      "scope": "host",
+      "value": 6428418048,
+      "value_type": "bytes",
+      "unit": "B",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./.total_bytes",
+      "scope": "host",
+      "value": 8132173824,
+      "value_type": "bytes",
+      "unit": "B",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./.inodes_free",
+      "scope": "host",
+      "value": 957844,
+      "value_type": "integer",
+      "unit": "count",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./.writable",
+      "scope": "host",
+      "value": false,
+      "value_type": "boolean",
+      "status": "COLLECTED",
+      "source": "临时文件创建探测",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./tmp.fs",
+      "scope": "host",
+      "value": "ext4",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/mounts",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./tmp.mount_options",
+      "scope": "host",
+      "value": [
+        "rw",
+        "relatime",
+        "discard",
+        "errors=remount-ro"
+      ],
+      "value_type": "array",
+      "status": "COLLECTED",
+      "source": "/proc/mounts",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./tmp.free_bytes",
+      "scope": "host",
+      "value": 6428418048,
+      "value_type": "bytes",
+      "unit": "B",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./tmp.total_bytes",
+      "scope": "host",
+      "value": 8132173824,
+      "value_type": "bytes",
+      "unit": "B",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./tmp.inodes_free",
+      "scope": "host",
+      "value": 957844,
+      "value_type": "integer",
+      "unit": "count",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./tmp.writable",
+      "scope": "host",
+      "value": true,
+      "value_type": "boolean",
+      "status": "COLLECTED",
+      "source": "临时文件创建探测",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./var.fs",
+      "scope": "host",
+      "value": "ext4",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/mounts",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./var.mount_options",
+      "scope": "host",
+      "value": [
+        "rw",
+        "relatime",
+        "discard",
+        "errors=remount-ro"
+      ],
+      "value_type": "array",
+      "status": "COLLECTED",
+      "source": "/proc/mounts",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./var.free_bytes",
+      "scope": "host",
+      "value": 6428418048,
+      "value_type": "bytes",
+      "unit": "B",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./var.total_bytes",
+      "scope": "host",
+      "value": 8132173824,
+      "value_type": "bytes",
+      "unit": "B",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./var.inodes_free",
+      "scope": "host",
+      "value": 957844,
+      "value_type": "integer",
+      "unit": "count",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./var.writable",
+      "scope": "host",
+      "value": false,
+      "value_type": "boolean",
+      "status": "COLLECTED",
+      "source": "临时文件创建探测",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./dev/shm.fs",
+      "scope": "host",
+      "value": "tmpfs",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/mounts",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./dev/shm.mount_options",
+      "scope": "host",
+      "value": [
+        "rw",
+        "nosuid",
+        "nodev",
+        "inode64"
+      ],
+      "value_type": "array",
+      "status": "COLLECTED",
+      "source": "/proc/mounts",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./dev/shm.free_bytes",
+      "scope": "host",
+      "value": 501911552,
+      "value_type": "bytes",
+      "unit": "B",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./dev/shm.total_bytes",
+      "scope": "host",
+      "value": 501911552,
+      "value_type": "bytes",
+      "unit": "B",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./dev/shm.inodes_free",
+      "scope": "host",
+      "value": 122536,
+      "value_type": "integer",
+      "unit": "count",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "storage.path./dev/shm.writable",
+      "scope": "host",
+      "value": true,
+      "value_type": "boolean",
+      "status": "COLLECTED",
+      "source": "临时文件创建探测",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "network.interface.lo",
+      "scope": "host",
+      "value": {
+        "flags": "up|loopback|running",
+        "ipv4_cidr": "127.0.0.1/8",
+        "mtu": 65536,
+        "state": "up"
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "net.Interfaces",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "network.interface.enp1s0",
+      "scope": "host",
+      "value": {
+        "flags": "up|broadcast|multicast|running",
+        "ipv4_cidr": "10.200.5.61/24",
+        "mtu": 1500,
+        "state": "up"
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "net.Interfaces",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "network.routes",
+      "scope": "host",
+      "value": [
+        {
+          "dst": "0.0.0.0",
+          "gateway": "10.200.5.1",
+          "interface": "enp1s0",
+          "metric": "100",
+          "mtu": 0
+        },
+        {
+          "dst": "10.200.5.0",
+          "gateway": "0.0.0.0",
+          "interface": "enp1s0",
+          "metric": "100",
+          "mtu": 0
+        },
+        {
+          "dst": "10.200.5.1",
+          "gateway": "0.0.0.0",
+          "interface": "enp1s0",
+          "metric": "100",
+          "mtu": 0
+        }
+      ],
+      "value_type": "array",
+      "status": "COLLECTED",
+      "source": "/proc/net/route",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "network.dns_servers",
+      "scope": "host",
+      "value": [
+        "127.0.0.53"
+      ],
+      "value_type": "array",
+      "status": "COLLECTED",
+      "source": "/etc/resolv.conf",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "network.firewall",
+      "scope": "host",
+      "value": {
+        "firewalld": "not-installed"
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "firewall-cmd/ufw/iptables",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "network.proxy",
+      "scope": "host",
+      "value": {},
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "环境变量白名单",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "security.selinux",
+      "scope": "host",
+      "value": "not-installed",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/sys/fs/selinux",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "security.apparmor",
+      "scope": "host",
+      "value": "enabled",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/sys/module/apparmor",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "security.uid_gid",
+      "scope": "host",
+      "value": {
+        "gid": 1000,
+        "groups": [
+          4,
+          27,
+          1000
+        ],
+        "uid": 1000
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "os.Getuid/Getgroups",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "security.umask",
+      "scope": "host",
+      "value": "0002",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "umask",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "security.capabilities",
+      "scope": "host",
+      "value": [],
+      "value_type": "array",
+      "status": "COLLECTED",
+      "source": "/proc/self/status CapEff",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "security.seccomp",
+      "scope": "host",
+      "value": "disabled",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/self/status Seccomp",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "security.sudo_available",
+      "scope": "host",
+      "value": true,
+      "value_type": "boolean",
+      "status": "COLLECTED",
+      "source": "command -v sudo",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.timezone",
+      "scope": "host",
+      "value": "Etc/UTC",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/etc/localtime",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "os.timezone",
+      "scope": "host",
+      "value": "Etc/UTC",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/etc/localtime",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.locale",
+      "scope": "host",
+      "value": "C.UTF-8",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "LANG",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.locale_all",
+      "scope": "host",
+      "value": [
+        "C",
+        "C.utf8",
+        "POSIX",
+        "en_US.utf8"
+      ],
+      "value_type": "array",
+      "status": "COLLECTED",
+      "source": "locale -a",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.time_sync",
+      "scope": "host",
+      "value": "timedatectl",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "时间同步工具存在性",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.ulimit",
+      "scope": "host",
+      "value": {
+        "core": 0,
+        "nofile": 1048575,
+        "nproc": 3666
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "getrlimit",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.sysctl.net.core.somaxconn",
+      "scope": "host",
+      "value": "4096",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/sys/net/core/somaxconn",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.sysctl.net.ipv4.ip_local_port_range",
+      "scope": "host",
+      "value": "32768\t60999",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/sys/net/ipv4/ip_local_port_range",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.sysctl.net.ipv4.tcp_tw_reuse",
+      "scope": "host",
+      "value": "2",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/sys/net/ipv4/tcp_tw_reuse",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.sysctl.net.ipv4.ip_forward",
+      "scope": "host",
+      "value": "0",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/sys/net/ipv4/ip_forward",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.sysctl.vm.max_map_count",
+      "scope": "host",
+      "value": "65530",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/sys/vm/max_map_count",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.sysctl.vm.swappiness",
+      "scope": "host",
+      "value": "60",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/sys/vm/swappiness",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.sysctl.kernel.pid_max",
+      "scope": "host",
+      "value": "4194304",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/sys/kernel/pid_max",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.sysctl.fs.file-max",
+      "scope": "host",
+      "value": "9223372036854775807",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/sys/fs/file-max",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.sysctl.fs.inotify.max_user_watches",
+      "scope": "host",
+      "value": "8192",
+      "value_type": "string",
+      "status": "COLLECTED",
+      "source": "/proc/sys/fs/inotify/max_user_watches",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.shared_memory",
+      "scope": "host",
+      "value": {
+        "fs": "tmpfs",
+        "mode": "0777",
+        "mount_options": [
+          "rw",
+          "nosuid",
+          "nodev",
+          "inode64"
+        ],
+        "size_bytes": 501911552
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "param.tmp_dir",
+      "scope": "host",
+      "value": {
+        "fs": "ext4",
+        "mode": "0777",
+        "mount_options": [
+          "rw",
+          "relatime",
+          "discard",
+          "errors=remount-ro"
+        ],
+        "size_bytes": 8132173824
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "statfs",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.instruction_probe.sse2",
+      "scope": "host",
+      "value": {
+        "advertised": true,
+        "executed": true,
+        "instruction": "movdqa xmm0, xmm0",
+        "signal": ""
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "独立子进程机器码探针",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.instruction_probe.popcnt",
+      "scope": "host",
+      "value": {
+        "advertised": true,
+        "executed": true,
+        "instruction": "popcnt eax, eax",
+        "signal": ""
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "独立子进程机器码探针",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.instruction_probe.avx2",
+      "scope": "host",
+      "value": {
+        "advertised": true,
+        "executed": true,
+        "instruction": "vpxor ymm0, ymm0, ymm0",
+        "signal": ""
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "独立子进程机器码探针",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.instruction_probe.avx512f",
+      "scope": "host",
+      "value": {
+        "advertised": false,
+        "executed": false,
+        "instruction": "vpxord zmm0, zmm0, zmm0",
+        "signal": ""
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "独立子进程机器码探针",
+      "collected_at": "2026-12-15T01:26:13Z",
+      "note": "SIGILL: illegal instruction\nPC=0x7f7e384f1000 m=0 sigcode=2\ninstruction bytes: 0x62 0xf1 0x7d 0x48 0xef 0xc0 0xc3 0x0 0x0 0x0 0x0 0x0 0x0 0x0 0x0 0x0\n\ngoroutine 1 gp=0xc000002380 m=0 mp=0x726fc0 [running]:\nruntime: g 1 gp=0xc000002380: unknown pc 0x7f7e384f1000\nstack: frame={sp:0xc000070770, fp:0x0}"
+    },
+    {
+      "fact_key": "cpu.instruction_probe.aes",
+      "scope": "host",
+      "value": {
+        "advertised": false,
+        "executed": true,
+        "instruction": "aesenc xmm0, xmm0",
+        "signal": ""
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "独立子进程机器码探针",
+      "collected_at": "2026-12-15T01:26:13Z",
+      "note": "实际可执行但未在 /proc/cpuinfo 中声明（需核对采集口径）"
+    },
+    {
+      "fact_key": "cpu.instruction_probe.fma",
+      "scope": "host",
+      "value": {
+        "advertised": true,
+        "executed": true,
+        "instruction": "vfmadd132ps ymm0, ymm1, ymm2",
+        "signal": ""
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "独立子进程机器码探针",
+      "collected_at": "2026-12-15T01:26:13Z"
+    },
+    {
+      "fact_key": "cpu.instruction_probe.bmi2",
+      "scope": "host",
+      "value": {
+        "advertised": true,
+        "executed": true,
+        "instruction": "pdep eax, eax, eax (VEX)",
+        "signal": ""
+      },
+      "value_type": "object",
+      "status": "COLLECTED",
+      "source": "独立子进程机器码探针",
+      "collected_at": "2026-12-15T01:26:13Z"
+    }
+  ]
+}

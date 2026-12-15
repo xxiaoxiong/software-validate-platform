@@ -1,0 +1,216 @@
+# P7-06 平台编排（仓库根）—— 真实可用的在线/离线部署编排
+#
+# 组成：
+#   postgres  数据库（健康检查 + 命名卷，仅监听 127.0.0.1:<VVP_PG_PORT>）
+#   migrate   一次性任务：alembic upgrade head（backend/worker 启动前完成）
+#   backend   FastAPI（uvicorn app.main:app，8000）
+#   worker    任务执行进程（python -m app.worker，可 --scale worker=N）
+#   gateway   Nginx 网关（静态站 + /api/ 反代 + /p/<token>/ 预览 auth_request，发布 8088）
+#
+# 安全约定：
+#   1. 所有密钥/密码必须由环境提供（${VAR:?...} 强制必填），仓库内不存在默认弱密码；
+#   2. 数据库只发布到 127.0.0.1；后端 8000 为了让网关（另一个容器）经 host.docker.internal 访问而发布，
+#      生产请用宿主防火墙把 8000 限制到 127.0.0.1 与 Docker 网段（详见 docs/DEPLOY.md）；
+#   3. 镜像为固定版本；离线部署先用 `docker save` 导出，目标机 `docker load` 导入（见 docs/DEPLOY.md）。
+#
+# 使用：
+#   cp backend/.env.example backend/.env   # 填 VVP_JWT_SECRET、POSTGRES_PASSWORD 等
+#   docker compose --env-file backend/.env -f docker-compose.yml config          # 先校验
+#   docker compose --env-file backend/.env -f docker-compose.yml up -d --build
+#
+# 执行节点网络说明（重要）：
+#   backend/worker 通过 host.docker.internal 访问宿主上执行节点（vvp-lab-node）映射出来的 relay 端口
+#   22000-22199（relay 由 Host Agent 在节点内建立，端口映射到宿主）。Linux 宿主必须提供
+#   extra_hosts: "host.docker.internal:host-gateway" 才能解析，已在下面各服务中配置。
+#   预览链路与之相同：Nginx 网关按后端返回的上游（VVP_PREVIEW_BACKEND_HOST:relay_port）转发。
+
+name: ${VVP_COMPOSE_PROJECT:-vvp}
+
+# ---------------------------------------------------------------- 后端镜像（内联 Dockerfile）
+# 说明：不使用额外 Dockerfile 文件，依赖版本与开发虚拟环境实测一致（backend/.env.example 有说明）。
+x-vvp-backend-image: &vvp-backend-image
+  build:
+    context: .
+    dockerfile_inline: |
+      FROM python:3.12-slim
+      ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1
+      RUN apt-get update \
+          && apt-get install -y --no-install-recommends curl ca-certificates \
+          && rm -rf /var/lib/apt/lists/*
+      WORKDIR /app
+      # 依赖以 backend/requirements.txt 为唯一来源（含 jsonschema/PyYAML 等运行时依赖，
+      # 避免手写清单漏依赖导致容器内报告导入/Compose 解析在部署后才暴露失败）
+      COPY backend/requirements.txt /tmp/requirements.txt
+      RUN pip install -r /tmp/requirements.txt
+      COPY backend/alembic.ini /app/alembic.ini
+      COPY backend/app /app/app
+      COPY backend/migrations /app/migrations
+      COPY schemas /schemas
+      RUN useradd --system --uid 10001 --shell /usr/sbin/nologin vvp \
+          && mkdir -p /var/lib/vvp/storage /var/lib/vvp/bin \
+          && chown -R vvp:vvp /var/lib/vvp
+      USER vvp
+      EXPOSE 8000
+  image: ${VVP_BACKEND_IMAGE:-vvp/platform-backend:1.0.0}
+
+# ---------------------------------------------------------------- 公共环境变量
+x-vvp-env: &vvp-env
+  # ---- 基础
+  VVP_ENV: ${VVP_ENV:-prod}
+  VVP_JWT_SECRET: ${VVP_JWT_SECRET:?VVP_JWT_SECRET 未配置：python -c "import secrets;print(secrets.token_urlsafe(48))"}
+  VVP_JWT_ALGORITHM: ${VVP_JWT_ALGORITHM:-HS256}
+  VVP_ACCESS_TOKEN_TTL_SECONDS: ${VVP_ACCESS_TOKEN_TTL_SECONDS:-28800}
+  VVP_MIN_PASSWORD_LENGTH: ${VVP_MIN_PASSWORD_LENGTH:-10}
+  VVP_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-vvp}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 未配置}@postgres:5432/${POSTGRES_DB:-vvp}
+  # ---- 存储与上传
+  VVP_STORAGE_ROOT: /var/lib/vvp/storage
+  VVP_MAX_UPLOAD_BYTES: ${VVP_MAX_UPLOAD_BYTES:-21474836480}
+  VVP_CHUNK_SIZE: ${VVP_CHUNK_SIZE:-8388608}
+  VVP_UPLOAD_SESSION_TTL_SECONDS: ${VVP_UPLOAD_SESSION_TTL_SECONDS:-86400}
+  # ---- Job 队列
+  VVP_JOB_LEASE_SECONDS: ${VVP_JOB_LEASE_SECONDS:-60}
+  VVP_JOB_HEARTBEAT_SECONDS: ${VVP_JOB_HEARTBEAT_SECONDS:-15}
+  VVP_JOB_POLL_SECONDS: ${VVP_JOB_POLL_SECONDS:-1.0}
+  VVP_JOB_MAX_ATTEMPTS: ${VVP_JOB_MAX_ATTEMPTS:-3}
+  VVP_JOB_LOG_MAX_BYTES: ${VVP_JOB_LOG_MAX_BYTES:-33554432}
+  # ---- 预览网关与沙箱入口
+  VVP_PREVIEW_TOKEN_TTL_SECONDS: ${VVP_PREVIEW_TOKEN_TTL_SECONDS:-3600}
+  VVP_PREVIEW_PUBLIC_BASE: ${VVP_PREVIEW_PUBLIC_BASE:-http://127.0.0.1:8088}
+  # 容器内访问宿主 relay 端口：必须是宿主可达地址，默认走 host.docker.internal（进程解析可用）
+  VVP_SANDBOX_SSH_HOST: ${VVP_SANDBOX_SSH_HOST:-host.docker.internal}
+  # 预览上游给 nginx 变量转发，走 Docker DNS：Linux 宿主请填字面量 IP（如 vvp-net 网关），
+  # host.docker.internal 只写 /etc/hosts，Docker DNS 不解析（offline-deploy.sh 会自动生成）
+  VVP_PREVIEW_BACKEND_HOST: ${VVP_PREVIEW_BACKEND_HOST:-host.docker.internal}
+  # ---- 执行节点与离线资产
+  VVP_AGENT_TIMEOUT_SECONDS: ${VVP_AGENT_TIMEOUT_SECONDS:-30}
+  VVP_RUNTIME_ASSETS_DIR: ${VVP_RUNTIME_ASSETS_DIR:-/var/lib/vvp/bin}
+  VVP_SCHEMAS_DIR: /schemas
+  VVP_COLLECTOR_BIN: /var/lib/vvp/bin/vvp-collector-linux-amd64
+
+x-vvp-logging: &vvp-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-vvp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 未配置：请在 .env 中设置强密码}
+      POSTGRES_DB: ${POSTGRES_DB:-vvp}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    # 只监听本机回环，避免数据库直接暴露到网络
+    ports:
+      - "127.0.0.1:${VVP_PG_PORT:-55432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks:
+      - vvp-net
+    logging: *vvp-logging
+
+  # 一次性迁移任务：backend/worker 必须等它成功退出后再启动
+  migrate:
+    <<: *vvp-backend-image
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    environment: *vvp-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - vvp-net
+    logging: *vvp-logging
+
+  backend:
+    <<: *vvp-backend-image
+    restart: unless-stopped
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+    environment: *vvp-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      # 网关容器经 host.docker.internal 回连该端口；生产用防火墙限制来源（见 docs/DEPLOY.md）
+      - "${VVP_API_BIND:-0.0.0.0}:${VVP_API_PORT:-8000}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - vvp-storage:/var/lib/vvp/storage
+      # 采集器与离线资产（Docker 静态包、离线镜像）只读挂载
+      - ${VVP_ARTIFACTS_DIR:-./artifacts/bin}:/var/lib/vvp/bin:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/healthz | grep -q ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - vvp-net
+    logging: *vvp-logging
+
+  worker:
+    <<: *vvp-backend-image
+    restart: unless-stopped
+    # 每个实例用 hostname 作为 worker_id，支持 docker compose up -d --scale worker=2
+    command: ["sh", "-c", "exec python -m app.worker worker-$$(hostname)"]
+    environment: *vvp-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - vvp-storage:/var/lib/vvp/storage
+      - ${VVP_ARTIFACTS_DIR:-./artifacts/bin}:/var/lib/vvp/bin:ro
+    networks:
+      - vvp-net
+    logging: *vvp-logging
+
+  gateway:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${VVP_GATEWAY_PORT:-8088}:80"
+    volumes:
+      - ./frontend/dist:/usr/share/nginx/html:ro
+      - ./infra/nginx/workbench.conf:/etc/nginx/conf.d/default.conf:ro
+    extra_hosts:
+      # workbench.conf 以 host.docker.internal:8000 作为 /api/ 上游；Linux 下必须显式映射到宿主网关
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      backend:
+        condition: service_healthy
+    # 必须使用自定义网络：workbench.conf 依赖 Docker 内嵌 DNS 127.0.0.11，
+    # 该地址在默认 bridge 网络不可用（已在 Windows Docker Desktop 实测）。
+    networks:
+      - vvp-net
+    logging: *vvp-logging
+
+volumes:
+  pgdata:
+    name: ${VVP_PG_VOLUME:-vvp-pgdata}
+  vvp-storage:
+    name: ${VVP_STORAGE_VOLUME:-vvp-storage}
+
+networks:
+  vvp-net:
+    name: ${VVP_NETWORK_NAME:-vvp-net}
+    driver: bridge
+    # 固定网段：网关 IP 可预测（默认 172.28.0.1），用于 VVP_PREVIEW_BACKEND_HOST 等
+    # 需要「字面量 IP」的场景（nginx 变量转发不走 /etc/hosts）。冲突时用 VVP_NET_SUBNET 覆盖。
+    ipam:
+      config:
+        - subnet: ${VVP_NET_SUBNET:-172.28.0.0/16}

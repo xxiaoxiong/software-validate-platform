@@ -1,0 +1,236 @@
+"""Guest 连接（P4-06）：临时 SSH key、SFTP、受控命令执行。
+
+QEMU Guest Agent 仅作为辅助；没有 Agent 时使用 SSH 与 relay 端口。
+"""
+from __future__ import annotations
+
+import io
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import paramiko
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
+
+from app.config import get_settings
+from app.errors import ApiError
+from app.storage.local import storage
+
+
+@dataclass
+class CommandResult:
+    exit_code: int
+    stdout: str
+    stderr: str
+    duration_seconds: float
+
+
+def generate_keypair(sandbox_id: int) -> tuple[str, str]:
+    """生成实例专属 ed25519 密钥；私钥仅存于本地受控存储。"""
+    key = ed25519.Ed25519PrivateKey.generate()
+    private_pem = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.OpenSSH,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode()
+    public_ssh = key.public_key().public_bytes(
+        encoding=serialization.Encoding.OpenSSH, format=serialization.PublicFormat.OpenSSH
+    ).decode()
+    rel = f"keys/sandbox-{sandbox_id}/id_ed25519"
+    path = storage.object_path(rel)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(private_pem)
+    os.chmod(path, 0o600)
+    return rel, public_ssh
+
+
+def private_key_path(sandbox_id: int, rel: str | None = None) -> Path:
+    return storage.object_path(rel or f"keys/sandbox-{sandbox_id}/id_ed25519")
+
+
+class GuestConnector:
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        username: str,
+        key_path: Path,
+        timeout: float = 20.0,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.username = username
+        self.key_path = key_path
+        self.settings = get_settings()
+        self._client: paramiko.SSHClient | None = None
+
+    def _connect(self) -> paramiko.SSHClient:
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        key = paramiko.Ed25519Key.from_private_key_file(str(self.key_path))
+        client.connect(
+            hostname=self.host,
+            port=self.port,
+            username=self.username,
+            pkey=key,
+            timeout=15,
+            banner_timeout=20,
+            auth_timeout=20,
+            allow_agent=False,
+            look_for_keys=False,
+        )
+        transport = client.get_transport()
+        if transport is not None:
+            transport.set_keepalive(15)
+        self._client = client
+        return client
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+
+    def exec(self, command: str, *, timeout: int = 300, sudo: bool = False) -> CommandResult:
+        """执行命令并返回真实退出码；超时会中断并报告。"""
+        client = self._client or self._connect()
+        if sudo:
+            command = f"sudo -n bash -lc {_shell_quote(command)}"
+        started = time.time()
+        stdin, stdout, stderr = client.exec_command(command, timeout=timeout, get_pty=False)
+        out = stdout.read()
+        err = stderr.read()
+        exit_code = stdout.channel.recv_exit_status()
+        return CommandResult(
+            exit_code=exit_code,
+            stdout=out.decode("utf-8", "replace"),
+            stderr=err.decode("utf-8", "replace"),
+            duration_seconds=round(time.time() - started, 3),
+        )
+
+    def upload(self, local_path: Path, remote_path: str) -> None:
+        client = self._client or self._connect()
+        sftp = client.open_sftp()
+        try:
+            sftp.put(str(local_path), remote_path)
+            sftp.chmod(remote_path, 0o755)
+        finally:
+            sftp.close()
+
+    def upload_bytes(self, data: bytes, remote_path: str, mode: int = 0o644) -> None:
+        client = self._client or self._connect()
+        sftp = client.open_sftp()
+        try:
+            with sftp.open(remote_path, "wb") as fh:
+                fh.write(data)
+            sftp.chmod(remote_path, mode)
+        finally:
+            sftp.close()
+
+    def download(self, remote_path: str, local_path: Path) -> None:
+        client = self._client or self._connect()
+        sftp = client.open_sftp()
+        try:
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            sftp.get(remote_path, str(local_path))
+        finally:
+            sftp.close()
+
+    def download_bytes(self, remote_path: str) -> bytes:
+        client = self._client or self._connect()
+        sftp = client.open_sftp()
+        buf = io.BytesIO()
+        try:
+            with sftp.open(remote_path, "rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    buf.write(chunk)
+        finally:
+            sftp.close()
+        return buf.getvalue()
+
+    def listdir(self, path: str) -> list[dict[str, Any]]:
+        client = self._client or self._connect()
+        sftp = client.open_sftp()
+        try:
+            entries = []
+            for attr in sftp.listdir_attr(path):
+                entries.append(
+                    {
+                        "name": attr.filename,
+                        "path": path.rstrip("/") + "/" + attr.filename,
+                        "is_dir": attr.st_mode is not None and (attr.st_mode & 0o040000) != 0,
+                        "size": attr.st_size or 0,
+                        "mode": oct(attr.st_mode or 0),
+                        "mtime": attr.st_mtime,
+                    }
+                )
+            return sorted(entries, key=lambda e: (not e["is_dir"], e["name"]))
+        finally:
+            sftp.close()
+
+    def read_text(self, path: str, max_bytes: int = 1024 * 1024) -> str:
+        client = self._client or self._connect()
+        sftp = client.open_sftp()
+        try:
+            with sftp.open(path, "rb") as fh:
+                data = fh.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise ApiError("FILE_TOO_LARGE", "文件超过在线查看上限", status_code=413)
+            return data.decode("utf-8", "replace")
+        finally:
+            sftp.close()
+
+    def write_text(self, path: str, content: str) -> None:
+        client = self._client or self._connect()
+        sftp = client.open_sftp()
+        try:
+            with sftp.open(path, "w") as fh:
+                fh.write(content)
+        finally:
+            sftp.close()
+
+    def mkdir_p(self, path: str) -> None:
+        client = self._client or self._connect()
+        sftp = client.open_sftp()
+        try:
+            parts = [p for p in path.strip("/").split("/") if p]
+            current = ""
+            for part in parts:
+                current += "/" + part
+                try:
+                    sftp.stat(current)
+                except IOError:
+                    sftp.mkdir(current)
+        finally:
+            sftp.close()
+
+    def wait_ready(self, *, timeout: float = 300, interval: float = 3.0) -> None:
+        deadline = time.time() + timeout
+        last_error = ""
+        while time.time() < deadline:
+            try:
+                result = self.exec("echo ready", timeout=15)
+                if result.exit_code == 0 and "ready" in result.stdout:
+                    return
+            except Exception as exc:  # 连接失败继续等待（cloud-init 可能未完成）
+                last_error = str(exc)
+            finally:
+                self.close()
+            time.sleep(interval)
+        raise ApiError(
+            "GUEST_SSH_TIMEOUT",
+            "Guest SSH 在超时时间内不可用",
+            status_code=504,
+            details={"last_error": last_error, "host": self.host, "port": self.port},
+        )
+
+
+def _shell_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\"'\"'") + "'"

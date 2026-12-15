@@ -1,0 +1,360 @@
+"""部署运行编排（P5-02/P5-06/P5-07）。"""
+from __future__ import annotations
+
+import hashlib
+import time
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.db import SessionLocal
+from app.errors import ApiError
+from app.execution.adapters import StepFailure, StepResult, adapter_for
+from app.execution.checks import collect_key_facts, compare_drift, run_checks
+from app.models import (
+    Artifact,
+    CheckItem,
+    CheckRun,
+    DeploymentRecipe,
+    DeploymentRun,
+    DeploymentStep,
+    LogFile,
+    OSImage,
+    Sandbox,
+    SandboxTemplate,
+    utcnow,
+)
+from app.sandbox.service import _collector_binary, _ssh_connector
+from app.storage.local import storage
+
+
+def verify_artifact_integrity(artifact: Artifact) -> str:
+    path = storage.object_path(artifact.storage_path)
+    if not path.is_file():
+        raise ApiError("ARTIFACT_MISSING", "制品文件缺失，无法部署", status_code=409)
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(block)
+    actual = digest.hexdigest()
+    if artifact.sha256 and actual != artifact.sha256:
+        raise ApiError(
+            "ARTIFACT_CORRUPTED",
+            "制品 SHA-256 与登记值不一致，拒绝部署",
+            status_code=409,
+            details={"expected": artifact.sha256, "actual": actual},
+        )
+    return actual
+
+
+def execute_deployment(run_id: int) -> dict[str, Any]:
+    with SessionLocal() as session:
+        run = session.get(DeploymentRun, run_id)
+        if run is None:
+            raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
+        sandbox = session.get(Sandbox, run.sandbox_id)
+        artifact = session.get(Artifact, run.artifact_id)
+        recipe = session.get(DeploymentRecipe, run.recipe_id)
+        if sandbox is None or artifact is None or recipe is None:
+            raise ApiError("INVALID_RUN", "部署运行关联对象缺失", status_code=409)
+        if sandbox.state != "RUNNING":
+            raise ApiError("SANDBOX_NOT_RUNNING", f"沙箱状态 {sandbox.state} 不可部署", status_code=409)
+        diagnostic_mode = bool((run.result or {}).get("diagnostic_mode"))
+        env_config = (sandbox.detail or {}).get("environment_config") or {}
+        if env_config.get("status") == "FAILED" and not diagnostic_mode:
+            raise ApiError(
+                "ENVIRONMENT_CONFIG_FAILED",
+                "目标环境配置（数据盘文件系统/运行库/安全策略）未在 Guest 内生效，禁止正式部署；"
+                "可按诊断模式执行并标记",
+                status_code=409,
+                details={"environment_config": env_config.get("items", [])[:20]},
+            )
+        if sandbox.repro_status not in {"VERIFIED", "DEGRADED"} and not diagnostic_mode:
+            raise ApiError(
+                "REPRO_GATE_BLOCKED",
+                f"复现门禁为 {sandbox.repro_status}，禁止正式部署；可显式开启诊断模式并标记",
+                status_code=409,
+            )
+        digest = verify_artifact_integrity(artifact)
+        run.artifact_sha256 = digest
+        run.state = "RUNNING"
+        run.started_at = utcnow()
+        collector_path = "/tmp/vvp-collector-collect"
+        connector = _ssh_connector(session, sandbox)
+        local_collector = _collector_binary(_arch_of(session, sandbox))
+        context = {"artifact": artifact}
+        expected_changes = list((recipe.spec or {}).get("expected_environment_changes", []))
+        session.commit()
+
+    try:
+        connector.wait_ready(timeout=120)
+        # 上传采集器用于部署前后事实比对
+        connector.upload(local_collector, collector_path)
+        before = collect_key_facts(connector, collector_path)
+        remote_dir = "/opt/vvp-artifacts"
+        remote_path = f"{remote_dir}/{artifact.name}"
+        # vvp 用户对 /opt 无写权限：目录必须 sudo 创建后把属主交回连接用户，否则 SFTP 上传直接失败。
+        connector.exec(
+            f"sudo mkdir -p {remote_dir} && sudo chown $(id -u):$(id -g) {remote_dir}", timeout=60
+        )
+        connector.upload(storage.object_path(artifact.storage_path), remote_path)
+        hash_check = connector.exec(f"sha256sum {remote_path} | awk '{{print $1}}'", timeout=180)
+        remote_sha = hash_check.stdout.strip().split()[0] if hash_check.stdout.strip() else ""
+        if artifact.sha256 and remote_sha != artifact.sha256:
+            raise ApiError(
+                "ARTIFACT_TRANSFER_CORRUPTED",
+                "制品上传到 Guest 后哈希不一致",
+                status_code=502,
+                details={"expected": artifact.sha256, "remote": remote_sha},
+            )
+
+        executor = adapter_for(run.mode, connector, sandbox, recipe)
+        _update_artifact_path(executor.spec, remote_path)
+        seq_holder = {"seq": 0}
+
+        def persist_step(step: StepResult) -> None:
+            seq_holder["seq"] += 1
+            with SessionLocal() as s2:
+                _save_step(s2, run_id, seq_holder["seq"], step)
+
+        executor.on_step = persist_step
+
+        def upload_assets() -> None:
+            """离线资产（Docker 静态包、离线镜像等）只允许从配置目录取，落 Guest 后校验哈希。"""
+            names = list((recipe.spec or {}).get("assets") or [])
+            if not names:
+                return
+            asset_dir = Path(get_settings().runtime_assets_dir).resolve()
+            connector.exec("sudo mkdir -p /opt/vvp-assets && sudo chown $(id -u):$(id -g) /opt/vvp-assets", timeout=60)
+            for entry in names:
+                name = entry if isinstance(entry, str) else str(entry.get("name", ""))
+                local = (asset_dir / name).resolve()
+                if local.parent != asset_dir or not local.is_file():
+                    raise ApiError("ASSET_UNAVAILABLE", f"离线资产不可用: {name}", status_code=409)
+                remote_asset = f"/opt/vvp-assets/{local.name}"
+                started = time.time()
+                connector.upload(str(local), remote_asset)
+                local_sha = hashlib.sha256(local.read_bytes()).hexdigest()
+                remote_sha = connector.exec(f"sha256sum {remote_asset} | awk '{{print $1}}'", timeout=300).stdout.strip()
+                persist_step(
+                    StepResult(
+                        name=f"upload-asset-{local.name}",
+                        command=f"upload {local.name} -> {remote_asset}",
+                        exit_code=0 if remote_sha == local_sha else 1,
+                        stdout=f"sha256={remote_sha} size={local.stat().st_size}",
+                        stderr="" if remote_sha == local_sha else f"sha256 不一致 expected={local_sha}",
+                        duration_seconds=time.time() - started,
+                        kind="upload",
+                    )
+                )
+                if remote_sha != local_sha:
+                    raise ApiError("ASSET_TRANSFER_CORRUPTED", f"资产 {local.name} 上传后哈希不一致", status_code=502)
+
+        upload_assets()
+        before_check_count = seq_holder["seq"]
+        try:
+            execution = executor.run(context)
+            success, error = True, ""
+        except StepFailure as exc:
+            execution = None
+            success, error = False, str(exc)
+
+        with SessionLocal() as session:
+            run = session.get(DeploymentRun, run_id)
+            assert run is not None
+            if not success:
+                # 失败保留现场；步骤已逐条落库
+                run.state = "FAILED"
+                run.finished_at = utcnow()
+                run.result = {
+                    **(run.result or {}),
+                    "error": error,
+                    "failed_step": _failed_step_name(session, run_id),
+                }
+                session.commit()
+                _record_logs(session, run, artifact)
+                session.commit()
+                connector.close()
+                return {"state": "FAILED", "error": error}
+
+            assert execution is not None
+            # 自动检查必须由编排层统一执行：适配器只负责部署动作，检查清单在 Guest 内真实跑一遍。
+            check_specs = list((recipe.spec or {}).get("checks") or [])
+            check_results = (
+                run_checks(connector, check_specs, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)))
+                if check_specs
+                else []
+            )
+            check_run = _persist_checks(session, run, check_results)
+            after = collect_key_facts(connector, collector_path)
+            drift = compare_drift(before, after, expected_changes)
+            run.drift = drift
+            run.result = {
+                **(run.result or {}),
+                "facts": execution.facts,
+                "checks_summary": check_run.summary,
+                "drift_status": drift["status"],
+            }
+            failed_checks = [i for i in check_run.items if i.status in {"FAIL", "ERROR"}]
+            run.state = "CHECKS_FAILED" if failed_checks else "SUCCEEDED"
+            run.finished_at = utcnow()
+            _record_logs(session, run, artifact)
+            session.commit()
+            connector.close()
+            return {
+                "state": run.state,
+                "checks": check_run.summary,
+                "drift": drift["status"],
+                "steps": seq_holder["seq"] - before_check_count,
+            }
+    finally:
+        connector.close()
+
+
+def mark_deployment_failed(run_id: int, error: str) -> None:
+    """Job 侧异常兜底：部署运行不能停留在 RUNNING，否则前端与报告都会误判。"""
+    with SessionLocal() as session:
+        run = session.get(DeploymentRun, run_id)
+        if run is None or run.state in {"SUCCEEDED", "CHECKS_FAILED", "FAILED", "CANCELLED"}:
+            return
+        run.state = "FAILED"
+        run.finished_at = utcnow()
+        run.result = {**(run.result or {}), "error": error[-2000:]}
+        session.commit()
+
+
+def rerun_checks(run_id: int) -> dict[str, Any]:
+    """对已完成部署重新执行自动检查（不重新部署）。"""
+    with SessionLocal() as session:
+        run = session.get(DeploymentRun, run_id)
+        if run is None:
+            raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
+        sandbox = session.get(Sandbox, run.sandbox_id)
+        recipe = session.get(DeploymentRecipe, run.recipe_id)
+        if sandbox is None or recipe is None:
+            raise ApiError("INVALID_RUN", "部署运行关联对象缺失", status_code=409)
+        if sandbox.state != "RUNNING":
+            raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，无法检查", status_code=409)
+        checks = list((recipe.spec or {}).get("checks", []))
+        connector = _ssh_connector(session, sandbox)
+    try:
+        connector.wait_ready(timeout=60)
+        results = run_checks(connector, checks, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)))
+    finally:
+        connector.close()
+    with SessionLocal() as session:
+        run = session.get(DeploymentRun, run_id)
+        assert run is not None
+        check_run = _persist_checks(session, run, results)
+        run.result = {**(run.result or {}), "checks_summary": check_run.summary}
+        if run.state in {"SUCCEEDED", "CHECKS_FAILED"}:
+            run.state = "CHECKS_FAILED" if check_run.summary["failed"] else "SUCCEEDED"
+        session.commit()
+        return {"check_run_id": check_run.id, "summary": check_run.summary}
+
+
+def _save_step(session: Session, run_id: int, seq: int, step: StepResult) -> None:
+    relative = storage.log_relative(
+        _project_of_run(session, run_id), "deployment", f"{run_id}-{seq}-{step.name}"
+    )
+    content = f"$ {step.command}\n--- stdout ---\n{step.stdout}\n--- stderr ---\n{step.stderr}\nexit={step.exit_code}\n"
+    _, sha = storage.write_text(relative, content)
+    session.add(
+        DeploymentStep(
+            run_id=run_id,
+            seq=seq,
+            name=step.name,
+            kind=step.kind,
+            status="SUCCEEDED" if step.exit_code == 0 else "FAILED",
+            command=step.command[:4000],
+            exit_code=step.exit_code,
+            log_path=relative,
+            detail={"duration_seconds": step.duration_seconds, "log_sha256": sha},
+            started_at=utcnow(),
+            finished_at=utcnow(),
+        )
+    )
+    session.commit()
+
+
+def _project_of_run(session: Session, run_id: int) -> int:
+    run = session.get(DeploymentRun, run_id)
+    return run.project_id if run else 0
+
+
+def _failed_step_name(session: Session, run_id: int) -> str:
+    row = session.execute(
+        select(DeploymentStep.name)
+        .where(DeploymentStep.run_id == run_id, DeploymentStep.status == "FAILED")
+        .order_by(DeploymentStep.seq.desc())
+        .limit(1)
+    ).first()
+    return row[0] if row else ""
+
+
+def _persist_checks(session: Session, run: DeploymentRun, checks: list[dict]) -> CheckRun:
+    check_run = CheckRun(
+        project_id=run.project_id,
+        deployment_run_id=run.id,
+        kind="auto",
+        state="SUCCEEDED",
+        started_at=utcnow(),
+    )
+    session.add(check_run)
+    session.flush()
+    passed = failed = skipped = 0
+    for check in checks:
+        status = check.get("status", "SKIP")
+        if status == "PASS":
+            passed += 1
+        elif status in {"FAIL", "ERROR"}:
+            failed += 1
+        else:
+            skipped += 1
+        session.add(
+            CheckItem(
+                check_run_id=check_run.id,
+                name=str(check.get("name", ""))[:128],
+                status=status,
+                expected=check.get("expected"),
+                actual=check.get("actual"),
+                detail=str(check.get("detail", ""))[:2000],
+                evidence={k: v for k, v in check.items() if k not in {"name", "status", "expected", "actual", "detail"}},
+            )
+        )
+    check_run.state = "FAILED" if failed else "SUCCEEDED"
+    check_run.summary = {"passed": passed, "failed": failed, "skipped": skipped, "total": len(checks)}
+    check_run.finished_at = utcnow()
+    session.flush()
+    return check_run
+
+
+def _record_logs(session: Session, run: DeploymentRun, artifact: Artifact) -> None:
+    steps = session.scalars(select(DeploymentStep).where(DeploymentStep.run_id == run.id)).all()
+    for step in steps:
+        if not step.log_path:
+            continue
+        path = storage.object_path(step.log_path)
+        size = path.stat().st_size if path.is_file() else 0
+        session.add(
+            LogFile(
+                project_id=run.project_id,
+                name=f"deploy-{run.id}-step{step.seq}-{step.name}",
+                path=step.log_path,
+                size_bytes=size,
+                sha256=(step.detail or {}).get("log_sha256", ""),
+            )
+        )
+
+
+def _update_artifact_path(spec: dict, remote_path: str) -> None:
+    spec.setdefault("artifact_path", remote_path)
+
+
+def _arch_of(session: Session, sandbox: Sandbox) -> str:
+    template = session.get(SandboxTemplate, sandbox.template_id) if sandbox.template_id else None
+    image = session.get(OSImage, template.os_image_id) if template else None
+    return image.arch if image else "x86_64"

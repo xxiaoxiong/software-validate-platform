@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app.audit import record_audit
+from app.deps import CurrentUser, DbSession, ensure_project_access, require_admin
+from app.errors import ApiError
+from app.models import Project, ProjectMember, User
+
+router = APIRouter(tags=["projects"])
+
+
+class ProjectCreate(BaseModel):
+    key: str = Field(min_length=2, max_length=64, pattern=r"^[a-z0-9][a-z0-9\-_]+$")
+    name: str = Field(min_length=1, max_length=128)
+    description: str = ""
+
+
+class ProjectOut(BaseModel):
+    id: int
+    key: str
+    name: str
+    description: str
+    archived: bool
+    role: str
+
+    @classmethod
+    def of(cls, project: Project, role: str) -> "ProjectOut":
+        return cls(
+            id=project.id,
+            key=project.key,
+            name=project.name,
+            description=project.description,
+            archived=project.archived,
+            role=role,
+        )
+
+
+class MemberAdd(BaseModel):
+    user_id: int
+    role: str = Field(default="viewer", pattern=r"^(engineer|delivery|viewer)$")
+
+
+@router.get("/projects", response_model=list[ProjectOut])
+def list_projects(user: CurrentUser, session: DbSession) -> list[ProjectOut]:
+    if user.role == "admin":
+        projects = session.scalars(select(Project).order_by(Project.id)).all()
+        return [ProjectOut.of(p, "admin") for p in projects]
+    members = session.scalars(select(ProjectMember).where(ProjectMember.user_id == user.id)).all()
+    role_by_project = {m.project_id: m.role for m in members}
+    projects = session.scalars(
+        select(Project).where(Project.id.in_(list(role_by_project) or [-1])).order_by(Project.id)
+    ).all()
+    return [ProjectOut.of(p, role_by_project[p.id]) for p in projects]
+
+
+@router.post("/projects", response_model=ProjectOut, status_code=201)
+def create_project(payload: ProjectCreate, user: CurrentUser, session: DbSession) -> ProjectOut:
+    require_admin(user)
+    if session.scalar(select(Project).where(Project.key == payload.key)):
+        raise ApiError("PROJECT_EXISTS", "项目标识已存在", status_code=409)
+    project = Project(key=payload.key, name=payload.name, description=payload.description, created_by=user.id)
+    session.add(project)
+    session.flush()
+    session.add(ProjectMember(project_id=project.id, user_id=user.id, role="engineer"))
+    record_audit(session, action="project.create", user=user, project_id=project.id, object_type="project", object_id=project.id)
+    session.commit()
+    return ProjectOut.of(project, "admin")
+
+
+@router.get("/projects/{project_id}", response_model=ProjectOut)
+def get_project_detail(project_id: int, user: CurrentUser, session: DbSession) -> ProjectOut:
+    project = ensure_project_access(session, user, project_id)
+    from app.deps import project_role
+
+    return ProjectOut.of(project, project_role(session, user, project_id) or "viewer")
+
+
+@router.patch("/projects/{project_id}", response_model=ProjectOut)
+def update_project(project_id: int, payload: dict[str, Any], user: CurrentUser, session: DbSession) -> ProjectOut:
+    ensure_project_access(session, user, project_id, "engineer")
+    project = session.get(Project, project_id)
+    assert project is not None
+    for key in ("name", "description"):
+        if key in payload:
+            setattr(project, key, str(payload[key]))
+    if "archived" in payload:
+        if user.role != "admin":
+            raise ApiError("FORBIDDEN", "仅管理员可归档项目", status_code=403)
+        project.archived = bool(payload["archived"])
+    record_audit(session, action="project.update", user=user, project_id=project_id, object_type="project", object_id=project_id, detail=payload)
+    session.commit()
+    from app.deps import project_role
+
+    return ProjectOut.of(project, project_role(session, user, project_id) or "viewer")
+
+
+@router.get("/projects/{project_id}/members")
+def list_members(project_id: int, user: CurrentUser, session: DbSession) -> list[dict[str, Any]]:
+    ensure_project_access(session, user, project_id)
+    rows = session.execute(
+        select(ProjectMember, User).join(User, User.id == ProjectMember.user_id).where(ProjectMember.project_id == project_id)
+    ).all()
+    return [
+        {"id": m.id, "user_id": u.id, "username": u.username, "display_name": u.display_name, "role": m.role}
+        for m, u in rows
+    ]
+
+
+@router.post("/projects/{project_id}/members", status_code=201)
+def add_member(project_id: int, payload: MemberAdd, user: CurrentUser, session: DbSession) -> dict[str, Any]:
+    ensure_project_access(session, user, project_id, "engineer")
+    target = session.get(User, payload.user_id)
+    if target is None:
+        raise ApiError("NOT_FOUND", "用户不存在", status_code=404)
+    existing = session.scalar(
+        select(ProjectMember).where(ProjectMember.project_id == project_id, ProjectMember.user_id == payload.user_id)
+    )
+    if existing is not None:
+        existing.role = payload.role
+        member = existing
+    else:
+        member = ProjectMember(project_id=project_id, user_id=payload.user_id, role=payload.role)
+        session.add(member)
+    record_audit(
+        session,
+        action="project.member_add",
+        user=user,
+        project_id=project_id,
+        object_type="project_member",
+        object_id=payload.user_id,
+        detail={"role": payload.role},
+    )
+    session.commit()
+    return {"id": member.id, "user_id": payload.user_id, "role": payload.role}
+
+
+@router.delete("/projects/{project_id}/members/{user_id}", status_code=204)
+def remove_member(project_id: int, user_id: int, user: CurrentUser, session: DbSession) -> Response:
+    ensure_project_access(session, user, project_id, "engineer")
+    member = session.scalar(
+        select(ProjectMember).where(ProjectMember.project_id == project_id, ProjectMember.user_id == user_id)
+    )
+    if member is None:
+        raise ApiError("NOT_FOUND", "成员不存在", status_code=404)
+    session.delete(member)
+    record_audit(session, action="project.member_remove", user=user, project_id=project_id, object_type="project_member", object_id=user_id)
+    session.commit()
+    return Response(status_code=204)

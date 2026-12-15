@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app.audit import record_audit
+from app.deps import CurrentUser, DbSession, require_admin
+from app.errors import ApiError
+from app.models import User
+from app.security import create_access_token, hash_password, verify_password
+
+router = APIRouter(tags=["auth"])
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class UserCreate(BaseModel):
+    username: str = Field(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9_.\-]+$")
+    password: str = Field(min_length=10, max_length=256)
+    display_name: str = ""
+    role: str = Field(default="viewer", pattern=r"^(admin|engineer|delivery|viewer)$")
+
+
+class UserOut(BaseModel):
+    id: int
+    username: str
+    display_name: str
+    role: str
+    is_active: bool
+
+    @classmethod
+    def of(cls, user: User) -> "UserOut":
+        return cls(
+            id=user.id,
+            username=user.username,
+            display_name=user.display_name,
+            role=user.role,
+            is_active=user.is_active,
+        )
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+class PasswordChange(BaseModel):
+    old_password: str
+    new_password: str = Field(min_length=10, max_length=256)
+
+
+@router.post("/auth/login", response_model=LoginResponse)
+def login(payload: LoginRequest, session: DbSession) -> LoginResponse:
+    user = session.scalar(select(User).where(User.username == payload.username))
+    if user is None or not verify_password(payload.password, user.password_hash):
+        raise ApiError("INVALID_CREDENTIALS", "用户名或密码错误", status_code=401)
+    if not user.is_active:
+        raise ApiError("ACCOUNT_DISABLED", "账号已禁用", status_code=403)
+    from app.models import utcnow
+
+    user.last_login_at = utcnow()
+    record_audit(session, action="auth.login", user=user)
+    session.commit()
+    token = create_access_token(user_id=user.id, username=user.username, role=user.role)
+    return LoginResponse(access_token=token, user=UserOut.of(user))
+
+
+@router.get("/me", response_model=UserOut)
+def me(user: CurrentUser) -> UserOut:
+    return UserOut.of(user)
+
+
+@router.post("/auth/password")
+def change_password(payload: PasswordChange, user: CurrentUser, session: DbSession) -> dict[str, Any]:
+    if not verify_password(payload.old_password, user.password_hash):
+        raise ApiError("INVALID_CREDENTIALS", "原密码错误", status_code=400)
+    user.password_hash = hash_password(payload.new_password)
+    record_audit(session, action="auth.password_change", user=user)
+    session.commit()
+    return {"ok": True}
+
+
+@router.get("/users", response_model=list[UserOut])
+def list_users(user: CurrentUser, session: DbSession) -> list[UserOut]:
+    require_admin(user)
+    return [UserOut.of(u) for u in session.scalars(select(User).order_by(User.id)).all()]
+
+
+@router.post("/users", response_model=UserOut, status_code=201)
+def create_user(payload: UserCreate, user: CurrentUser, session: DbSession) -> UserOut:
+    require_admin(user)
+    if session.scalar(select(User).where(User.username == payload.username)):
+        raise ApiError("USER_EXISTS", "用户名已存在", status_code=409)
+    created = User(
+        username=payload.username,
+        display_name=payload.display_name or payload.username,
+        role=payload.role,
+        password_hash=hash_password(payload.password),
+    )
+    session.add(created)
+    session.flush()
+    record_audit(
+        session,
+        action="user.create",
+        user=user,
+        object_type="user",
+        object_id=created.id,
+        detail={"username": created.username, "role": created.role},
+    )
+    session.commit()
+    return UserOut.of(created)
+
+
+@router.patch("/users/{user_id}", response_model=UserOut)
+def update_user(
+    user_id: int,
+    payload: dict[str, Any],
+    user: CurrentUser,
+    session: DbSession,
+    page_size: int = Query(default=50, ge=1, le=200),
+) -> UserOut:
+    require_admin(user)
+    target = session.get(User, user_id)
+    if target is None:
+        raise ApiError("NOT_FOUND", "用户不存在", status_code=404)
+    allowed = {"display_name", "role", "is_active"}
+    unknown = set(payload) - allowed
+    if unknown:
+        raise ApiError("INVALID_FIELD", f"不支持修改字段: {sorted(unknown)}", status_code=400)
+    if "role" in payload and payload["role"] not in {"admin", "engineer", "delivery", "viewer"}:
+        raise ApiError("INVALID_FIELD", "非法角色", status_code=400)
+    if "is_active" in payload and not isinstance(payload["is_active"], bool):
+        raise ApiError("INVALID_FIELD", "is_active 必须为布尔值", status_code=400)
+    for key, value in payload.items():
+        setattr(target, key, value)
+    record_audit(session, action="user.update", user=user, object_type="user", object_id=target.id, detail=payload)
+    session.commit()
+    return UserOut.of(target)

@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+import traceback
+
+
+from app.config import get_settings
+from app.db import SessionLocal
+from app.errors import ApiError
+from app.jobs.queue import (
+    append_event,
+    claim_next,
+    finish,
+    heartbeat,
+    recover_expired_leases,
+    start_running,
+)
+from app.models import Job, WorkerHeartbeat, utcnow
+from app.observability import bind_job, clear_job, setup_logging
+
+logger = logging.getLogger("app.worker")
+
+# 固定 advisory lock key：同一时刻只允许一个 Worker 执行回收扫描。
+REAP_LOCK_KEY = 873_202_501
+
+
+def touch_worker(worker_id: str, *, job_id: int | None = None, stage: str = "idle") -> None:
+    """Worker 心跳落库（空闲也更新），/metrics 用它判断 Worker 是否存活。"""
+    try:
+        with SessionLocal() as session:
+            row = session.get(WorkerHeartbeat, worker_id)
+            if row is None:
+                row = WorkerHeartbeat(worker_id=worker_id)
+                session.add(row)
+            row.last_seen_at = utcnow()
+            row.current_job_id = job_id
+            row.current_stage = stage
+            row.pid = os.getpid()
+            session.commit()
+    except Exception:  # 心跳失败不能拖垮 Worker 主循环
+        logger.warning("worker.heartbeat_failed", exc_info=True, extra={"worker_id": worker_id})
+
+
+class Heartbeat(threading.Thread):
+    def __init__(self, job_id: int, fencing_token: int, interval: float) -> None:
+        super().__init__(daemon=True)
+        self.job_id = job_id
+        self.fencing_token = fencing_token
+        self.interval = interval
+        self.stop_event = threading.Event()
+        self.lost = False
+        self.stage = ""
+
+    def run(self) -> None:
+        while not self.stop_event.wait(self.interval):
+            with SessionLocal() as session:
+                job = session.get(Job, self.job_id)
+                if job is None:
+                    self.lost = True
+                    return
+                ok = heartbeat(session, job, fencing_token=self.fencing_token, stage=self.stage)
+                if not ok:
+                    self.lost = True
+                    return
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+
+def process_job(job: Job) -> None:
+    settings = get_settings()
+    from app.jobs.handlers import HANDLERS
+
+    handler = HANDLERS.get(job.type)
+    payload = job.payload or {}
+    raw_sandbox = payload.get("sandbox_id")
+    sandbox_id = int(raw_sandbox) if isinstance(raw_sandbox, (int, str)) and str(raw_sandbox).isdigit() else None
+    bind_job(job.id, sandbox_id)
+    started = time.time()
+    outcome = "UNKNOWN"
+    hb = Heartbeat(job.id, job.fencing_token, max(5.0, settings.job_heartbeat_seconds / 2))
+    hb.start()
+    logger.info("job.started", extra={"job_type": job.type, "stage": job.stage, "worker_id": job.lease_owner})
+    try:
+        with SessionLocal() as session:
+            if not start_running(session, job, job.fencing_token, stage="started"):
+                outcome = "NOT_STARTED"
+                hb.stop()
+                return
+        if handler is None:
+            raise ApiError("NO_HANDLER", f"未注册的任务类型: {job.type}", status_code=500)
+        result = handler(payload, job)
+        if hb.lost:
+            outcome = "FENCED"
+            with SessionLocal() as session:
+                append_event(session, session.get(Job, job.id), "fenced", "租约已被其他 Worker 接管，放弃写入")  # type: ignore[arg-type]
+                session.commit()
+            return
+        with SessionLocal() as session:
+            fresh = session.get(Job, job.id)
+            if fresh is None:
+                outcome = "MISSING"
+                return
+            if fresh.cancel_requested:
+                outcome = "CANCELLED"
+                finish(
+                    session,
+                    fresh,
+                    fencing_token=job.fencing_token,
+                    status="CANCELLED",
+                    result=result or {},
+                    error={"error_code": "CANCELLED", "message": "用户取消"},
+                )
+            else:
+                outcome = "SUCCEEDED"
+                finish(session, fresh, fencing_token=job.fencing_token, status="SUCCEEDED", result=result or {})
+    except Exception as exc:
+        outcome = "FAILED"
+        with SessionLocal() as session:
+            fresh = session.get(Job, job.id)
+            if fresh is None:
+                return
+            error = {
+                "error_code": getattr(exc, "error_code", type(exc).__name__),
+                "message": str(exc)[:2000],
+                "trace": traceback.format_exc()[-4000:],
+            }
+            logger.error(
+                "job.error",
+                extra={"job_type": job.type, "error_code": error["error_code"], "stage": job.stage},
+                exc_info=True,
+            )
+            from app.jobs.queue import requeue_after_failure
+
+            requeue_after_failure(session, fresh, fencing_token=job.fencing_token, error=error)
+    finally:
+        hb.stop()
+        logger.info(
+            "job.finished",
+            extra={
+                "job_type": job.type,
+                "stage": outcome,
+                "duration_ms": int((time.time() - started) * 1000),
+                "status": outcome,
+                "worker_id": job.lease_owner,
+            },
+        )
+        touch_worker(job.lease_owner or "unknown", job_id=job.id, stage=outcome)
+        clear_job()
+
+
+def run_reaper_once(worker_id: str) -> list[dict]:
+    """周期回收：到期沙箱 + `cleanup_status=PENDING/FAILED` 的失败沙箱（释放预留）。
+
+    多 Worker 并发时用 PostgreSQL advisory lock 串行化，避免重复删除任务。
+    """
+    from sqlalchemy import text
+
+    from app.sandbox.service import reap_expired
+
+    with SessionLocal() as session:
+        acquired = session.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": REAP_LOCK_KEY})
+        if not acquired:
+            return []
+        try:
+            result = reap_expired(session)
+        finally:
+            session.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": REAP_LOCK_KEY})
+    rows = (result or {}).get("results") or []
+    if rows:
+        ids = [row.get("sandbox_id") for row in rows]
+        # 日志格式器只透出固定字段，回收明细写入 message 便于运维检索。
+        logger.info(f"worker.reaped count={len(rows)} sandbox_ids={ids}", extra={"worker_id": worker_id})
+    return rows
+
+
+def deregister_worker(worker_id: str) -> None:
+    """一次性 Worker 退出时注销心跳。
+
+    否则 `--once` 运行（如回收取证脚本）会在 `worker_heartbeats` 留下永久行，
+    `/metrics` 持续输出 `vvp_worker_up{worker_id="..."} 0`，监控会误报“Worker 掉线”。
+    """
+    try:
+        with SessionLocal() as session:
+            row = session.get(WorkerHeartbeat, worker_id)
+            if row is not None:
+                session.delete(row)
+                session.commit()
+    except Exception:  # 注销失败不影响进程退出
+        logger.warning("worker.deregister_failed", exc_info=True, extra={"worker_id": worker_id})
+
+
+def run_worker(worker_id: str | None = None, *, once: bool = False) -> None:
+    settings = get_settings()
+    setup_logging()
+    worker_id = worker_id or f"worker-{int(time.time())}"
+    last_recover = 0.0
+    last_beat = 0.0
+    last_reap = 0.0
+    logger.info("worker.started", extra={"worker_id": worker_id, "event": "worker_started"})
+    try:
+        while True:
+            try:
+                if time.time() - last_beat > 10:
+                    touch_worker(worker_id)
+                    last_beat = time.time()
+                if time.time() - last_recover > 30:
+                    with SessionLocal() as session:
+                        recovered = recover_expired_leases(session)
+                    last_recover = time.time()
+                    if recovered:
+                        logger.warning("worker.leases_recovered", extra={"worker_id": worker_id, "status": recovered})
+                if time.time() - last_reap > settings.reap_interval_seconds:
+                    last_reap = time.time()
+                    try:
+                        run_reaper_once(worker_id)
+                    except Exception:
+                        logger.error("worker.reap_error", exc_info=True, extra={"worker_id": worker_id})
+                with SessionLocal() as session:
+                    job = claim_next(session, worker_id)
+                if job is None:
+                    if once:
+                        return
+                    time.sleep(settings.job_poll_seconds)
+                    continue
+                touch_worker(worker_id, job_id=job.id, stage="claimed")
+                process_job(job)
+                touch_worker(worker_id)
+                if once:
+                    return
+            except KeyboardInterrupt:
+                return
+            except Exception:
+                logger.error("worker.loop_error", exc_info=True, extra={"worker_id": worker_id})
+                time.sleep(2)
+    finally:
+        if once:
+            deregister_worker(worker_id)
+
+
+if __name__ == "__main__":
+    import sys
+
+    run_worker(sys.argv[1] if len(sys.argv) > 1 else None, once="--once" in sys.argv)

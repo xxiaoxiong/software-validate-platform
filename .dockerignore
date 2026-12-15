@@ -1,0 +1,22 @@
+# 后端镜像构建上下文裁剪：只保留 Dockerfile 需要的目录，避免把虚拟环境/前端依赖/离线资产发给 Docker
+.venv
+var
+artifacts
+docs
+fixtures
+collector
+host-agent
+scripts
+tests
+.screenshots
+.ruff_cache
+.pytest_cache
+**/__pycache__
+**/*.pyc
+.git
+.github
+frontend/node_modules
+frontend/dist
+backend/.env
+backend/.env.example
+backend/tests

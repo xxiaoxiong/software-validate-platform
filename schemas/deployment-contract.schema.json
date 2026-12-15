@@ -1,0 +1,120 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://vvp.local/schemas/deployment-contract.schema.json",
+  "title": "部署环境契约（DeploymentContractVersion.rules）",
+  "description": "P3-03/P3-04：契约描述产品对目标环境的依赖要求，与执行步骤（Recipe）分离。规则由兼容性引擎逐条求值，缺失事实按 missing_policy 处理，不得把未知当成通过。",
+  "type": "object",
+  "required": ["rules"],
+  "additionalProperties": false,
+  "properties": {
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/definitions/rule"}
+    }
+  },
+  "definitions": {
+    "rule": {
+      "type": "object",
+      "required": ["id", "operator"],
+      "anyOf": [
+        {"required": ["fact_key"]},
+        {"required": ["builtin"]}
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "规则唯一标识，同一契约内不得重复"
+        },
+        "title": {"type": "string"},
+        "scope": {
+          "type": "string",
+          "enum": ["host", "guest", "container", "process", "external"],
+          "description": "事实作用域；宿主机 glibc 与容器 glibc 必须分别判断"
+        },
+        "subject_id": {"type": "string"},
+        "fact_key": {
+          "type": "string",
+          "description": "被比较的事实键；与 builtin 二选一"
+        },
+        "builtin": {
+          "type": "string",
+          "description": "内置规则（如 arch_match/cpu_baseline/disk_space/package_manager），与 fact_key 二选一"
+        },
+        "operator": {
+          "type": "string",
+          "enum": [
+            "exists",
+            "absent",
+            "not_exists",
+            "eq",
+            "ne",
+            "in",
+            "not_in",
+            "contains_all",
+            "contains_any",
+            "regex",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "range",
+            "version_eq",
+            "version_ne",
+            "version_gt",
+            "version_gte",
+            "version_lt",
+            "version_lte"
+          ]
+        },
+        "expected": {
+          "description": "期望值；range 为 [low, high]，in/not_in/contains_* 为数组",
+          "type": ["string", "number", "boolean", "array", "object", "null"]
+        },
+        "required": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否必需项；必需项缺失/失败不得判定通过"
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["blocker", "warn", "info"],
+          "default": "warn"
+        },
+        "condition": {
+          "type": ["object", "null"],
+          "description": "条件规则：仅当 condition 事实比较成立时才求值",
+          "properties": {
+            "scope": {"type": "string"},
+            "subject_id": {"type": "string"},
+            "fact_key": {"type": "string"},
+            "operator": {"type": "string"},
+            "expected": {}
+          },
+          "additionalProperties": true
+        },
+        "missing_policy": {
+          "type": "string",
+          "enum": ["UNVERIFIED", "FAIL", "NOT_APPLICABLE"],
+          "default": "UNVERIFIED",
+          "description": "事实缺失时的处理策略；除 NOT_APPLICABLE 外不得视为通过"
+        },
+        "fidelity": {
+          "type": "string",
+          "enum": ["EXACT", "EQUIVALENT", "CONTROLLED", "EXCLUDED"],
+          "description": "复现等级（第 3.2 节）"
+        },
+        "scheme": {
+          "type": "string",
+          "enum": ["generic", "deb", "rpm", "semver", "kernel"],
+          "description": "版本比较语义；未指定按 rpm 语义"
+        },
+        "rationale": {"type": "string"},
+        "remediation": {"type": "string"},
+        "probe_ref": {"type": "string", "description": "行为探针引用（可见能力≠可执行性）"}
+      }
+    }
+  }
+}

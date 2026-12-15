@@ -1,0 +1,8 @@
+$ docker version --format '{{.Server.Version}}'
+--- stdout ---
+
+
+--- stderr ---
+permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/version": dial unix /var/run/docker.sock: connect: permission denied
+
+exit=1

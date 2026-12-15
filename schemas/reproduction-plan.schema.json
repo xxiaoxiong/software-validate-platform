@@ -1,0 +1,103 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://vvp.local/schemas/reproduction-plan.schema.json",
+  "title": "复现与验证计划（ReproductionPlan.plan）",
+  "description": "P3-07：由客户事实、契约结果与执行节点能力生成。计划配置不能替代 Guest 实测；存在 blocking_reasons 时只能进入另行标注的诊断/整改任务，不得作为目标通过。",
+  "type": "object",
+  "required": [
+    "route",
+    "route_reason",
+    "backend",
+    "target_arch",
+    "target_os",
+    "cpu",
+    "deviations",
+    "items",
+    "blocking_reasons",
+    "pre_deploy_probes",
+    "post_deploy_probes",
+    "excluded",
+    "notes"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "route": {
+      "type": "string",
+      "enum": ["L1", "L2", "L3", "L4"],
+      "description": "L1 静态预检 / L2 同架构 KVM / L3 跨架构 TCG / L4 真实目标硬件（人工登记）"
+    },
+    "route_reason": {"type": "string"},
+    "backend": {"type": "string", "enum": ["kvm", "tcg", "manual"]},
+    "target_arch": {"type": "string", "minLength": 1},
+    "target_os": {
+      "type": "object",
+      "required": ["id", "version_id"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "version_id": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": true
+    },
+    "cpu": {
+      "type": "object",
+      "description": "CPU 能力匹配结果：visible flags（advertised）与 instruction_probe 必须分开记录",
+      "required": ["arch", "baseline", "supported"],
+      "properties": {
+        "arch": {"type": "string"},
+        "model": {"type": "string"},
+        "features": {"type": "array", "items": {"type": "string"}},
+        "baseline": {"type": "string"},
+        "supported": {"type": "boolean"},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "mode": {"type": "string"},
+        "dictionary_model": {"type": "string"},
+        "baseline_required": {"type": "string"},
+        "baseline_selected": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "image": {
+      "type": ["object", "null"],
+      "description": "登记过的系统镜像；未实测的镜像不得显示为已支持",
+      "properties": {
+        "id": {"type": "integer"},
+        "name": {"type": "string"},
+        "arch": {"type": "string"},
+        "verified": {"type": "boolean"},
+        "source": {"type": "string"},
+        "registered_on_node": {"type": "boolean"},
+        "os_match": {"type": ["boolean", "null"]}
+      },
+      "additionalProperties": true
+    },
+    "capacity": {"type": "object", "additionalProperties": true},
+    "node_capabilities": {"type": "object", "additionalProperties": true},
+    "deviations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "severity", "message"],
+        "properties": {
+          "id": {"type": "string"},
+          "severity": {"type": "string", "enum": ["blocker", "warn", "info"]},
+          "message": {"type": "string"}
+        },
+        "additionalProperties": true
+      }
+    },
+    "items": {
+      "type": "array",
+      "description": "逐项复现要求：目标配置、复现等级、探针、来源与不可复现项",
+      "items": {"type": "object", "additionalProperties": true}
+    },
+    "blocking_reasons": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "非空表示只能进入诊断/整改任务，不能作为目标通过"
+    },
+    "pre_deploy_probes": {"type": "array", "items": {"type": "string"}},
+    "post_deploy_probes": {"type": "array", "items": {"type": "string"}},
+    "excluded": {"type": "array", "items": {"type": "string"}},
+    "notes": {"type": "string"}
+  }
+}

@@ -1,0 +1,12 @@
+$ cd /opt/vvp-app && sudo docker compose -f docker-compose.yml up -d --remove-orphans
+--- stdout ---
+
+--- stderr ---
+ Network vvp-app_default  Creating
+ Network vvp-app_default  Created
+ Container vvp-app-web-1  Creating
+ Container vvp-app-web-1  Created
+ Container vvp-app-web-1  Starting
+ Container vvp-app-web-1  Started
+
+exit=0

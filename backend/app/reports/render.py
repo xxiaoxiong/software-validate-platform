@@ -1,0 +1,308 @@
+"""验证报告生成（P6-10/P6-11）。
+
+报告内容固定写盘（内容 + 版本 + 哈希），后续模板变化不影响历史报告。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+
+from jinja2 import Environment, select_autoescape
+from sqlalchemy import select
+
+from app.db import SessionLocal
+from app.errors import ApiError
+from app.models import (
+    AcceptanceRecord,
+    Artifact,
+    CheckRun,
+    DeploymentContractVersion,
+    DeploymentRecipe,
+    DeploymentRun,
+    DeploymentStep,
+    EnvironmentSnapshot,
+    OSImage,
+    Product,
+    ProductVersion,
+    Report,
+    ReproductionPlan,
+    Sandbox,
+    SandboxTemplate,
+    utcnow,
+)
+from app.storage.local import storage
+
+TEMPLATE = """<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>{{ title }}</title>
+<style>
+ body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;margin:32px;color:#1f2933;line-height:1.6}
+ h1{font-size:24px;border-bottom:2px solid #2563eb;padding-bottom:8px}
+ h2{font-size:18px;margin-top:28px;color:#1e40af}
+ table{border-collapse:collapse;width:100%;margin:8px 0 16px}
+ th,td{border:1px solid #d6dae1;padding:6px 10px;text-align:left;font-size:13px;vertical-align:top}
+ th{background:#f1f5f9}
+ .verdict{display:inline-block;padding:4px 12px;border-radius:4px;font-weight:600;color:#fff}
+ .PASS_IN_SCOPE{background:#15803d}.CONDITIONAL{background:#b45309}.FAILED{background:#b91c1c}.INCOMPLETE{background:#475569}
+ .muted{color:#64748b;font-size:12px}
+ code{background:#f8fafc;padding:1px 4px;border-radius:3px}
+</style></head><body>
+<h1>{{ title }}</h1>
+<p class="muted">报告版本 {{ version }} · 生成时间 {{ generated_at }} · 内容哈希 {{ content_hash }}</p>
+<p>最终结论：<span class="verdict {{ report.verdict }}">{{ report.verdict }}</span></p>
+{% if report.verdict_reason %}<p class="muted">{{ report.verdict_reason }}</p>{% endif %}
+
+<h2>1. 结论拆分</h2>
+<table><tr><th>环节</th><th>结论</th><th>说明</th></tr>
+{% for row in report.conclusions %}<tr><td>{{ row.stage }}</td><td>{{ row.result }}</td><td>{{ row.note }}</td></tr>{% endfor %}
+</table>
+
+<h2>2. 客户环境与 Guest 实测</h2>
+<table><tr><th>对象</th><th>值</th></tr>
+{% for key, value in report.environment.items() %}<tr><td>{{ key }}</td><td><code>{{ value }}</code></td></tr>{% endfor %}
+</table>
+
+<h2>3. 产品与制品</h2>
+<table><tr><th>对象</th><th>值</th></tr>
+{% for key, value in report.product.items() %}<tr><td>{{ key }}</td><td>{{ value }}</td></tr>{% endfor %}
+</table>
+
+<h2>4. 虚拟化后端与 CPU 能力</h2>
+<table><tr><th>项</th><th>值</th></tr>
+{% for key, value in report.backend.items() %}<tr><td>{{ key }}</td><td>{{ value }}</td></tr>{% endfor %}
+</table>
+{% if report.probes %}<h2>5. 指令探针与可见能力</h2>
+<table><tr><th>能力</th><th>可见</th><th>探针结果</th><th>说明</th></tr>
+{% for probe in report.probes %}<tr><td>{{ probe.name }}</td><td>{{ probe.advertised }}</td><td>{{ probe.probe }}</td><td>{{ probe.note }}</td></tr>{% endfor %}
+</table>{% endif %}
+
+<h2>6. 复现差异</h2>
+{% if report.reproduction.differences %}
+<table><tr><th>事实</th><th>目标</th><th>Guest</th><th>级别</th><th>结论</th></tr>
+{% for d in report.reproduction.differences %}<tr><td>{{ d.fact_key }}</td><td>{{ d.target }}</td><td>{{ d.guest }}</td><td>{{ d.fidelity }}</td><td>{{ d.status }}</td></tr>{% endfor %}
+</table>
+{% else %}<p>无差异记录或未绑定目标快照。</p>{% endif %}
+
+<h2>7. 部署步骤</h2>
+<table><tr><th>#</th><th>步骤</th><th>退出码</th><th>状态</th><th>耗时(s)</th></tr>
+{% for s in report.steps %}<tr><td>{{ s.seq }}</td><td>{{ s.name }}</td><td>{{ s.exit_code }}</td><td>{{ s.status }}</td><td>{{ s.duration }}</td></tr>{% endfor %}
+</table>
+
+<h2>8. 自动检查</h2>
+<table><tr><th>检查项</th><th>状态</th><th>期望</th><th>实际</th></tr>
+{% for c in report.checks %}<tr><td>{{ c.name }}</td><td>{{ c.status }}</td><td>{{ c.expected }}</td><td>{{ c.actual }}</td></tr>{% endfor %}
+</table>
+
+<h2>9. 人工验收</h2>
+{% if report.acceptance %}
+<table><tr><th>检查项</th><th>结果</th><th>验收人</th><th>备注</th></tr>
+{% for a in report.acceptance %}<tr><td>{{ a.item }}</td><td>{{ a.status }}</td><td>{{ a.reviewer }}</td><td>{{ a.note }}</td></tr>{% endfor %}
+</table>
+{% else %}<p>尚未完成人工验收，最终结论不得为无条件通过。</p>{% endif %}
+
+<h2>10. 环境漂移</h2>
+<p>状态：{{ report.drift.status }}；共 {{ report.drift.changes|length }} 项变化。</p>
+{% if report.drift.unexpected %}<table><tr><th>事实</th><th>部署前</th><th>部署后</th></tr>
+{% for d in report.drift.unexpected %}<tr><td>{{ d.fact_key }}</td><td>{{ d.before }}</td><td>{{ d.after }}</td></tr>{% endfor %}</table>{% endif %}
+
+<h2>11. 未验证范围与建议</h2>
+<ul>{% for item in report.limitations %}<li>{{ item }}</li>{% endfor %}</ul>
+<p class="muted">本报告由平台自动生成，证据文件与哈希保存在平台制品存储中；TCG 场景不构成性能或硬件认证结论。</p>
+</body></html>
+"""
+
+
+def build_content(session, run: DeploymentRun) -> dict[str, Any]:
+    sandbox = session.get(Sandbox, run.sandbox_id)
+    artifact = session.get(Artifact, run.artifact_id)
+    version = session.get(ProductVersion, run.product_version_id)
+    product = session.get(Product, version.product_id) if version else None
+    recipe = session.get(DeploymentRecipe, run.recipe_id)
+    contract = session.get(DeploymentContractVersion, run.contract_version_id) if run.contract_version_id else None
+    plan = session.get(ReproductionPlan, run.plan_id) if run.plan_id else None
+    customer_snapshot = session.get(EnvironmentSnapshot, run.snapshot_id) if run.snapshot_id else None
+    template = session.get(SandboxTemplate, sandbox.template_id) if sandbox and sandbox.template_id else None
+    image = session.get(OSImage, template.os_image_id) if template else None
+    guest_snapshot_id = ((sandbox.detail or {}).get("guest_snapshot_id") if sandbox else None)
+    guest_snapshot = session.get(EnvironmentSnapshot, guest_snapshot_id) if guest_snapshot_id else None
+    check_runs = session.scalars(
+        select(CheckRun).where(CheckRun.deployment_run_id == run.id).order_by(CheckRun.id.desc())
+    ).all()
+    latest_checks = check_runs[0] if check_runs else None
+    acceptance = session.scalars(
+        select(AcceptanceRecord).where(AcceptanceRecord.deployment_run_id == run.id).order_by(AcceptanceRecord.id)
+    ).all()
+    steps = session.scalars(
+        select(DeploymentStep).where(DeploymentStep.run_id == run.id).order_by(DeploymentStep.seq)
+    ).all()
+
+    repro = (sandbox.detail or {}).get("reproduction", {}) if sandbox else {}
+    checks_summary = (latest_checks.summary if latest_checks else {}) or {}
+    drift = run.drift or {"status": "UNKNOWN", "changes": [], "unexpected": []}
+
+    acceptance_all_pass = bool(acceptance) and all(a.status == "PASS" for a in acceptance)
+    acceptance_done = bool(acceptance)
+    precheck = "PASS"
+    if plan and plan.run_id:
+        from app.models import CompatibilityRun
+
+        compat = session.get(CompatibilityRun, plan.run_id)
+        precheck = (compat.summary or {}).get("conclusion", "UNKNOWN") if compat else "UNKNOWN"
+
+    conclusions = [
+        {"stage": "L1 静态预检", "result": precheck, "note": "静态通过仅代表预检，不等于部署通过"},
+        {"stage": "环境复现", "result": sandbox.repro_status if sandbox else "N/A", "note": "Guest 实测与客户目标比对结果"},
+        {"stage": "部署执行", "result": run.state, "note": "真实步骤与退出码见部署步骤"},
+        {"stage": "自动检查", "result": "PASS" if checks_summary.get("failed", 1) == 0 and checks_summary else "FAIL", "note": str(checks_summary)},
+        {"stage": "人工验收", "result": "PASS" if acceptance_all_pass else ("INCOMPLETE" if not acceptance_done else "FAIL"), "note": f"{len(acceptance)} 条记录"},
+    ]
+
+    if run.state not in {"SUCCEEDED"}:
+        verdict = "FAILED" if run.state in {"FAILED", "CHECKS_FAILED"} else "INCOMPLETE"
+        reason = f"部署执行状态为 {run.state}"
+    elif precheck == "BLOCKED":
+        verdict = "FAILED"
+        reason = "静态预检存在 BLOCKER 失败"
+    elif checks_summary.get("failed", 0):
+        verdict = "FAILED"
+        reason = "自动检查存在失败项"
+    elif sandbox and sandbox.repro_status == "BLOCKED":
+        verdict = "FAILED"
+        reason = "复现门禁被关键差异阻断"
+    elif not acceptance_done:
+        verdict = "INCOMPLETE"
+        reason = "人工验收未完成，不能签发无条件通过"
+    elif not acceptance_all_pass:
+        verdict = "FAILED"
+        reason = "人工验收存在失败项"
+    elif sandbox and sandbox.repro_status != "VERIFIED" or precheck != "PASS" or drift.get("unexpected"):
+        verdict = "CONDITIONAL"
+        reason = "存在受控差异/静态风险/环境漂移，需人工复核"
+    else:
+        verdict = "PASS_IN_SCOPE"
+        reason = "关键检查、自动检查与人工验收均通过（范围见未验证项）"
+
+    limitations = [
+        "仅覆盖本次登记制品与目标环境组合，不构成全部客户环境结论",
+        "CPU 可见能力与指令探测分别记录；隐藏 flag 不代表指令必然被禁止",
+        "GPU/NPU、物理设备、固件与真实性能未验证",
+        "客户正式制品与人工验收缺失时不得视为正式交付验收",
+    ]
+    if sandbox and sandbox.backend == "tcg":
+        limitations.append("TCG 为跨架构功能性模拟，不用于性能与硬件认证结论")
+    if plan and plan.plan:
+        limitations.extend(plan.plan.get("excluded", [])[:5])
+
+    probes = _extract_probes(guest_snapshot)
+
+    return {
+        "verdict": verdict,
+        "verdict_reason": reason,
+        "conclusions": conclusions,
+        "environment": {
+            "客户快照": f"{customer_snapshot.anonymous_host_alias} @ {customer_snapshot.collected_at.isoformat()}" if customer_snapshot else "未绑定",
+            "客户报告哈希": customer_snapshot.raw_sha256 if customer_snapshot else "",
+            "Guest 快照": f"#{guest_snapshot.id} {guest_snapshot.anonymous_host_alias}" if guest_snapshot else "未采集",
+            "Guest OS": (guest_snapshot.summary or {}).get("key_facts", {}).get("os.id", {}).get("value", "") if guest_snapshot else "",
+            "Guest 内核": (guest_snapshot.summary or {}).get("key_facts", {}).get("os.kernel_release", {}).get("value", "") if guest_snapshot else "",
+            "复现门禁": sandbox.repro_status if sandbox else "",
+        },
+        "product": {
+            "产品": f"{product.name} {version.version}" if product and version else "",
+            "制品": f"{artifact.name} ({artifact.kind})" if artifact else "",
+            "制品 SHA-256": artifact.sha256 if artifact else "",
+            "制品架构": artifact.arch if artifact else "",
+            "部署方式": run.mode,
+            "配方": f"{recipe.name} v{recipe.version}" if recipe else "",
+            "契约": f"v{contract.version} sha256={contract.content_sha256[:16]}…" if contract and contract.content_sha256 else ("v%s" % contract.version if contract else "未关联"),
+        },
+        "backend": {
+            "后端": sandbox.backend if sandbox else "",
+            "虚拟化": "libvirt + QEMU",
+            "系统镜像": image.name if image else "",
+            "镜像来源/许可": f"{image.source} / {image.license}" if image else "",
+            "CPU 配置": json.dumps(sandbox.cpu_config if sandbox else {}, ensure_ascii=False),
+            "资源": json.dumps(sandbox.resources if sandbox else {}, ensure_ascii=False),
+            "SSH relay 端口": str(sandbox.ssh_port if sandbox else ""),
+        },
+        "probes": probes,
+        "reproduction": {
+            "status": sandbox.repro_status if sandbox else "UNVERIFIED",
+            "differences": repro.get("differences", []),
+            "blocked": repro.get("blocked_facts", []),
+            "unverified": repro.get("unverified_facts", []),
+        },
+        "steps": [
+            {
+                "seq": s.seq,
+                "name": s.name,
+                "exit_code": s.exit_code,
+                "status": s.status,
+                "duration": (s.detail or {}).get("duration_seconds", ""),
+            }
+            for s in steps
+        ],
+        "checks": [
+            {"name": c.name, "status": c.status, "expected": c.expected, "actual": c.actual}
+            for c in (latest_checks.items if latest_checks else [])
+        ],
+        "acceptance": [
+            {"item": a.item, "status": a.status, "reviewer": a.reviewer_name or a.reviewer_id, "note": a.note}
+            for a in acceptance
+        ],
+        "drift": drift,
+        "limitations": limitations,
+    }
+
+
+def _extract_probes(snapshot: EnvironmentSnapshot | None) -> list[dict[str, Any]]:
+    if snapshot is None:
+        return []
+
+    # 允许在报告阶段查询，这里依赖调用方会话不可用，改为从 summary 提取
+    key_facts = (snapshot.summary or {}).get("key_facts", {})
+    probes = []
+    for name, data in key_facts.items():
+        probes.append({"name": name, "advertised": data.get("value"), "probe": "见 Guest 快照", "note": data.get("status", "")})
+    return probes
+
+
+def generate_report(deployment_run_id: int, *, created_by: int | None = None) -> dict[str, Any]:
+    with SessionLocal() as session:
+        run = session.get(DeploymentRun, deployment_run_id)
+        if run is None:
+            raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
+        content = build_content(session, run)
+        latest = session.scalar(
+            select(Report).where(Report.deployment_run_id == run.id).order_by(Report.version.desc())
+        )
+        version = (latest.version + 1) if latest else 1
+        title = f"验证报告 #{run.id} v{version}"
+        content_hash = hashlib.sha256(
+            json.dumps(content, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        env = Environment(autoescape=select_autoescape(["html"]))
+        html = env.from_string(TEMPLATE).render(
+            title=title,
+            version=version,
+            generated_at=utcnow().isoformat(),
+            content_hash=content_hash,
+            report=content,
+        )
+        relative = f"reports/p{run.project_id}/run-{run.id}-v{version}.html"
+        _, sha = storage.write_text(relative, html)
+        report = Report(
+            project_id=run.project_id,
+            deployment_run_id=run.id,
+            version=version,
+            title=title,
+            verdict=content["verdict"],
+            path=relative,
+            sha256=sha,
+            content={**content, "content_hash": content_hash},
+            created_by=created_by,
+        )
+        session.add(report)
+        session.flush()
+        session.commit()
+        return {"report_id": report.id, "version": version, "verdict": report.verdict, "path": relative, "sha256": sha}

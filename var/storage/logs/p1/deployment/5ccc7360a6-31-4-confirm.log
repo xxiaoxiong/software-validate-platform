@@ -1,0 +1,7 @@
+$ echo CONFIRMED
+--- stdout ---
+CONFIRMED
+
+--- stderr ---
+
+exit=0

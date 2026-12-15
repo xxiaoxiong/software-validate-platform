@@ -1,0 +1,1264 @@
+"""沙箱编排（P4-04/P4-05/P4-07/P4-10）。"""
+from __future__ import annotations
+
+import os
+import re
+import secrets
+import shlex
+import uuid
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.compatibility.cpu import normalize_arch
+from app.db import SessionLocal
+from app.errors import ApiError
+from app.models import (
+    EnvironmentFact,
+    EnvironmentProfile,
+    EnvironmentSnapshot,
+    ExecutionNode,
+    OSImage,
+    PreviewSession,
+    Reservation,
+    ReproductionPlan,
+    Sandbox,
+    SandboxOperation,
+    SandboxTemplate,
+    utcnow,
+)
+from app.sandbox.agent_client import HostAgentClient
+from app.sandbox.backend import SandboxSpec, backend_for
+from app.sandbox.guest import GuestConnector, generate_keypair, private_key_path
+from app.storage.local import storage
+
+RELAY_PORT_MIN = 22000
+RELAY_PORT_MAX = 22199
+# Agent 自身维护的内部域（例如预览/中继用 VM），不对应平台沙箱，不能算作孤儿域。
+INTERNAL_DOMAIN_SANDBOX_IDS = {"relay"}
+
+
+def _settings():
+    return get_settings()
+
+
+def allocate_relay_port(session: Session, *, exclude_sandbox_id: int | None = None) -> int:
+    used = set(
+        session.scalars(
+            select(Sandbox.ssh_port).where(Sandbox.state.notin_(("DELETED",)))
+        ).all()
+    )
+    if exclude_sandbox_id is not None:
+        used.discard(
+            session.scalar(select(Sandbox.ssh_port).where(Sandbox.id == exclude_sandbox_id)) or 0
+        )
+    for port in range(RELAY_PORT_MIN, RELAY_PORT_MAX + 1):
+        if port not in used:
+            return port
+    raise ApiError("NO_FREE_PORT", "SSH relay 端口耗尽", status_code=409)
+
+
+def allocate_preview_relay_port(session: Session, *, exclude_preview_id: str | None = None) -> int:
+    """预览中继端口分配：必须避开同名宿主机端口上已占用的 SSH relay 与其它预览，否则网关会转发到错误的服务。"""
+    used = set(
+        session.scalars(select(Sandbox.ssh_port).where(Sandbox.state.notin_(("DELETED",)))).all()
+    )
+    used |= set(
+        session.scalars(
+            select(PreviewSession.relay_port).where(
+                PreviewSession.state == "ACTIVE", PreviewSession.relay_port > 0
+            )
+        ).all()
+    )
+    if exclude_preview_id is not None:
+        used.discard(
+            session.scalar(select(PreviewSession.relay_port).where(PreviewSession.id == exclude_preview_id)) or 0
+        )
+    for port in range(RELAY_PORT_MIN, RELAY_PORT_MAX + 1):
+        if port not in used:
+            return port
+    raise ApiError("NO_FREE_PORT", "预览中继端口耗尽", status_code=409)
+
+
+def _record_operation(
+    session: Session, sandbox_id: int, op_type: str, params: dict[str, Any], *, state: str = "RUNNING"
+) -> SandboxOperation:
+    op = SandboxOperation(
+        sandbox_id=sandbox_id,
+        op_type=op_type,
+        state=state,
+        params=params,
+        started_at=utcnow() if state == "RUNNING" else None,
+    )
+    session.add(op)
+    session.flush()
+    return op
+
+
+def _finish_operation(session: Session, op: SandboxOperation, result: dict | None = None, error: str = "") -> None:
+    op.state = "FAILED" if error else "SUCCEEDED"
+    op.result = result or {}
+    op.error = error
+    op.finished_at = utcnow()
+
+
+def build_cloud_init(
+    *,
+    sandbox: Sandbox,
+    public_key: str,
+    template: SandboxTemplate,
+    static_ip: str | None = None,
+) -> tuple[str, str]:
+    hostname = sandbox.domain_name.replace("_", "-")[:48]
+    packages = list((template.init or {}).get("packages", []))
+    extra = (template.init or {}).get("extra_user_data", "")
+    user_data = f"""#cloud-config
+hostname: {hostname}
+preserve_hostname: false
+manage_etc_hosts: true
+users:
+  - name: {sandbox.ssh_user}
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - {public_key}
+ssh_pwauth: false
+disable_root: true
+package_update: false
+packages:
+{os.linesep.join('  - ' + p for p in packages) if packages else '  []'}
+write_files:
+  - path: /etc/ssh/sshd_config.d/99-vvp.conf
+    permissions: '0644'
+    content: |
+      PasswordAuthentication no
+      PermitRootLogin no
+      AllowUsers {sandbox.ssh_user}
+runcmd:
+  - systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+{extra}
+"""
+    meta_data = f"""instance-id: {sandbox.domain_uuid}
+local-hostname: {hostname}
+"""
+    return user_data, meta_data
+
+
+PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]{0,60}$")
+MOUNT_RE = re.compile(r"^/[A-Za-z0-9][A-Za-z0-9._-]{0,40}$")
+
+
+def _requested_environment(template: SandboxTemplate, plan: ReproductionPlan | None) -> dict[str, Any]:
+    """合并模板显式配置与复现计划的环境目标（P4-05）。
+
+    模板里的显式配置优先（运维已确认的目标），计划补充模板未配置项；
+    两者都没有时返回空配置，不凭空造环境。
+    """
+    init_cfg = dict(template.init or {})
+    plan_spec = dict((plan.plan or {}).get("environment_spec") or {}) if plan is not None else {}
+    data_disk = init_cfg.get("data_disk") or plan_spec.get("filesystem") or None
+    security = init_cfg.get("security") or plan_spec.get("security") or None
+    packages = list(init_cfg.get("packages") or [])
+    for pkg in packages:
+        if not PACKAGE_RE.fullmatch(str(pkg)):
+            raise ApiError("INVALID_PACKAGE", f"非法软件包名: {pkg}", status_code=400)
+    if data_disk:
+        mount_point = str(data_disk.get("mount_point") or "/data")
+        if not MOUNT_RE.fullmatch(mount_point):
+            raise ApiError("INVALID_MOUNT_POINT", f"非法挂载点: {mount_point}", status_code=400)
+    if security:
+        selinux_mode = str(security.get("selinux_mode") or "")
+        apparmor = str(security.get("apparmor") or "")
+        if selinux_mode not in {"", "enforcing", "permissive", "disabled"}:
+            raise ApiError("INVALID_SELINUX", f"未知 SELinux 模式: {selinux_mode}", status_code=400)
+        if apparmor not in {"", "enabled", "disabled"}:
+            raise ApiError("INVALID_APPARMOR", f"未知 AppArmor 状态: {apparmor}", status_code=400)
+    return {
+        "data_disk": data_disk,
+        "security": security,
+        "packages": packages,
+        "kernel_release": str((plan_spec.get("kernel") or {}).get("release") or ""),
+        "source": "template" if (init_cfg.get("data_disk") or init_cfg.get("security")) else ("plan" if plan_spec else "none"),
+    }
+
+
+def _network_from_config(cfg: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """把沙箱模板 / 沙箱记录的 allowlist 转换为 Agent 的出站规则。
+
+    此前实现把 network 从 cpu_config 读取，导致模板 allowlist 永远不生效（实际全部 isolated）。
+    """
+    allowlist = cfg.get("allowlist") or []
+    mode = str(cfg.get("mode") or "isolated")
+    if mode != "allowlist" and not allowlist:
+        return "isolated", []
+    egress: list[dict[str, Any]] = []
+    for entry in allowlist:
+        if isinstance(entry, str):
+            egress.append({"cidr": entry, "ports": []})
+        elif isinstance(entry, dict) and entry.get("cidr"):
+            egress.append(
+                {
+                    "cidr": str(entry["cidr"]),
+                    "ports": [int(p) for p in (entry.get("ports") or [])],
+                }
+            )
+    return "allowlist", egress
+
+
+def _merge_detail(sandbox_id: int, patch: dict[str, Any]) -> dict[str, Any]:
+    """按 key 合并 sandbox.detail，避免各阶段互相覆盖（agent_create / environment_config 等）。"""
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is None:
+            return {}
+        detail = dict(sandbox.detail or {})
+        detail.update(patch)
+        sandbox.detail = detail
+        session.commit()
+        return detail
+
+
+def create_sandbox(sandbox_id: int, *, job_id: int | None = None) -> dict[str, Any]:
+    """完整创建流水线：预留 → 创建域 → 启动 → 等待 SSH → Guest 采集 → 门禁判定。"""
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is None:
+            raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        if sandbox.state not in {"CREATING", "ERROR"}:
+            raise ApiError("INVALID_STATE", f"沙箱状态 {sandbox.state} 不允许创建", status_code=409)
+        template = session.get(SandboxTemplate, sandbox.template_id) if sandbox.template_id else None
+        if template is None:
+            raise ApiError("NO_TEMPLATE", "沙箱缺少模板", status_code=409)
+        image = session.get(OSImage, template.os_image_id)
+        if image is None:
+            raise ApiError("NO_IMAGE", "沙箱模板未关联系统镜像", status_code=409)
+        if not image.verified:
+            raise ApiError(
+                "IMAGE_NOT_VERIFIED",
+                "系统镜像尚未在本平台实测验证，禁止标记为已支持；请先在节点上完成镜像验证",
+                status_code=409,
+            )
+        plan = session.get(ReproductionPlan, sandbox.plan_id) if sandbox.plan_id else None
+        if plan is not None:
+            target_arch = normalize_arch(str((plan.plan or {}).get("target_arch") or ""))
+            if target_arch and normalize_arch(image.arch) != target_arch:
+                raise ApiError(
+                    "ARCH_MISMATCH",
+                    f"复现计划目标架构 {target_arch} 与镜像架构 {image.arch} 不一致，禁止用其他架构镜像冒充目标环境",
+                    status_code=409,
+                    details={"target_arch": target_arch, "image_arch": image.arch},
+                )
+        nodes = session.scalars(
+            select(ExecutionNode).where(ExecutionNode.enabled.is_(True), ExecutionNode.status == "ONLINE")
+        ).all()
+        if not nodes:
+            raise ApiError("NO_NODE", "没有 ONLINE 的执行节点", status_code=409)
+        node = nodes[0]
+        accel = "kvm" if template.backend == "kvm" else "tcg"
+        backend = backend_for(node, accel)
+        caps = backend.capabilities()
+        if accel == "kvm" and not caps.kvm:
+            raise ApiError("KVM_UNAVAILABLE", "执行节点无可用 KVM，同架构验证被阻断", status_code=409)
+        if accel == "tcg" and normalize_arch(image.arch) not in {normalize_arch(a) for a in caps.tcg_arches}:
+            raise ApiError(
+                "TCG_UNSUPPORTED_ARCH",
+                f"执行节点未声明 TCG 支持 {image.arch}",
+                status_code=409,
+                details={"tcg_arches": caps.tcg_arches},
+            )
+        # CPU 配置必须落在节点真实允许清单内；不允许把平台静态假设发送给 Agent 后失败。
+        requested_cpu = sandbox.cpu_config or {}
+        cpu_mode = str(requested_cpu.get("mode", "baseline"))
+        requested_baseline = str(requested_cpu.get("baseline", ""))
+        if accel == "kvm" and cpu_mode == "baseline":
+            if requested_baseline and caps.cpu_baselines and requested_baseline not in caps.cpu_baselines:
+                raise ApiError(
+                    "CPU_BASELINE_UNAVAILABLE",
+                    f"执行节点不支持要求的 CPU 基线 {requested_baseline}",
+                    status_code=409,
+                    details={"allowed_cpu_baselines": caps.cpu_baselines},
+                )
+            if not requested_baseline:
+                # 计划未解析出基线（如目标基线不可识别）：用节点已上报的最高可用基线，并记录来源。
+                requested_baseline = caps.cpu_baselines[-1] if caps.cpu_baselines else "x86-64-v3"
+                requested_cpu = {**requested_cpu, "baseline": requested_baseline, "baseline_source": "node_default"}
+                sandbox.cpu_config = requested_cpu
+        if accel == "kvm" and cpu_mode == "model":
+            requested_model = str(requested_cpu.get("model", ""))
+            if requested_model and caps.cpu_models and requested_model not in caps.cpu_models:
+                raise ApiError(
+                    "CPU_MODEL_UNAVAILABLE",
+                    f"执行节点不支持要求的 CPU 型号 {requested_model}",
+                    status_code=409,
+                    details={"cpu_models": caps.cpu_models[:20]},
+                )
+
+        _reserve_resources(session, sandbox, node, template)
+        ssh_port = sandbox.ssh_port or allocate_relay_port(session, exclude_sandbox_id=sandbox.id)
+        sandbox.ssh_port = ssh_port
+        sandbox.node_id = node.id
+        sandbox.backend = accel
+        key_rel, public_key = generate_keypair(sandbox.id)
+        sandbox.ssh_credential_ref = key_rel
+        sandbox.domain_name = sandbox.domain_name or f"vvp-{sandbox.id}-{secrets.token_hex(3)}"
+        sandbox.domain_uuid = sandbox.domain_uuid or str(uuid.uuid4())
+        # cloud-init 由 Host Agent 依据类型化参数渲染（不接受平台侧注入的任意脚本）。
+        env_request = _requested_environment(template, plan)
+        network_mode, egress = _network_from_config(dict(sandbox.network_config or {}))
+        _record_operation(session, sandbox.id, "create", {"node_id": node.id, "backend": accel})
+        session.commit()
+        sandbox_id_local = sandbox.id
+        domain_name = sandbox.domain_name
+        image_name = os.path.basename(image.path)
+        image_arch = image.arch
+        cpu_cfg = sandbox.cpu_config or {}
+        ssh_user = sandbox.ssh_user or "vvp"
+        hostname = f"sbx-{sandbox.id}"
+
+    try:
+        with SessionLocal() as session:
+            sandbox = session.get(Sandbox, sandbox_id_local)
+            node = session.get(ExecutionNode, sandbox.node_id)  # type: ignore[arg-type]
+            assert node is not None
+            backend = backend_for(node, accel)
+            spec = SandboxSpec(
+                sandbox_id=f"sbx-{sandbox_id_local}",
+                domain_name=domain_name,
+                arch=image_arch,
+                virt=accel,
+                vcpu=int((sandbox.resources or {}).get("vcpu", 2)),
+                memory_mib=int((sandbox.resources or {}).get("memory_mb", 2048)),
+                disk_gib=int((sandbox.resources or {}).get("disk_gb", 20)),
+                base_image=image_name,
+                hostname=hostname,
+                ssh_user=ssh_user,
+                ssh_public_key=public_key,
+                cpu_mode=str(cpu_cfg.get("mode", "baseline")),
+                cpu_baseline=str(cpu_cfg.get("baseline", "x86-64-v3")),
+                cpu_model=str(cpu_cfg.get("model", "")),
+                cpu_features=list(cpu_cfg.get("features", [])),
+                network_mode=network_mode,
+                egress=egress,
+                data_disk=env_request["data_disk"],
+                security=env_request["security"],
+                packages=env_request["packages"],
+                relays=[{"guest_port": 22, "host_port": ssh_port}],
+                metadata={"sandbox_id": str(sandbox.id), "project_id": str(sandbox.project_id)},
+            )
+            result = backend.create(spec)
+        _update_sandbox(
+            sandbox_id_local,
+            state="RUNNING",
+            cleanup_status="NONE",
+            ip_address=str(result.get("ip") or ""),
+            gateway_config={"ssh_host": _settings().sandbox_ssh_host, "network": result.get("network", "")},
+        )
+        _merge_detail(
+            sandbox_id_local,
+            {
+                "agent_create": result,
+                "environment_request": env_request,
+                "network": {"mode": network_mode, "egress": egress},
+            },
+        )
+    except Exception as exc:
+        _fail_sandbox(sandbox_id_local, f"创建失败: {exc}")
+        raise
+
+    # 等待 SSH 就绪
+    try:
+        _wait_ssh(sandbox_id_local, timeout=420)
+    except Exception as exc:
+        _fail_sandbox(sandbox_id_local, f"SSH 不可用: {exc}")
+        raise
+    # 目标环境配置（数据盘格式化/挂载、运行库包、安全策略）由 cloud-init 执行：
+    # 必须先等它完成再采集，否则会把“尚未初始化”的中间状态写进 Guest 快照。
+    try:
+        _wait_cloud_init(sandbox_id_local)
+    except Exception as exc:
+        _merge_detail(sandbox_id_local, {"cloud_init_wait_error": str(exc)[:1000]})
+
+    # Guest 内实测采集 + 门禁判定
+    try:
+        collect_guest_facts(sandbox_id_local)
+    except Exception as exc:
+        _update_sandbox(sandbox_id_local, repro_status="UNVERIFIED")
+        _merge_detail(sandbox_id_local, {"guest_collect_error": str(exc)})
+    # 目标环境配置必须由 Guest 实测确认；配置未生效时门禁降为 BLOCKED（不使用计划配置冒充实测）
+    try:
+        verify_environment_config(sandbox_id_local)
+    except Exception as exc:
+        _merge_detail(sandbox_id_local, {"environment_config": {"status": "ERROR", "error": str(exc)[:1000]}})
+    return {"sandbox_id": sandbox_id_local, "state": "RUNNING"}
+
+
+def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
+    """在 Guest 内实测 P4-05 目标配置是否真正生效（数据盘文件系统 / 运行库包 / 安全策略 / 内核）。
+
+    只记录实测值；要求的配置未命中时结论为 FAILED，并把复现门禁降为 BLOCKED，
+    避免用“计划里的配置”冒充 Guest 实际环境。
+    """
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is None:
+            raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        template = session.get(SandboxTemplate, sandbox.template_id) if sandbox.template_id else None
+        plan = session.get(ReproductionPlan, sandbox.plan_id) if sandbox.plan_id else None
+        if template is None:
+            raise ApiError("NO_TEMPLATE", "沙箱缺少模板", status_code=409)
+        request = _requested_environment(template, plan)
+        connector = _ssh_connector(session, sandbox)
+        op = _record_operation(
+            session,
+            sandbox.id,
+            "environment_config",
+            {
+                "data_disk": request["data_disk"],
+                "security": request["security"],
+                "packages": request["packages"],
+                "kernel_release": request["kernel_release"],
+            },
+        )
+        session.commit()
+        op_id = op.id
+
+    items: list[dict[str, Any]] = []
+    error = ""
+    try:
+        connector.wait_ready(timeout=120)
+        # cloud-init 可能仍在安装运行库包/初始化数据盘：先等它完成，避免把“尚未执行完”误判为失败。
+        if request["data_disk"] or request["security"] or request["packages"]:
+            connector.exec(
+                "if command -v cloud-init >/dev/null 2>&1; then cloud-init status --wait >/dev/null 2>&1 || true; fi",
+                timeout=900,
+            )
+        if request["data_disk"]:
+            mount_point = str(request["data_disk"].get("mount_point") or "/data")
+            fs_required = str(request["data_disk"].get("fs_type") or "ext4")
+            result = connector.exec(
+                f"findmnt -n -o TARGET,FSTYPE,SOURCE {shlex.quote(mount_point)} 2>/dev/null; "
+                "echo '---BLK---'; lsblk -n -o NAME,SIZE,TYPE 2>/dev/null | tail -3",
+                timeout=60,
+            )
+            raw = result.stdout.strip()
+            mount_line, _, blk = raw.partition("---BLK---")
+            fields = mount_line.strip().split()
+            target = fields[0] if len(fields) > 0 else ""
+            fs_measured = fields[1] if len(fields) > 1 else ""
+            source = fields[2] if len(fields) > 2 else ""
+            matched = target == mount_point and fs_measured == fs_required
+            items.append(
+                {
+                    "key": "filesystem.data_disk",
+                    "enforced": True,
+                    "requested": {"mount_point": mount_point, "fs_type": fs_required},
+                    "measured": {"target": target, "fs_type": fs_measured, "source": source, "lsblk": blk.strip()},
+                    "status": "MATCH" if matched else "MISMATCH",
+                    "command": f"findmnt -n -o TARGET,FSTYPE,SOURCE {mount_point}",
+                    "exit_code": result.exit_code,
+                }
+            )
+        for pkg in request["packages"]:
+            if not PACKAGE_RE.fullmatch(str(pkg)):
+                raise ApiError("INVALID_PACKAGE", f"非法软件包名: {pkg}", status_code=400)
+            result = connector.exec(
+                "if command -v dpkg-query >/dev/null 2>&1; then "
+                f"dpkg-query -W -f='${{Status}} ${{Version}}' {pkg} 2>/dev/null; "
+                "elif command -v rpm >/dev/null 2>&1; then "
+                f"rpm -q {pkg} 2>/dev/null; else echo NO_PACKAGE_MANAGER; fi",
+                timeout=60,
+            )
+            out = result.stdout.strip()
+            installed = "install ok installed" in out or (bool(out) and "not installed" not in out and "NO_PACKAGE_MANAGER" not in out)
+            items.append(
+                {
+                    "key": f"runtime.package.{pkg}",
+                    "enforced": True,
+                    "requested": {"package": pkg, "state": "installed"},
+                    "measured": {"raw": out, "installed": installed},
+                    "status": "MATCH" if installed else "MISMATCH",
+                    "command": f"dpkg-query -W {pkg} / rpm -q {pkg}",
+                    "exit_code": result.exit_code,
+                }
+            )
+        if request["security"]:
+            selinux_required = str(request["security"].get("selinux_mode") or "")
+            apparmor_required = str(request["security"].get("apparmor") or "")
+            if selinux_required:
+                result = connector.exec(
+                    "if [ -e /sys/fs/selinux/enforce ]; then cat /sys/fs/selinux/enforce; "
+                    "elif command -v getenforce >/dev/null 2>&1; then getenforce; else echo not-installed; fi",
+                    timeout=60,
+                )
+                raw = result.stdout.strip()
+                mapping = {"1": "enforcing", "0": "permissive", "Enforcing": "enforcing", "Permissive": "permissive", "Disabled": "disabled"}
+                measured = mapping.get(raw, raw or "unknown")
+                items.append(
+                    {
+                        "key": "security.selinux_mode",
+                        "enforced": True,
+                        "requested": selinux_required,
+                        "measured": measured,
+                        "status": "MATCH" if measured == selinux_required else "MISMATCH",
+                        "command": "cat /sys/fs/selinux/enforce | getenforce",
+                        "exit_code": result.exit_code,
+                    }
+                )
+            if apparmor_required:
+                result = connector.exec(
+                    "cat /sys/module/apparmor/parameters/enabled 2>/dev/null || echo not-installed",
+                    timeout=60,
+                )
+                raw = result.stdout.strip()
+                measured = "enabled" if raw == "Y" else ("disabled" if raw == "N" else raw or "unknown")
+                items.append(
+                    {
+                        "key": "security.apparmor",
+                        "enforced": True,
+                        "requested": apparmor_required,
+                        "measured": measured,
+                        "status": "MATCH" if measured == apparmor_required else "MISMATCH",
+                        "command": "cat /sys/module/apparmor/parameters/enabled",
+                        "exit_code": result.exit_code,
+                    }
+                )
+        if request["kernel_release"]:
+            result = connector.exec("uname -r", timeout=60)
+            measured = result.stdout.strip()
+            items.append(
+                {
+                    "key": "os.kernel_release",
+                    "enforced": False,
+                    "requested": request["kernel_release"],
+                    "measured": measured,
+                    "status": "MATCH" if measured == request["kernel_release"] else "DIFFERENT",
+                    "command": "uname -r",
+                    "exit_code": result.exit_code,
+                    "note": "内核由镜像决定，差异交由复现门禁记录，不在沙箱内擅自替换内核",
+                }
+            )
+    except Exception as exc:  # 记录真实错误，不伪造成功
+        error = str(exc)
+    finally:
+        connector.close()
+
+    applied = [i for i in items if i.get("enforced")]
+    if error:
+        status = "ERROR"
+    elif not applied and not request["kernel_release"]:
+        status = "NOT_REQUESTED"
+    elif any(i["status"] != "MATCH" for i in applied):
+        status = "FAILED"
+    elif not applied:
+        status = "OBSERVED"
+    else:
+        status = "APPLIED"
+    report = {
+        "status": status,
+        "source": request["source"],
+        "requested": {
+            "data_disk": request["data_disk"],
+            "security": request["security"],
+            "packages": request["packages"],
+            "kernel_release": request["kernel_release"],
+        },
+        "items": items,
+        "measured_at": utcnow().isoformat(),
+        "error": error[:1000],
+        "note": "配置结论来自 Guest 实测命令输出；FAILED 时复现门禁降为 BLOCKED",
+    }
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is not None:
+            detail = dict(sandbox.detail or {})
+            detail["environment_config"] = report
+            sandbox.detail = detail
+            if status == "FAILED":
+                sandbox.repro_status = "BLOCKED"
+            elif status == "ERROR" and applied:
+                sandbox.repro_status = "UNVERIFIED"
+            op_obj = session.get(SandboxOperation, op_id)
+            if op_obj is not None:
+                _finish_operation(
+                    session,
+                    op_obj,
+                    result=report,
+                    error=("目标环境配置未在 Guest 内生效" if status == "FAILED" else error),
+                )
+            session.commit()
+    return report
+
+
+def _reserve_resources(session: Session, sandbox: Sandbox, node: ExecutionNode, template: SandboxTemplate) -> None:
+    # 准入必须串行化：先锁定节点行，避免多个 Worker 同时通过“已用 + 本次 ≤ 上限”的校验造成超额预留。
+    session.execute(select(ExecutionNode.id).where(ExecutionNode.id == node.id).with_for_update())
+    node_caps = node.capabilities or {}
+    limits = node_caps.get("limits", {})
+    max_vcpu = int(limits.get("max_vcpu", os.cpu_count() or 4))
+    max_mem = int(limits.get("max_memory_mb", 16384))
+    used = session.execute(
+        select(
+            func.coalesce(func.sum(Reservation.vcpu), 0),
+            func.coalesce(func.sum(Reservation.memory_mb), 0),
+        ).where(Reservation.state == "RESERVED", Reservation.node_id == node.id)
+    ).one()
+    vcpu = template.vcpu
+    memory = template.memory_mb
+    if used[0] + vcpu > max_vcpu:
+        raise ApiError(
+            "CAPACITY_EXCEEDED",
+            f"节点 vCPU 预留超限（已用 {used[0]}，上限 {max_vcpu}）",
+            status_code=409,
+        )
+    if used[1] + memory > max_mem:
+        raise ApiError(
+            "CAPACITY_EXCEEDED",
+            f"节点内存预留超限（已用 {used[1]}MiB，上限 {max_mem}MiB）",
+            status_code=409,
+        )
+    if session.scalar(
+        select(Reservation).where(Reservation.sandbox_id == sandbox.id, Reservation.state == "RESERVED")
+    ):
+        return
+    session.add(
+        Reservation(
+            project_id=sandbox.project_id,
+            node_id=node.id,
+            sandbox_id=sandbox.id,
+            vcpu=vcpu,
+            memory_mb=memory,
+            disk_gb=template.disk_gb,
+            backend=template.backend,
+            arch=(template.cpu_features or {}).get("arch", ""),
+            state="RESERVED",
+        )
+    )
+    session.flush()
+
+
+def _update_sandbox(sandbox_id: int, **fields: Any) -> None:
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is None:
+            return
+        for key, value in fields.items():
+            setattr(sandbox, key, value)
+        session.commit()
+
+
+def _fail_sandbox(sandbox_id: int, message: str) -> None:
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is None:
+            return
+        sandbox.state = "ERROR"
+        # 创建失败可能已预留资源：标记待清理，由 Reaper/对账统一回收（域可能已创建或半创建）。
+        sandbox.cleanup_status = "PENDING"
+        detail = dict(sandbox.detail or {})
+        detail["last_error"] = message[:1000]
+        sandbox.detail = detail
+        for op in session.scalars(
+            select(SandboxOperation).where(
+                SandboxOperation.sandbox_id == sandbox_id, SandboxOperation.state == "RUNNING"
+            )
+        ):
+            _finish_operation(session, op, error=message[:1000])
+        session.commit()
+
+
+def _ssh_connector(session: Session, sandbox: Sandbox) -> GuestConnector:
+    host = (sandbox.gateway_config or {}).get("ssh_host") or "127.0.0.1"
+    return GuestConnector(
+        host=host,
+        port=sandbox.ssh_port,
+        username=sandbox.ssh_user,
+        key_path=private_key_path(sandbox.id, sandbox.ssh_credential_ref),
+    )
+
+
+def _wait_ssh(sandbox_id: int, *, timeout: float = 420) -> None:
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        assert sandbox is not None
+        connector = _ssh_connector(session, sandbox)
+    try:
+        connector.wait_ready(timeout=timeout)
+    finally:
+        connector.close()
+
+
+def _wait_cloud_init(sandbox_id: int) -> None:
+    """等待 Guest 内 cloud-init（含数据盘初始化、运行库安装、安全策略）执行完毕。"""
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        template = session.get(SandboxTemplate, sandbox.template_id) if sandbox and sandbox.template_id else None
+        if sandbox is None or template is None:
+            return
+        plan = session.get(ReproductionPlan, sandbox.plan_id) if sandbox.plan_id else None
+        request = _requested_environment(template, plan)
+        if not (request["data_disk"] or request["security"] or request["packages"]):
+            return
+        connector = _ssh_connector(session, sandbox)
+    try:
+        connector.wait_ready(timeout=180)
+        connector.exec(
+            "if command -v cloud-init >/dev/null 2>&1; then cloud-init status --wait >/dev/null 2>&1 || true; fi",
+            timeout=900,
+        )
+    finally:
+        connector.close()
+
+
+def collect_guest_facts(sandbox_id: int) -> dict[str, Any]:
+    """在 Guest 内运行同一采集器，写入 origin=guest 的不可变快照，并与目标对比。"""
+    from app.environment.import_service import import_environment_report  # 局部导入避免循环
+
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is None:
+            raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        template = session.get(SandboxTemplate, sandbox.template_id) if sandbox.template_id else None
+        image = session.get(OSImage, template.os_image_id) if template else None
+        arch = (image.arch if image else "") or "x86_64"
+        connector = _ssh_connector(session, sandbox)
+        domain_name = sandbox.domain_name
+        plan_id = sandbox.plan_id
+        target_snapshot_id = None
+        plan_payload = None
+        collect_paths: list[str] = []
+        if plan_id:
+            plan = session.get(ReproductionPlan, plan_id)
+            if plan is not None:
+                target_snapshot_id = plan.snapshot_id
+                plan_payload = dict(plan.plan or {})
+        if template is not None:
+            env_req = _requested_environment(template, plan if plan_id else None)
+            if env_req.get("data_disk"):
+                mount_point = str(env_req["data_disk"].get("mount_point") or "")
+                if MOUNT_RE.fullmatch(mount_point):
+                    collect_paths.append(mount_point)
+        op = _record_operation(session, sandbox.id, "guest_collect", {"arch": arch, "paths": collect_paths})
+        session.commit()
+
+    collector_local = _collector_binary(arch)
+    try:
+        connector.wait_ready(timeout=120)
+        remote = "/tmp/vvp-collector"
+        connector.upload(collector_local, remote)
+        alias = f"guest-{domain_name}"
+        paths_arg = f" --paths {','.join(collect_paths)}" if collect_paths else ""
+        result = connector.exec(
+            f"{remote} --offline --output /tmp/env-report.json --alias {alias} --mode basic{paths_arg}",
+            timeout=180,
+        )
+        if result.exit_code != 0:
+            raise ApiError(
+                "COLLECTOR_FAILED",
+                f"Guest 内采集失败（exit={result.exit_code}）",
+                status_code=502,
+                details={"stderr": result.stderr[-2000:]},
+            )
+        raw = connector.download_bytes("/tmp/env-report.json")
+    finally:
+        connector.close()
+
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        assert sandbox is not None
+        project = sandbox.project_id
+        from app.models import Customer, Project, User
+
+        customer = session.scalar(
+            select(Customer).where(Customer.project_id == project, Customer.code == "sandbox")
+        )
+        if customer is None:
+            customer = Customer(project_id=project, name="平台沙箱 Guest", code="sandbox")
+            session.add(customer)
+            session.flush()
+        profile = session.scalar(
+            select(EnvironmentProfile).where(
+                EnvironmentProfile.project_id == project,
+                EnvironmentProfile.host_alias == f"sandbox-{sandbox.id}",
+            )
+        )
+        if profile is None:
+            profile = EnvironmentProfile(
+                project_id=project,
+                customer_id=customer.id,
+                host_alias=f"sandbox-{sandbox.id}",
+                description=f"沙箱 {sandbox.name} 的 Guest 实测环境",
+            )
+            session.add(profile)
+            session.flush()
+        system_user = session.scalar(select(User).where(User.role == "admin").order_by(User.id))
+        project_obj = session.get(Project, project)
+        assert project_obj is not None
+        assert system_user is not None
+        snapshot, _duplicate = import_environment_report(
+            session,
+            project=project_obj,
+            user=system_user,
+            raw=raw,
+            filename=f"guest-{sandbox.id}.json",
+            host_alias=f"SANDBOX-{sandbox.id}",
+        )
+        snapshot.origin = "guest"
+        snapshot.sandbox_id = sandbox.id
+        session.flush()
+        evaluation = evaluate_reproduction(
+            session,
+            sandbox=sandbox,
+            guest_snapshot=snapshot,
+            target_snapshot_id=target_snapshot_id,
+            plan_payload=plan_payload,
+        )
+        sandbox.repro_status = evaluation["status"]
+        detail = dict(sandbox.detail or {})
+        detail["reproduction"] = evaluation
+        detail["guest_snapshot_id"] = snapshot.id
+        sandbox.detail = detail
+        sandbox.os_description = str((snapshot.summary or {}).get("key_facts", {}).get("os.id", {}).get("value", ""))
+        for op in session.scalars(
+            select(SandboxOperation).where(
+                SandboxOperation.sandbox_id == sandbox_id, SandboxOperation.state == "RUNNING"
+            )
+        ):
+            _finish_operation(session, op, result={"snapshot_id": snapshot.id, "status": evaluation["status"]})
+        session.commit()
+        return {"snapshot_id": snapshot.id, **evaluation}
+
+
+def _collector_binary(arch: str) -> Path:
+    settings = _settings()
+    # 采集器文件名按 Go 的 GOARCH 命名（amd64/arm64），而镜像登记的 arch 是内核命名（x86_64/aarch64）；
+    # 历史实现直接用镜像 arch 拼文件名，x86_64 镜像永远找不到二进制。
+    aliases = {
+        "x86_64": "amd64",
+        "amd64": "amd64",
+        "aarch64": "arm64",
+        "arm64": "arm64",
+    }
+    names = [f"vvp-collector-linux-{arch}"]
+    alias = aliases.get(normalize_arch(arch))
+    if alias and alias != arch:
+        names.insert(0, f"vvp-collector-linux-{alias}")
+    candidates: list[Path] = []
+    for name in names:
+        candidates.extend(
+            [
+                Path(settings.runtime_assets_dir) / name,
+                Path("../artifacts/bin") / name,
+                Path(settings.storage_root).parent / "bin" / name,
+                Path("artifacts/bin") / name,
+                Path("collector") / name,
+            ]
+        )
+    # 配置项（含 .env 文件）优先；pydantic-settings 只把 .env 读进 Settings，不会注入进程环境变量，
+    # 因此必须同时看 settings 与 os.environ。
+    env_path = os.environ.get("VVP_COLLECTOR_BIN") or settings.collector_bin
+    if env_path:
+        candidates.insert(0, Path(env_path))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    raise ApiError(
+        "COLLECTOR_MISSING",
+        f"未找到采集器二进制 vvp-collector-linux-{arch}，请先构建并放入 artifacts/bin",
+        status_code=500,
+    )
+
+
+KEY_FACT_SPECS = [
+    ("cpu.arch", "EXACT", True),
+    ("os.id", "EXACT", True),
+    ("os.version_id", "EXACT", False),
+    ("os.kernel_release", "EXACT", False),
+    ("lib.glibc", "EXACT", False),
+    ("container.docker.version", "EXACT", False),
+    ("os.cgroup_mode", "EXACT", False),
+    ("security.selinux", "CONTROLLED", False),
+]
+
+# 已实测的状态：COLLECTED 有值；NOT_PRESENT/NOT_APPLICABLE 是“实测确认不存在/不适用”，
+# 都是确定结论，必须参与比较，不能与“未采集/无权限/采集失败”混为一谈。
+MEASURED_STATUSES = {"COLLECTED", "NOT_PRESENT", "NOT_APPLICABLE"}
+
+
+def _fact_value(fact: EnvironmentFact) -> Any:
+    return fact.value if fact.status == "COLLECTED" else None
+
+
+def evaluate_reproduction(
+    session: Session,
+    *,
+    sandbox: Sandbox | None,
+    guest_snapshot: EnvironmentSnapshot,
+    target_snapshot_id: int | None,
+    plan_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """复现门禁：只有关键约束满足才允许正式部署；与 VM 生命周期状态独立。"""
+    if target_snapshot_id is None:
+        return {
+            "status": "UNVERIFIED",
+            "reason": "未绑定客户目标快照，无法判定复现一致性",
+            "differences": [],
+            "guest_snapshot_id": guest_snapshot.id,
+        }
+    target = session.get(EnvironmentSnapshot, target_snapshot_id)
+    if target is None:
+        return {"status": "UNVERIFIED", "reason": "目标快照不存在", "differences": []}
+    target_facts = {
+        f.fact_key: f
+        for f in session.scalars(select(EnvironmentFact).where(EnvironmentFact.snapshot_id == target.id))
+    }
+    guest_facts = {
+        f.fact_key: f
+        for f in session.scalars(select(EnvironmentFact).where(EnvironmentFact.snapshot_id == guest_snapshot.id))
+    }
+    differences: list[dict[str, Any]] = []
+    blocked: list[str] = []
+    degraded: list[str] = []
+    unverified: list[str] = []
+    for key, fidelity, critical in KEY_FACT_SPECS:
+        t = target_facts.get(key)
+        g = guest_facts.get(key)
+        t_measured = t is not None and t.status in MEASURED_STATUSES
+        g_measured = g is not None and g.status in MEASURED_STATUSES
+        if not (t_measured and g_measured):
+            unverified.append(key)
+            differences.append(
+                {
+                    "fact_key": key,
+                    "fidelity": fidelity,
+                    "target": t.value if t else None,
+                    "guest": g.value if g else None,
+                    "target_status": t.status if t else "MISSING",
+                    "guest_status": g.status if g else "MISSING",
+                    "status": "UNVERIFIED",
+                    "reason": "至少一侧未实测成功，不能等同于相同或不同",
+                }
+            )
+            continue
+        t_value = _fact_value(t)  # type: ignore[arg-type]
+        g_value = _fact_value(g)  # type: ignore[arg-type]
+        if t_value == g_value:
+            continue
+        entry = {
+            "fact_key": key,
+            "fidelity": fidelity,
+            "target": t.value,
+            "guest": g.value,
+            "target_status": t.status,  # type: ignore[union-attr]
+            "guest_status": g.status,  # type: ignore[union-attr]
+            "status": "DIFFERENT",
+            "reason": "",
+        }
+        if g_value is None:
+            entry["reason"] = "Guest 实测确认不存在/不适用，与目标不一致"
+        elif t_value is None:
+            entry["reason"] = "目标侧实测不存在/不适用，Guest 存在该能力，需人工确认"
+        if fidelity == "EXACT" and critical:
+            entry["reason"] = (entry["reason"] + "；" if entry["reason"] else "") + "关键 EXACT 差异，禁止标记目标环境合格"
+            blocked.append(key)
+        elif fidelity == "EXACT":
+            entry["reason"] = (entry["reason"] + "；" if entry["reason"] else "") + "EXACT 差异，需人工确认影响"
+            degraded.append(key)
+        else:
+            entry["reason"] = (entry["reason"] + "；" if entry["reason"] else "") + "受控差异，需人工复核"
+            degraded.append(key)
+        differences.append(entry)
+
+    # 计划已声明的偏离必须反映到门禁结论：CPU 基线无法精确复现时，即使关键事实一致也不能给 VERIFIED。
+    if plan_payload:
+        cpu = plan_payload.get("cpu") or {}
+        baseline_exact = cpu.get("baseline_exact")
+        if baseline_exact is False:
+            degraded.append("cpu.baseline")
+            differences.append(
+                {
+                    "fact_key": "cpu.baseline",
+                    "fidelity": "EXACT",
+                    "target": cpu.get("baseline_required"),
+                    "guest": cpu.get("baseline_selected"),
+                    "target_status": "COLLECTED",
+                    "guest_status": "COLLECTED",
+                    "status": "DIFFERENT",
+                    "reason": str(cpu.get("baseline_reason") or "CPU 基线无法精确复现"),
+                }
+            )
+        elif baseline_exact is None:
+            unverified.append("cpu.baseline")
+            differences.append(
+                {
+                    "fact_key": "cpu.baseline",
+                    "fidelity": "EXACT",
+                    "target": cpu.get("baseline_required"),
+                    "guest": cpu.get("baseline_selected"),
+                    "target_status": "COLLECTED",
+                    "guest_status": "COLLECTED",
+                    "status": "UNVERIFIED",
+                    "reason": str(cpu.get("baseline_reason") or "CPU 基线未确认"),
+                }
+            )
+
+    if blocked:
+        status = "BLOCKED"
+    elif unverified:
+        status = "UNVERIFIED"
+    elif degraded:
+        status = "DEGRADED"
+    else:
+        status = "VERIFIED"
+    return {
+        "status": status,
+        "target_snapshot_id": target.id,
+        "guest_snapshot_id": guest_snapshot.id,
+        "differences": differences,
+        "blocked_facts": blocked,
+        "degraded_facts": degraded,
+        "unverified_facts": unverified,
+    }
+
+
+def start_sandbox(sandbox_id: int) -> dict[str, Any]:
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is None:
+            raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        if sandbox.state == "RUNNING":
+            return {"state": "RUNNING"}
+        node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
+        if node is None:
+            raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
+        op = _record_operation(session, sandbox.id, "start", {})
+        session.commit()
+        backend = backend_for(node, sandbox.backend)
+        try:
+            result = backend.start(sandbox.domain_name)
+        except Exception as exc:
+            with SessionLocal() as s2:
+                sandbox2 = s2.get(Sandbox, sandbox_id)
+                if sandbox2:
+                    sandbox2.state = "ERROR"
+                for item in s2.scalars(
+                    select(SandboxOperation).where(
+                        SandboxOperation.sandbox_id == sandbox_id, SandboxOperation.state == "RUNNING"
+                    )
+                ):
+                    _finish_operation(s2, item, error=str(exc))
+                s2.commit()
+            raise
+        sandbox.state = "RUNNING"
+        _finish_operation(session, op, result=result)
+        session.commit()
+    _wait_ssh(sandbox_id, timeout=180)
+    return {"state": "RUNNING"}
+
+
+def stop_sandbox(sandbox_id: int, *, force: bool = False) -> dict[str, Any]:
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is None:
+            raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
+        if node is None:
+            raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
+        op = _record_operation(session, sandbox.id, "stop", {"force": force})
+        session.commit()
+        backend = backend_for(node, sandbox.backend)
+        result = backend.stop(sandbox.domain_name, force=force)
+        sandbox.state = "STOPPED"
+        _finish_operation(session, op, result=result)
+        session.commit()
+    return {"state": "STOPPED"}
+
+
+def snapshot_sandbox(sandbox_id: int, name: str) -> dict[str, Any]:
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is None:
+            raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
+        if node is None:
+            raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
+        backend = backend_for(node, sandbox.backend)
+        result = backend.snapshot(sandbox.domain_name, name)
+        detail = dict(sandbox.detail or {})
+        detail.setdefault("snapshots", []).append({"name": name, "at": utcnow().isoformat()})
+        sandbox.detail = detail
+        _record_operation(session, sandbox.id, "snapshot", {"name": name}, state="SUCCEEDED").result = result
+        session.commit()
+        return result
+
+
+def reset_sandbox(sandbox_id: int) -> dict[str, Any]:
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is None:
+            raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
+        if node is None:
+            raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
+        backend = backend_for(node, sandbox.backend)
+        op = _record_operation(session, sandbox.id, "reset", {})
+        session.commit()
+        result = backend.reset(sandbox.domain_name)
+        sandbox.state = "RUNNING"
+        sandbox.repro_status = "UNVERIFIED"
+        _finish_operation(session, op, result=result)
+        session.commit()
+    _wait_ssh(sandbox_id, timeout=180)
+    return {"state": "RUNNING"}
+
+
+def delete_sandbox(sandbox_id: int) -> dict[str, Any]:
+    """清理沙箱：先撤销预览与凭据，再销毁域/网络/overlay，最后释放预留。"""
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is None:
+            raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        sandbox.state = "DELETING"
+        for preview in session.scalars(
+            select(PreviewSession).where(PreviewSession.sandbox_id == sandbox_id, PreviewSession.state == "ACTIVE")
+        ):
+            preview.state = "REVOKED"
+            preview.revoked_at = utcnow()
+        _record_operation(session, sandbox.id, "delete", {})
+        node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
+        session.commit()
+
+    error = ""
+    if node is not None and sandbox.domain_name:
+        try:
+            backend = backend_for(node, sandbox.backend)
+            backend.delete(sandbox.domain_name)
+        except Exception as exc:
+            error = str(exc)
+            # 域在节点上已不存在 = 已经清理干净；删除必须幂等，不能留下 FAILED 残留。
+            status = (getattr(exc, "details", None) or {}).get("status")
+            if status == 404:
+                error = ""
+
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        assert sandbox is not None
+        for reservation in session.scalars(
+            select(Reservation).where(Reservation.sandbox_id == sandbox_id, Reservation.state == "RESERVED")
+        ):
+            reservation.state = "RELEASED"
+        if error:
+            sandbox.state = "ERROR"
+            sandbox.cleanup_status = "FAILED"
+            sandbox.cleanup_attempts += 1
+            detail = dict(sandbox.detail or {})
+            detail["cleanup_error"] = error[:1000]
+            sandbox.detail = detail
+        else:
+            sandbox.state = "DELETED"
+            sandbox.cleanup_status = "DONE"
+            sandbox.ip_address = ""
+        for item in session.scalars(
+            select(SandboxOperation).where(
+                SandboxOperation.sandbox_id == sandbox_id, SandboxOperation.state == "RUNNING"
+            )
+        ):
+            _finish_operation(session, item, error=error)
+        session.commit()
+    if error:
+        raise ApiError("CLEANUP_FAILED", f"沙箱清理失败: {error}", status_code=502)
+    storage.delete(f"keys/sandbox-{sandbox_id}/id_ed25519")
+    return {"state": "DELETED"}
+
+
+def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
+    """Host Agent 重启后对账：以 Agent 侧 libvirt 实际域列表为准，与数据库比对。"""
+    client = HostAgentClient(node)
+    report = client.reconcile()
+    actual = client.list_domains()
+    names = {
+        d.get("name")
+        for d in actual.get("domains", [])
+        if d.get("name") and str(d.get("sandbox_id") or "") not in INTERNAL_DOMAIN_SANDBOX_IDS
+    }
+    db_sandboxes = session.scalars(
+        select(Sandbox).where(Sandbox.node_id == node.id, Sandbox.state.in_(("RUNNING", "STOPPED", "CREATING")))
+    ).all()
+    db_names = {s.domain_name for s in db_sandboxes if s.domain_name}
+    missing = sorted(db_names - names)
+    orphans = sorted(
+        (names - db_names)
+        | {
+            str(name)
+            for name in (report.get("orphan_domains") or [])
+            if str(name) and str(name) not in INTERNAL_DOMAIN_SANDBOX_IDS
+        }
+    )
+    for sandbox in db_sandboxes:
+        if sandbox.domain_name in missing and sandbox.state == "RUNNING":
+            sandbox.state = "ERROR"
+            detail = dict(sandbox.detail or {})
+            detail["reconcile"] = "域在节点上不存在"
+            sandbox.detail = detail
+    session.commit()
+    return {
+        "node_id": node.id,
+        "orphans": orphans,
+        "missing": missing,
+        "agent_missing": report.get("missing") or [],
+        "orphan_overlays": report.get("orphan_overlays") or [],
+        "orphan_networks": report.get("orphan_networks") or [],
+    }
+
+
+def reap_expired(session: Session) -> dict[str, Any]:
+    now = utcnow()
+    expired = session.scalars(
+        select(Sandbox).where(
+            Sandbox.state.in_(("RUNNING", "STOPPED")),
+            Sandbox.expires_at.is_not(None),
+            Sandbox.expires_at < now,
+        )
+    ).all()
+    failed_cleanup = session.scalars(
+        select(Sandbox).where(Sandbox.cleanup_status.in_(("PENDING", "FAILED")), Sandbox.state == "ERROR")
+    ).all()
+    targets = {s.id for s in expired} | {s.id for s in failed_cleanup}
+    results = []
+    for sandbox_id in targets:
+        try:
+            delete_sandbox(sandbox_id)
+            results.append({"sandbox_id": sandbox_id, "result": "DELETED"})
+        except Exception as exc:
+            results.append({"sandbox_id": sandbox_id, "result": "FAILED", "error": str(exc)})
+    return {"processed": len(targets), "results": results}
+
+
+def sandbox_to_dict(sandbox: Sandbox) -> dict[str, Any]:
+    return {
+        "id": sandbox.id,
+        "name": sandbox.name,
+        "state": sandbox.state,
+        "repro_status": sandbox.repro_status,
+        "backend": sandbox.backend,
+        "domain_name": sandbox.domain_name,
+        "domain_uuid": sandbox.domain_uuid,
+        "node_id": sandbox.node_id,
+        "template_id": sandbox.template_id,
+        "plan_id": sandbox.plan_id,
+        "ip_address": sandbox.ip_address,
+        "ssh_port": sandbox.ssh_port,
+        "ssh_user": sandbox.ssh_user,
+        "os_description": sandbox.os_description,
+        "cpu_config": sandbox.cpu_config,
+        "resources": sandbox.resources,
+        "network_config": sandbox.network_config,
+        "detail": sandbox.detail,
+        "environment_config": (sandbox.detail or {}).get("environment_config") or {},
+        "cleanup_status": sandbox.cleanup_status,
+        "expires_at": sandbox.expires_at.isoformat() if sandbox.expires_at else None,
+        "created_at": sandbox.created_at.isoformat() if sandbox.created_at else None,
+    }

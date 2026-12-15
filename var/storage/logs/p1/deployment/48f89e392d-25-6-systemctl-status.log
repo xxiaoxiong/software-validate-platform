@@ -1,0 +1,18 @@
+$ systemctl is-active vvp-demo.service; systemctl status --no-pager -l vvp-demo.service | head -30
+--- stdout ---
+active
+● vvp-demo.service - VVP demo http
+     Loaded: loaded (/etc/systemd/system/vvp-demo.service; enabled; vendor preset: enabled)
+     Active: active (running) since Mon 2026-12-14 09:28:01 UTC; 57ms ago
+   Main PID: 1751 (python3)
+      Tasks: 1 (limit: 2307)
+     Memory: 8.6M
+        CPU: 36ms
+     CGroup: /system.slice/vvp-demo.service
+             └─1751 /usr/bin/python3 -m http.server 18080 --directory /opt/vvp-app
+
+Dec 14 09:28:01 sbx-26 systemd[1]: Started VVP demo http.
+
+--- stderr ---
+
+exit=0

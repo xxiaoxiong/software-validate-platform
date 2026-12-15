@@ -1,0 +1,86 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://vvp.internal/schemas/environment-report.schema.json",
+  "title": "环境采集报告 v1.0",
+  "type": "object",
+  "required": ["schema_version", "report_id", "tool", "collected_at", "host", "authorization", "facts"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"type": "string", "enum": ["1.0"]},
+    "report_id": {"type": "string", "minLength": 8, "maxLength": 128},
+    "tool": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1},
+        "commit": {"type": "string"}
+      }
+    },
+    "collected_at": {"type": "string", "format": "date-time"},
+    "mode": {"type": "string", "enum": ["basic", "deep"], "default": "basic"},
+    "host": {
+      "type": "object",
+      "required": ["anonymous_alias", "arch"],
+      "additionalProperties": false,
+      "properties": {
+        "anonymous_alias": {"type": "string", "minLength": 1, "maxLength": 128},
+        "hostname_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "host_fingerprint": {"type": "string", "maxLength": 128},
+        "arch": {"type": "string", "minLength": 1},
+        "kernel_release": {"type": "string"},
+        "os_name": {"type": "string"},
+        "os_version": {"type": "string"},
+        "collected_by": {"type": "string", "maxLength": 128}
+      }
+    },
+    "authorization": {
+      "type": "object",
+      "required": ["declared_by", "scope"],
+      "additionalProperties": false,
+      "properties": {
+        "declared_by": {"type": "string", "maxLength": 128},
+        "scope": {"type": "array", "items": {"type": "string", "maxLength": 256}, "maxItems": 64},
+        "deep_mode_authorized": {"type": "boolean", "default": false},
+        "notes": {"type": "string", "maxLength": 1024}
+      }
+    },
+    "facts": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "type": "object",
+        "required": ["fact_key", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "fact_key": {"type": "string", "minLength": 3, "maxLength": 160},
+          "scope": {"type": "string", "enum": ["host", "guest", "container", "process", "external", "mount"], "default": "host"},
+          "subject_id": {"type": "string", "maxLength": 128, "default": ""},
+          "value": {},
+          "value_type": {"type": "string", "enum": ["string", "integer", "number", "boolean", "array", "object", "version", "bytes"], "default": "string"},
+          "unit": {"type": "string", "maxLength": 32, "default": ""},
+          "status": {
+            "type": "string",
+            "enum": ["COLLECTED", "NOT_PRESENT", "NOT_SUPPORTED", "NO_PERMISSION", "ERROR", "NOT_APPLICABLE", "NOT_COLLECTED"]
+          },
+          "source": {"type": "string", "maxLength": 128, "default": ""},
+          "collected_at": {"type": "string", "format": "date-time"},
+          "evidence_ref": {"type": "string", "maxLength": 256, "default": ""},
+          "sensitivity": {"type": "string", "enum": ["public", "internal", "sensitive"], "default": "internal"},
+          "note": {"type": "string", "maxLength": 1024, "default": ""}
+        }
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string", "maxLength": 512}, "maxItems": 200},
+    "checksum": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "algorithm": {"type": "string", "enum": ["sha256"]},
+        "value": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "covers": {"type": "string", "enum": ["facts"]}
+      }
+    }
+  }
+}

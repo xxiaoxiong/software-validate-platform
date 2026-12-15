@@ -1,0 +1,86 @@
+{
+  "schema_version": "1.0",
+  "kb_version": "1.0",
+  "notes": "P3-08 最小组合规则知识库：Docker/cgroup/内核、overlay2 后端文件系统、SELinux 可见性、DNS 解析器、外部依赖 API。规则按制品类型生效；缺失事实按 missing_policy 处理（不存在≠相同，未采集≠通过）。新增规则只改本文件并递增 kb_version，历史运行记录中保留当时的 kb_version。",
+  "rules": [
+    {
+      "id": "KB-DOCKER-KERNEL",
+      "title": "Docker 运行所需内核下限",
+      "fact_keys": ["os.kernel_release"],
+      "operator": "version_gte",
+      "expected": "3.10",
+      "scheme": "kernel",
+      "severity": "blocker",
+      "fidelity": "EXACT",
+      "missing_policy": "UNVERIFIED",
+      "applies_to_kinds": ["docker-archive", "oci-image", "compose", "offline-bundle", "tar"],
+      "rationale": "低于 3.10 的内核缺少 overlay2 与必要 cgroup 支持，容器无法正常启动",
+      "remediation": "升级目标内核，或改用受支持的发行版版本"
+    },
+    {
+      "id": "KB-DOCKER-CGROUP",
+      "title": "目标 cgroup 模式可用性",
+      "fact_keys": ["os.cgroup_mode"],
+      "operator": "in",
+      "expected": ["v1", "v2"],
+      "severity": "blocker",
+      "fidelity": "EXACT",
+      "missing_policy": "UNVERIFIED",
+      "applies_to_kinds": ["docker-archive", "oci-image", "compose", "offline-bundle", "tar"],
+      "rationale": "Docker 依赖 cgroup 进行资源隔离；无法识别 cgroup 模式时不能假定可用",
+      "remediation": "确认目标内核启用 cgroup v1 或 v2 并挂载 /sys/fs/cgroup"
+    },
+    {
+      "id": "KB-DOCKER-STORAGE-DRIVER",
+      "title": "Docker 存储驱动兼容性",
+      "fact_keys": ["container.docker.storage_driver"],
+      "operator": "in",
+      "expected": ["overlay2", "btrfs", "zfs", "vfs"],
+      "severity": "warn",
+      "fidelity": "CONTROLLED",
+      "missing_policy": "NOT_APPLICABLE",
+      "applies_to_kinds": ["docker-archive", "oci-image", "compose"],
+      "rationale": "目标未安装 Docker 时驱动未知，由部署时安装决定；已安装时驱动必须可被支持",
+      "remediation": "在目标上使用 overlay2（推荐）或受支持的驱动"
+    },
+    {
+      "id": "KB-DOCKER-BACKING-FS",
+      "title": "overlay2 后端文件系统",
+      "fact_keys": ["storage.path./var/lib/docker.fs", "storage.path./var.fs", "storage.path./.fs"],
+      "operator": "in",
+      "expected": ["ext4", "xfs", "btrfs", "overlay", "vfs"],
+      "severity": "warn",
+      "fidelity": "CONTROLLED",
+      "missing_policy": "UNVERIFIED",
+      "applies_to_kinds": ["docker-archive", "oci-image", "compose"],
+      "rationale": "overlay2 需要 ext4/xfs 等支持 d_type 的后端；嵌套 overlay 可用但稳定性需实机验证",
+      "remediation": "将 /var/lib/docker 放在 ext4 或 xfs（ftype=1）分区"
+    },
+    {
+      "id": "KB-SELINUX-VISIBILITY",
+      "title": "SELinux 状态可见性（挂载标签需实机验证）",
+      "fact_keys": ["security.selinux"],
+      "operator": "exists",
+      "expected": "可判定的 SELinux 状态",
+      "severity": "info",
+      "fidelity": "CONTROLLED",
+      "missing_policy": "UNVERIFIED",
+      "applies_to_kinds": [],
+      "rationale": "SELinux 启用时容器挂载需要 :z/:Z 标签；本规则只确认状态可见，标签行为必须在 Guest 内验证",
+      "remediation": "在 Guest 内验证挂载标签，或在配方中声明所需标签"
+    },
+    {
+      "id": "KB-DNS-RESOLVER",
+      "title": "目标 DNS 解析器可见性",
+      "fact_keys": ["network.dns_servers"],
+      "operator": "exists",
+      "expected": "至少一个 DNS 解析器",
+      "severity": "info",
+      "fidelity": "CONTROLLED",
+      "missing_policy": "UNVERIFIED",
+      "applies_to_kinds": [],
+      "rationale": "产品若依赖域名解析，必须知道目标解析器；离线场景可不适用，需人工复核",
+      "remediation": "补充目标 DNS 配置或确认产品完全离线"
+    }
+  ]
+}

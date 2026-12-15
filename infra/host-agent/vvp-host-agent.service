@@ -1,0 +1,39 @@
+[Unit]
+Description=VVP Host Executor Agent (libvirt typed operations)
+Documentation=file:///opt/vvp/docs/POC.md
+After=libvirtd.service network-online.target
+Wants=libvirtd.service
+ConditionPathExists=/dev/kvm
+
+[Service]
+Type=simple
+User=root
+Environment=VVP_AGENT_SOCKET=/run/vvp/agent.sock
+Environment=VVP_AGENT_STATE_DIR=/var/lib/vvp-agent
+Environment=VVP_AGENT_IMAGES_DIR=/var/lib/libvirt/images
+Environment=VVP_AGENT_CALLERS=vvp-backend,vvp-worker,local
+Environment=VVP_AGENT_MAX_DOMAINS=6
+Environment=VVP_AGENT_MAX_VCPU=8
+Environment=VVP_AGENT_MAX_MEMORY_MIB=8192
+Environment=VVP_AGENT_MAX_DISK_GIB=60
+Environment=VVP_AGENT_RELAY_START=22000
+Environment=VVP_AGENT_RELAY_END=22199
+Environment=VVP_AGENT_SUBNET_PREFIX=10.200
+ExecStartPre=/bin/mkdir -p /run/vvp
+ExecStart=/usr/local/bin/vvp-host-agent
+Restart=always
+RestartSec=3
+# 最小权限：Agent 本身不做提权，使用宿主 root 是为了调用 libvirt；
+# 不暴露任意 shell，不接受调用方提供的 XML/路径/命令。
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=false
+# P7-02 实测收敛：Agent 只需要 CAP_NET_ADMIN 维护隔离 iptables 链与 relay 监听，
+# 其余 capability 一律丢弃；地址族只保留 unix/inet/inet6/netlink。
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

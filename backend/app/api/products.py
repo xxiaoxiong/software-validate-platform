@@ -1,0 +1,514 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+
+from app.audit import record_audit
+from app.config import get_settings
+from app.deps import CurrentUser, DbSession, ensure_project_access
+from app.errors import ApiError
+from app.models import Artifact, DeploymentRecipe, Product, ProductVersion, UploadSession
+from app.product.analysis import analyze_file, normalize_arch
+from app.storage.local import safe_filename, storage
+
+router = APIRouter(tags=["products"])
+
+KINDS = {
+    "docker-archive",
+    "oci-image",
+    "compose",
+    "rpm",
+    "deb",
+    "tar",
+    "binary",
+    "script",
+    "config",
+    "offline-bundle",
+}
+
+
+class ProductCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    description: str = ""
+
+
+class VersionCreate(BaseModel):
+    version: str = Field(min_length=1, max_length=64)
+    notes: str = ""
+
+
+class UploadInit(BaseModel):
+    filename: str = Field(min_length=1, max_length=256)
+    size_bytes: int = Field(gt=0)
+    sha256: str = Field(default="", max_length=64)
+
+
+class UploadComplete(BaseModel):
+    name: str = ""
+    kind: str = ""
+    arch: str = ""
+    os_family: str = ""
+    deployment_mode: str = Field(default="", pattern=r"^(|docker|native)$")
+    product_version_id: int | None = None
+    sha256: str = ""
+
+
+class RecipeCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    mode: str = Field(pattern=r"^(docker|native)$")
+    spec: dict[str, Any] = Field(default_factory=dict)
+
+
+def _infer_kind(filename: str) -> str:
+    lower = filename.lower()
+    if lower.endswith((".tar.gz", ".tgz")) and "image" in lower:
+        return "docker-archive"
+    if lower.endswith((".tar", ".tar.gz", ".tgz")):
+        return "offline-bundle"
+    if lower.endswith(".rpm"):
+        return "rpm"
+    if lower.endswith(".deb"):
+        return "deb"
+    if lower.endswith((".yml", ".yaml")) and "compose" in lower:
+        return "compose"
+    if lower.endswith((".sh", ".bash")):
+        return "script"
+    if lower.endswith((".conf", ".ini", ".env", ".json", ".toml")):
+        return "config"
+    return "binary"
+
+
+@router.get("/projects/{project_id}/products")
+def list_products(project_id: int, user: CurrentUser, session: DbSession) -> list[dict]:
+    ensure_project_access(session, user, project_id)
+    rows = session.scalars(select(Product).where(Product.project_id == project_id).order_by(Product.id)).all()
+    return [
+        {"id": p.id, "name": p.name, "description": p.description, "created_at": p.created_at.isoformat()}
+        for p in rows
+    ]
+
+
+@router.post("/projects/{project_id}/products", status_code=201)
+def create_product(project_id: int, payload: ProductCreate, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    product = Product(project_id=project_id, name=payload.name, description=payload.description)
+    session.add(product)
+    session.flush()
+    record_audit(session, action="product.create", user=user, project_id=project_id, object_type="product", object_id=product.id)
+    session.commit()
+    return {"id": product.id, "name": product.name, "description": product.description}
+
+
+@router.get("/projects/{project_id}/products/{product_id}")
+def get_product(project_id: int, product_id: int, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id)
+    product = session.get(Product, product_id)
+    if product is None or product.project_id != project_id:
+        raise ApiError("NOT_FOUND", "产品不存在", status_code=404)
+    versions = session.scalars(
+        select(ProductVersion).where(ProductVersion.product_id == product_id).order_by(ProductVersion.id)
+    ).all()
+    version_ids = [v.id for v in versions] or [-1]
+    artifacts = session.scalars(
+        select(Artifact).where(Artifact.product_version_id.in_(version_ids)).order_by(Artifact.id.desc())
+    ).all()
+    return {
+        "id": product.id,
+        "name": product.name,
+        "description": product.description,
+        "versions": [{"id": v.id, "version": v.version, "notes": v.notes} for v in versions],
+        "artifacts": [artifact_to_dict(a) for a in artifacts],
+    }
+
+
+@router.post("/projects/{project_id}/products/{product_id}/versions", status_code=201)
+def create_version(project_id: int, product_id: int, payload: VersionCreate, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    product = session.get(Product, product_id)
+    if product is None or product.project_id != project_id:
+        raise ApiError("NOT_FOUND", "产品不存在", status_code=404)
+    if session.scalar(
+        select(ProductVersion).where(
+            ProductVersion.product_id == product_id, ProductVersion.version == payload.version
+        )
+    ):
+        raise ApiError("VERSION_EXISTS", "版本已存在", status_code=409)
+    version = ProductVersion(product_id=product_id, version=payload.version, notes=payload.notes)
+    session.add(version)
+    session.flush()
+    record_audit(session, action="product.version_create", user=user, project_id=project_id, object_type="product_version", object_id=version.id)
+    session.commit()
+    return {"id": version.id, "product_id": product_id, "version": version.version}
+
+
+# --- 上传会话 --------------------------------------------------------------
+@router.post("/projects/{project_id}/artifacts/upload-sessions", status_code=201)
+def create_upload_session(project_id: int, payload: UploadInit, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    settings = get_settings()
+    if payload.size_bytes > settings.max_upload_bytes:
+        raise ApiError("FILE_TOO_LARGE", "超过单文件上传上限", status_code=413)
+    if payload.sha256 and not re_full_sha256(payload.sha256):
+        raise ApiError("INVALID_FIELD", "sha256 格式错误", status_code=400)
+    session_obj = UploadSession(
+        project_id=project_id,
+        filename=safe_filename(payload.filename),
+        size_bytes=payload.size_bytes,
+        sha256_declared=payload.sha256,
+        chunk_size=settings.chunk_size,
+        state="INIT",
+        received_chunks=[],
+        created_by=user.id,
+    )
+    session.add(session_obj)
+    session.flush()
+    _, rel = storage.new_upload_temp(session_obj.id)
+    session_obj.temp_path = rel
+    session_obj.state = "UPLOADING"
+    record_audit(
+        session,
+        action="artifact.upload_init",
+        user=user,
+        project_id=project_id,
+        object_type="upload_session",
+        object_id=session_obj.id,
+        detail={"filename": session_obj.filename, "size": payload.size_bytes},
+    )
+    session.commit()
+    return {
+        "id": session_obj.id,
+        "chunk_size": session_obj.chunk_size,
+        "filename": session_obj.filename,
+        "size_bytes": session_obj.size_bytes,
+        "received_chunks": [],
+        "state": session_obj.state,
+    }
+
+
+def re_full_sha256(value: str) -> bool:
+    import re
+
+    return bool(re.fullmatch(r"[a-f0-9]{64}", value))
+
+
+@router.put("/projects/{project_id}/artifacts/upload-sessions/{session_id}/chunks/{index}")
+async def upload_chunk(
+    project_id: int,
+    session_id: str,
+    index: int,
+    request: Request,
+    user: CurrentUser,
+    session: DbSession,
+) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    upload = session.get(UploadSession, session_id)
+    if upload is None or upload.project_id != project_id:
+        raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
+    if upload.state != "UPLOADING":
+        raise ApiError("INVALID_STATE", f"上传会话状态 {upload.state} 不允许写入", status_code=409)
+    max_index = (upload.size_bytes + upload.chunk_size - 1) // upload.chunk_size - 1
+    if index < 0 or index > max_index:
+        raise ApiError("INVALID_CHUNK", f"分片序号越界（0..{max_index}）", status_code=400)
+    data = await request.body()
+    expected = min(upload.chunk_size, upload.size_bytes - index * upload.chunk_size)
+    if len(data) != expected:
+        raise ApiError(
+            "INVALID_CHUNK",
+            f"分片长度不符：期望 {expected} 字节，实际 {len(data)}",
+            status_code=400,
+        )
+    storage.append_chunk(upload.temp_path, index * upload.chunk_size, data)
+    chunks = sorted(set(list(upload.received_chunks or []) + [index]))
+    upload.received_chunks = chunks
+    upload.received_bytes = sum(
+        min(upload.chunk_size, upload.size_bytes - i * upload.chunk_size) for i in chunks
+    )
+    session.commit()
+    return {"index": index, "received_chunks": chunks, "received_bytes": upload.received_bytes}
+
+
+@router.get("/projects/{project_id}/artifacts/upload-sessions/{session_id}")
+def get_upload_session(project_id: int, session_id: str, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id)
+    upload = session.get(UploadSession, session_id)
+    if upload is None or upload.project_id != project_id:
+        raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
+    return {
+        "id": upload.id,
+        "filename": upload.filename,
+        "size_bytes": upload.size_bytes,
+        "chunk_size": upload.chunk_size,
+        "received_chunks": upload.received_chunks or [],
+        "received_bytes": upload.received_bytes,
+        "state": upload.state,
+        "artifact_id": upload.artifact_id,
+    }
+
+
+@router.delete("/projects/{project_id}/artifacts/upload-sessions/{session_id}", status_code=204)
+def abort_upload_session(project_id: int, session_id: str, user: CurrentUser, session: DbSession) -> Response:
+    ensure_project_access(session, user, project_id, "engineer")
+    upload = session.get(UploadSession, session_id)
+    if upload is None or upload.project_id != project_id:
+        raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
+    upload.state = "ABORTED"
+    storage.delete(upload.temp_path)
+    session.commit()
+    return Response(status_code=204)
+
+
+@router.post("/projects/{project_id}/artifacts/upload-sessions/{session_id}/complete", status_code=201)
+def complete_upload(
+    project_id: int, session_id: str, payload: UploadComplete, user: CurrentUser, session: DbSession
+) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    upload = session.get(UploadSession, session_id)
+    if upload is None or upload.project_id != project_id:
+        raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
+    if upload.state == "COMPLETED" and upload.artifact_id:
+        artifact = session.get(Artifact, upload.artifact_id)
+        return artifact_to_dict(artifact) if artifact else {}
+    if upload.state != "UPLOADING":
+        raise ApiError("INVALID_STATE", f"上传会话状态 {upload.state} 不允许完成", status_code=409)
+    received = set(upload.received_chunks or [])
+    total_chunks = (upload.size_bytes + upload.chunk_size - 1) // upload.chunk_size
+    missing = sorted(set(range(total_chunks)) - received)
+    if missing:
+        raise ApiError("INCOMPLETE_UPLOAD", "分片未全部上传", status_code=409, details={"missing": missing[:50]})
+
+    actual_sha = storage.hash_file(upload.temp_path)
+    declared = payload.sha256 or upload.sha256_declared
+    if declared and declared.lower() != actual_sha:
+        storage.delete(upload.temp_path)
+        upload.state = "ABORTED"
+        session.commit()
+        raise ApiError("CHECKSUM_MISMATCH", "SHA-256 校验失败，已丢弃上传内容", status_code=422)
+
+    kind = payload.kind or _infer_kind(upload.filename)
+    if kind not in KINDS:
+        raise ApiError("INVALID_FIELD", f"未知制品类型: {kind}", status_code=400)
+    target_rel = storage.artifact_relative(project_id, upload.filename)
+    path, size, sha = storage.publish(upload.temp_path, target_rel)
+
+    version = None
+    if payload.product_version_id is not None:
+        version = session.get(ProductVersion, payload.product_version_id)
+        if version is None:
+            raise ApiError("NOT_FOUND", "产品版本不存在", status_code=404)
+        product = session.get(Product, version.product_id)
+        if product is None or product.project_id != project_id:
+            raise ApiError("NOT_FOUND", "产品版本不属于当前项目", status_code=404)
+
+    artifact = Artifact(
+        project_id=project_id,
+        product_version_id=payload.product_version_id,
+        name=payload.name or upload.filename,
+        kind=kind,
+        arch=normalize_arch(payload.arch),
+        os_family=payload.os_family,
+        deployment_mode=payload.deployment_mode,
+        size_bytes=size,
+        sha256=sha,
+        storage_path=target_rel,
+        state="ANALYZING",
+        uploaded_by=user.id,
+    )
+    session.add(artifact)
+    session.flush()
+    analysis = analyze_file(str(path), kind, upload.filename)
+    artifact.analysis = analysis
+    artifact.state = "READY" if analysis["status"] == "OK" else "ANALYZED_WITH_WARNINGS"
+    if not artifact.arch:
+        artifact.arch = normalize_arch(analysis.get("architecture"))
+    if not artifact.os_family:
+        artifact.os_family = analysis.get("os", "")
+    upload.state = "COMPLETED"
+    upload.artifact_id = artifact.id
+    record_audit(
+        session,
+        action="artifact.upload_complete",
+        user=user,
+        project_id=project_id,
+        object_type="artifact",
+        object_id=artifact.id,
+        detail={"sha256": sha, "size": size, "kind": kind},
+    )
+    session.commit()
+    return artifact_to_dict(artifact)
+
+
+def artifact_to_dict(artifact: Artifact | None) -> dict:
+    if artifact is None:
+        return {}
+    return {
+        "id": artifact.id,
+        "name": artifact.name,
+        "kind": artifact.kind,
+        "arch": artifact.arch,
+        "os_family": artifact.os_family,
+        "deployment_mode": artifact.deployment_mode,
+        "size_bytes": artifact.size_bytes,
+        "sha256": artifact.sha256,
+        "state": artifact.state,
+        "product_version_id": artifact.product_version_id,
+        "analysis": artifact.analysis or {},
+        "created_at": artifact.created_at.isoformat() if artifact.created_at else None,
+    }
+
+
+@router.get("/projects/{project_id}/artifacts")
+def list_artifacts(
+    project_id: int, user: CurrentUser, session: DbSession, page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=200)
+) -> dict:
+    ensure_project_access(session, user, project_id)
+    total = session.scalar(select(func.count(Artifact.id)).where(Artifact.project_id == project_id)) or 0
+    rows = session.scalars(
+        select(Artifact)
+        .where(Artifact.project_id == project_id)
+        .order_by(Artifact.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    return {"items": [artifact_to_dict(a) for a in rows], "total": total, "page": page, "page_size": page_size}
+
+
+@router.get("/projects/{project_id}/artifacts/{artifact_id}")
+def get_artifact(project_id: int, artifact_id: int, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id)
+    artifact = session.get(Artifact, artifact_id)
+    if artifact is None or artifact.project_id != project_id:
+        raise ApiError("NOT_FOUND", "制品不存在", status_code=404)
+    return artifact_to_dict(artifact)
+
+
+@router.get("/projects/{project_id}/artifacts/{artifact_id}/download")
+def download_artifact(project_id: int, artifact_id: int, user: CurrentUser, session: DbSession):
+    ensure_project_access(session, user, project_id)
+    artifact = session.get(Artifact, artifact_id)
+    if artifact is None or artifact.project_id != project_id:
+        raise ApiError("NOT_FOUND", "制品不存在", status_code=404)
+    path = storage.object_path(artifact.storage_path)
+    if not path.is_file():
+        raise ApiError("NOT_FOUND", "制品文件缺失", status_code=404)
+    record_audit(session, action="artifact.download", user=user, project_id=project_id, object_type="artifact", object_id=artifact.id)
+    session.commit()
+    return FileResponse(path, media_type="application/octet-stream", filename=artifact.name)
+
+
+@router.post("/projects/{project_id}/artifacts/{artifact_id}/analyze")
+def reanalyze_artifact(project_id: int, artifact_id: int, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    artifact = session.get(Artifact, artifact_id)
+    if artifact is None or artifact.project_id != project_id:
+        raise ApiError("NOT_FOUND", "制品不存在", status_code=404)
+    path = storage.object_path(artifact.storage_path)
+    if not path.is_file():
+        raise ApiError("NOT_FOUND", "制品文件缺失", status_code=404)
+    analysis = analyze_file(str(path), artifact.kind, artifact.name)
+    artifact.analysis = analysis
+    artifact.arch = normalize_arch(analysis.get("architecture")) or artifact.arch
+    artifact.os_family = analysis.get("os") or artifact.os_family
+    artifact.state = "READY" if analysis["status"] == "OK" else "ANALYZED_WITH_WARNINGS"
+    record_audit(session, action="artifact.analyze", user=user, project_id=project_id, object_type="artifact", object_id=artifact.id)
+    session.commit()
+    return artifact_to_dict(artifact)
+
+
+# --- 部署配方 --------------------------------------------------------------
+def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
+    steps = spec.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise ApiError("INVALID_RECIPE", "recipe 必须包含非空 steps 数组", status_code=422)
+    if len(steps) > 200:
+        raise ApiError("INVALID_RECIPE", "步骤过多", status_code=422)
+    for i, step in enumerate(steps):
+        if not isinstance(step, dict) or not step.get("name") or not step.get("command"):
+            raise ApiError("INVALID_RECIPE", f"steps[{i}] 需要 name 与 command", status_code=422)
+        if step.get("timeout_seconds", 600) > 7200:
+            raise ApiError("INVALID_RECIPE", f"steps[{i}].timeout_seconds 过大", status_code=422)
+    if mode == "docker" and not spec.get("artifact_path"):
+        raise ApiError("INVALID_RECIPE", "docker recipe 需要 artifact_path（制品在 Guest 内的落盘路径）", status_code=422)
+
+
+@router.get("/projects/{project_id}/product-versions/{version_id}/recipes")
+def list_recipes(project_id: int, version_id: int, user: CurrentUser, session: DbSession) -> list[dict]:
+    ensure_project_access(session, user, project_id)
+    rows = session.scalars(
+        select(DeploymentRecipe).where(DeploymentRecipe.product_version_id == version_id).order_by(DeploymentRecipe.id)
+    ).all()
+    return [
+        {
+            "id": r.id,
+            "name": r.name,
+            "mode": r.mode,
+            "version": r.version,
+            "state": r.state,
+            "spec": r.spec,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/projects/{project_id}/product-versions/{version_id}/recipes", status_code=201)
+def create_recipe(project_id: int, version_id: int, payload: RecipeCreate, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    version = session.get(ProductVersion, version_id)
+    if version is None:
+        raise ApiError("NOT_FOUND", "产品版本不存在", status_code=404)
+    product = session.get(Product, version.product_id)
+    if product is None or product.project_id != project_id:
+        raise ApiError("NOT_FOUND", "产品版本不属于当前项目", status_code=404)
+    validate_recipe_spec(payload.spec, payload.mode)
+    recipe = DeploymentRecipe(
+        project_id=project_id,
+        product_version_id=version_id,
+        name=payload.name,
+        mode=payload.mode,
+        spec=payload.spec,
+        state="published",
+        version=1,
+        created_by=user.id,
+    )
+    session.add(recipe)
+    session.flush()
+    record_audit(session, action="recipe.create", user=user, project_id=project_id, object_type="deployment_recipe", object_id=recipe.id)
+    session.commit()
+    return {"id": recipe.id, "name": recipe.name, "mode": recipe.mode, "version": recipe.version, "state": recipe.state, "spec": recipe.spec}
+
+
+@router.get("/projects/{project_id}/recipes/{recipe_id}")
+def get_recipe(project_id: int, recipe_id: int, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id)
+    recipe = session.get(DeploymentRecipe, recipe_id)
+    if recipe is None or recipe.project_id != project_id:
+        raise ApiError("NOT_FOUND", "巡检/部署配方不存在", status_code=404)
+    return {
+        "id": recipe.id,
+        "name": recipe.name,
+        "mode": recipe.mode,
+        "version": recipe.version,
+        "state": recipe.state,
+        "spec": recipe.spec,
+        "product_version_id": recipe.product_version_id,
+    }
+
+
+@router.put("/projects/{project_id}/recipes/{recipe_id}")
+def update_recipe(project_id: int, recipe_id: int, payload: RecipeCreate, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    recipe = session.get(DeploymentRecipe, recipe_id)
+    if recipe is None or recipe.project_id != project_id:
+        raise ApiError("NOT_FOUND", "配方不存在", status_code=404)
+    if recipe.mode != payload.mode:
+        raise ApiError("INVALID_RECIPE", "不允许修改部署模式，请新建配方", status_code=400)
+    validate_recipe_spec(payload.spec, payload.mode)
+    recipe.name = payload.name
+    recipe.spec = payload.spec
+    recipe.version += 1
+    record_audit(session, action="recipe.update", user=user, project_id=project_id, object_type="deployment_recipe", object_id=recipe.id, detail={"version": recipe.version})
+    session.commit()
+    return {"id": recipe.id, "name": recipe.name, "mode": recipe.mode, "version": recipe.version, "state": recipe.state, "spec": recipe.spec}

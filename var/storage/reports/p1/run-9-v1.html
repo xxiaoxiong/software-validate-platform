@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>验证报告 #9 v1</title>
+<style>
+ body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;margin:32px;color:#1f2933;line-height:1.6}
+ h1{font-size:24px;border-bottom:2px solid #2563eb;padding-bottom:8px}
+ h2{font-size:18px;margin-top:28px;color:#1e40af}
+ table{border-collapse:collapse;width:100%;margin:8px 0 16px}
+ th,td{border:1px solid #d6dae1;padding:6px 10px;text-align:left;font-size:13px;vertical-align:top}
+ th{background:#f1f5f9}
+ .verdict{display:inline-block;padding:4px 12px;border-radius:4px;font-weight:600;color:#fff}
+ .PASS_IN_SCOPE{background:#15803d}.CONDITIONAL{background:#b45309}.FAILED{background:#b91c1c}.INCOMPLETE{background:#475569}
+ .muted{color:#64748b;font-size:12px}
+ code{background:#f8fafc;padding:1px 4px;border-radius:3px}
+</style></head><body>
+<h1>验证报告 #9 v1</h1>
+<p class="muted">报告版本 1 · 生成时间 2026-12-14T09:19:49.057617+00:00 · 内容哈希 80d3f7cda479ded7af9a06fa7388db635584990fee8ff79a0eb39fb16383b693</p>
+<p>最终结论：<span class="verdict FAILED">FAILED</span></p>
+<p class="muted">部署执行状态为 CHECKS_FAILED</p>
+
+<h2>1. 结论拆分</h2>
+<table><tr><th>环节</th><th>结论</th><th>说明</th></tr>
+<tr><td>L1 静态预检</td><td>PASS</td><td>静态通过仅代表预检，不等于部署通过</td></tr><tr><td>环境复现</td><td>VERIFIED</td><td>Guest 实测与客户目标比对结果</td></tr><tr><td>部署执行</td><td>CHECKS_FAILED</td><td>真实步骤与退出码见部署步骤</td></tr><tr><td>自动检查</td><td>FAIL</td><td>{&#39;total&#39;: 5, &#39;failed&#39;: 3, &#39;passed&#39;: 2, &#39;skipped&#39;: 0}</td></tr><tr><td>人工验收</td><td>INCOMPLETE</td><td>0 条记录</td></tr>
+</table>
+
+<h2>2. 客户环境与 Guest 实测</h2>
+<table><tr><th>对象</th><th>值</th></tr>
+<tr><td>客户快照</td><td><code>p4-gate-ref-165021 @ 2026-12-14T08:03:16+00:00</code></td></tr><tr><td>客户报告哈希</td><td><code>5a6629c4269aa3294c65b0db45fdb75278c254e7ee1900a56ed89a510ae39406</code></td></tr><tr><td>Guest 快照</td><td><code>#26 SANDBOX-22</code></td></tr><tr><td>Guest OS</td><td><code>ubuntu</code></td></tr><tr><td>Guest 内核</td><td><code>5.15.0-208-generic</code></td></tr><tr><td>复现门禁</td><td><code>VERIFIED</code></td></tr>
+</table>
+
+<h2>3. 产品与制品</h2>
+<table><tr><th>对象</th><th>值</th></tr>
+<tr><td>产品</td><td>P5部署产品-171721 1.0.0</td></tr><tr><td>制品</td><td>app.py (script)</td></tr><tr><td>制品 SHA-256</td><td>0b4c45a3844c2703409fc4508d1527466722ab719b50d155378c93a34ee2420a</td></tr><tr><td>制品架构</td><td></td></tr><tr><td>部署方式</td><td>native</td></tr><tr><td>配方</td><td>native-ok v1</td></tr><tr><td>契约</td><td>未关联</td></tr>
+</table>
+
+<h2>4. 虚拟化后端与 CPU 能力</h2>
+<table><tr><th>项</th><th>值</th></tr>
+<tr><td>后端</td><td>kvm</td></tr><tr><td>虚拟化</td><td>libvirt + QEMU</td></tr><tr><td>系统镜像</td><td>ubuntu-22.04-amd64</td></tr><tr><td>镜像来源/许可</td><td>https://cloud-images.ubuntu.com/jammy/ / Ubuntu cloud image</td></tr><tr><td>CPU 配置</td><td>{&#34;arch&#34;: &#34;x86_64&#34;, &#34;mode&#34;: &#34;baseline&#34;, &#34;model&#34;: &#34;&#34;, &#34;baseline&#34;: &#34;x86-64-v3&#34;, &#34;features&#34;: [], &#34;warnings&#34;: [&#34;目标基线 x86-64-v3 需要 15 项能力，需在 Guest 内实测确认&#34;], &#34;supported&#34;: true, &#34;baseline_exact&#34;: true, &#34;baseline_reason&#34;: &#34;节点已确认支持目标基线&#34;, &#34;dictionary_model&#34;: &#34;x86-64-v3&#34;, &#34;allowed_baselines&#34;: [&#34;x86-64-v2&#34;, &#34;x86-64-v3&#34;], &#34;baseline_required&#34;: &#34;x86-64-v3&#34;, &#34;baseline_selected&#34;: &#34;x86-64-v3&#34;, &#34;allowed_named_models&#34;: [&#34;486&#34;, &#34;Broadwell&#34;, &#34;Broadwell-IBRS&#34;, &#34;Broadwell-noTSX&#34;, &#34;Broadwell-noTSX-IBRS&#34;, &#34;Cascadelake-Server&#34;, &#34;Cascadelake-Server-noTSX&#34;, &#34;Conroe&#34;, &#34;Cooperlake&#34;, &#34;Dhyana&#34;, &#34;EPYC&#34;, &#34;EPYC-IBPB&#34;, &#34;EPYC-Milan&#34;, &#34;EPYC-Rome&#34;, &#34;Haswell&#34;, &#34;Haswell-IBRS&#34;, &#34;Haswell-noTSX&#34;, &#34;Haswell-noTSX-IBRS&#34;, &#34;Icelake-Client&#34;, &#34;Icelake-Client-noTSX&#34;], &#34;allowed_named_model_count&#34;: 60}</td></tr><tr><td>资源</td><td>{&#34;vcpu&#34;: 2, &#34;disk_gb&#34;: 20, &#34;memory_mb&#34;: 2048}</td></tr><tr><td>SSH relay 端口</td><td>22000</td></tr>
+</table>
+<h2>5. 指令探针与可见能力</h2>
+<table><tr><th>能力</th><th>可见</th><th>探针结果</th><th>说明</th></tr>
+<tr><td>os.id</td><td>ubuntu</td><td>见 Guest 快照</td><td>COLLECTED</td></tr><tr><td>cpu.arch</td><td>x86_64</td><td>见 Guest 快照</td><td>COLLECTED</td></tr><tr><td>lib.glibc</td><td>2.35</td><td>见 Guest 快照</td><td>COLLECTED</td></tr><tr><td>os.cgroup_mode</td><td>v2</td><td>见 Guest 快照</td><td>COLLECTED</td></tr><tr><td>os.kernel_release</td><td>5.15.0-208-generic</td><td>见 Guest 快照</td><td>COLLECTED</td></tr><tr><td>container.docker.version</td><td>None</td><td>见 Guest 快照</td><td>NOT_PRESENT</td></tr>
+</table>
+
+<h2>6. 复现差异</h2>
+<p>无差异记录或未绑定目标快照。</p>
+
+<h2>7. 部署步骤</h2>
+<table><tr><th>#</th><th>步骤</th><th>退出码</th><th>状态</th><th>耗时(s)</th></tr>
+<tr><td>1</td><td>preflight</td><td>0</td><td>SUCCEEDED</td><td>0.06</td></tr><tr><td>2</td><td>prepare-dir</td><td>0</td><td>SUCCEEDED</td><td>0.05</td></tr><tr><td>3</td><td>install-files</td><td>0</td><td>SUCCEEDED</td><td>0.05</td></tr><tr><td>4</td><td>write-unit</td><td>0</td><td>SUCCEEDED</td><td>0.229</td></tr><tr><td>5</td><td>systemctl-start</td><td>0</td><td>SUCCEEDED</td><td>0.426</td></tr><tr><td>6</td><td>systemctl-status</td><td>0</td><td>SUCCEEDED</td><td>0.04</td></tr>
+</table>
+
+<h2>8. 自动检查</h2>
+<table><tr><th>检查项</th><th>状态</th><th>期望</th><th>实际</th></tr>
+<tr><td>systemd-active</td><td>FAIL</td><td>active</td><td>inactive</td></tr><tr><td>port-18080</td><td>FAIL</td><td>listen :18080</td><td></td></tr><tr><td>http-18080</td><td>FAIL</td><td>200</td><td>000</td></tr><tr><td>file-app</td><td>PASS</td><td>/opt/vvp-app/app.py</td><td>EXISTS</td></tr><tr><td>disk-free</td><td>PASS</td><td>&gt;=512MiB</td><td>17528</td></tr>
+</table>
+
+<h2>9. 人工验收</h2>
+<p>尚未完成人工验收，最终结论不得为无条件通过。</p>
+
+<h2>10. 环境漂移</h2>
+<p>状态：STABLE；共 0 项变化。</p>
+
+
+<h2>11. 未验证范围与建议</h2>
+<ul><li>仅覆盖本次登记制品与目标环境组合，不构成全部客户环境结论</li><li>CPU 可见能力与指令探测分别记录；隐藏 flag 不代表指令必然被禁止</li><li>GPU/NPU、物理设备、固件与真实性能未验证</li><li>客户正式制品与人工验收缺失时不得视为正式交付验收</li><li>GPU/NPU 仿真、物理设备直通与固件行为</li><li>真实性能指标与硬件认证（TCG 不用于性能结论）</li></ul>
+<p class="muted">本报告由平台自动生成，证据文件与哈希保存在平台制品存储中；TCG 场景不构成性能或硬件认证结论。</p>
+</body></html>

@@ -1,0 +1,582 @@
+"""制品辅助分析（P3-02）。
+
+只做静态解析，绝不执行制品内程序、安装脚本或不可信 ldd。
+解析失败时返回 UNVERIFIED 结构，不猜测成功。
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import struct
+import tarfile
+from typing import Any, BinaryIO
+
+MAX_ENTRIES = 20000
+MAX_MEMBER_BYTES = 64 * 1024 * 1024
+MAX_CONFIG_BYTES = 4 * 1024 * 1024
+
+ELF_MACHINES = {
+    3: "i386",
+    8: "mips",
+    20: "ppc",
+    21: "ppc64",
+    40: "arm",
+    62: "x86_64",
+    183: "aarch64",
+    243: "riscv64",
+    258: "loongarch64",
+}
+
+ARCH_ALIASES = {
+    "x86_64": "x86_64",
+    "amd64": "x86_64",
+    "x86-64": "x86_64",
+    "aarch64": "aarch64",
+    "arm64": "aarch64",
+    "loongarch64": "loongarch64",
+    "loong64": "loongarch64",
+    "sw_64": "sw64",
+    "mips64": "mips64",
+    "ppc64le": "ppc64le",
+    "s390x": "s390x",
+    "i386": "i386",
+    "386": "i386",
+}
+
+
+def normalize_arch(value: str | None) -> str:
+    if not value:
+        return ""
+    return ARCH_ALIASES.get(str(value).strip().lower(), str(value).strip().lower())
+
+
+def _result(kind: str, filename: str) -> dict[str, Any]:
+    return {
+        "analyzer_version": "1.0",
+        "kind": kind,
+        "filename": filename,
+        "status": "OK",
+        "architecture": "",
+        "os": "",
+        "errors": [],
+        "warnings": [],
+        "details": {},
+    }
+
+
+def analyze_file(path: str, kind: str, filename: str) -> dict[str, Any]:
+    result = _result(kind, filename)
+    try:
+        if kind in {"docker-archive", "oci-image"}:
+            _analyze_image_tar(path, result)
+        elif kind == "compose":
+            _analyze_compose(path, result)
+        elif kind in {"binary", "script"}:
+            _analyze_executable(path, result)
+        elif kind == "rpm":
+            _analyze_rpm(path, result)
+        elif kind == "deb":
+            _analyze_deb(path, result)
+        elif kind in {"tar", "offline-bundle", "config"}:
+            _analyze_tar_or_plain(path, result)
+        else:
+            result["warnings"].append(f"未识别的制品类型 {kind}，仅记录大小与哈希")
+    except Exception as exc:  # 解析失败不影响上传，但必须如实标记
+        result["status"] = "UNVERIFIED"
+        result["errors"].append(f"解析失败: {type(exc).__name__}: {exc}")
+    return result
+
+
+# --- 容器镜像 --------------------------------------------------------------
+def _load_json_member(tar: tarfile.TarFile, name: str) -> dict | None:
+    try:
+        member = tar.getmember(name)
+        if member.size > MAX_CONFIG_BYTES:
+            return None
+        fh = tar.extractfile(member)
+        if fh is None:
+            return None
+        return json.loads(fh.read(MAX_CONFIG_BYTES).decode("utf-8"))
+    except (KeyError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def _analyze_image_tar(path: str, result: dict[str, Any]) -> None:
+    with tarfile.open(path, "r:*") as tar:
+        names = tar.getnames()
+        if len(names) > MAX_ENTRIES:
+            result["warnings"].append("归档条目过多，仅解析清单")
+        details: dict[str, Any] = result["details"]
+        manifest = _load_json_member(tar, "manifest.json")
+        index = _load_json_member(tar, "index.json")
+        config_doc: dict | None = None
+        images: list[dict] = []
+
+        if manifest:
+            details["format"] = "docker-archive"
+            for entry in manifest[:10]:
+                cfg_name = entry.get("Config", "")
+                cfg = _load_json_member(tar, cfg_name) if cfg_name else None
+                if cfg:
+                    config_doc = cfg
+                images.append(
+                    {
+                        "tags": entry.get("RepoTags") or [],
+                        "config": cfg_name,
+                        "layers": len(entry.get("Layers") or []),
+                        "architecture": (cfg or {}).get("architecture", ""),
+                        "os": (cfg or {}).get("os", ""),
+                    }
+                )
+        elif index:
+            details["format"] = "oci-image"
+            for desc in (index.get("manifests") or [])[:10]:
+                digest = desc.get("digest", "")
+                images.append({"digest": digest, "media_type": desc.get("mediaType", "")})
+            details["oci_layout"] = "oci-layout" in names
+        else:
+            result["status"] = "UNVERIFIED"
+            result["errors"].append("未找到 manifest.json 或 index.json，无法确认镜像架构")
+            return
+
+        if config_doc:
+            container_config = config_doc.get("config") or {}
+            env = container_config.get("Env") or []
+            details["image_config"] = {
+                "architecture": config_doc.get("architecture", ""),
+                "os": config_doc.get("os", ""),
+                "created": config_doc.get("created", ""),
+                "entrypoint": container_config.get("Entrypoint") or [],
+                "cmd": container_config.get("Cmd") or [],
+                "user": container_config.get("User", ""),
+                "exposed_ports": sorted((container_config.get("ExposedPorts") or {}).keys()),
+                "volumes": sorted((container_config.get("Volumes") or {}).keys()),
+                "working_dir": container_config.get("WorkingDir", ""),
+                # 环境变量只保留键名，避免泄漏密钥
+                "env_keys": sorted({item.split("=", 1)[0] for item in env})[:80],
+                "labels": sorted((container_config.get("Labels") or {}).keys())[:40],
+            }
+            result["architecture"] = normalize_arch(config_doc.get("architecture"))
+            result["os"] = config_doc.get("os", "")
+        details["images"] = images
+
+
+# --- Compose ---------------------------------------------------------------
+def _analyze_compose(path: str, result: dict[str, Any]) -> None:
+    import yaml
+
+    with open(path, "rb") as fh:
+        raw = fh.read(MAX_CONFIG_BYTES)
+    doc = yaml.safe_load(raw)
+    if not isinstance(doc, dict):
+        result["status"] = "UNVERIFIED"
+        result["errors"].append("compose 文件根节点不是映射")
+        return
+    services = doc.get("services") or {}
+    if not isinstance(services, dict) or not services:
+        result["status"] = "UNVERIFIED"
+        result["errors"].append("compose 文件缺少 services")
+        return
+    summary: dict[str, Any] = {}
+    ports: list[str] = []
+    volumes: list[str] = []
+    privileged: list[str] = []
+    host_network: list[str] = []
+    for name, svc in list(services.items())[:120]:
+        if not isinstance(svc, dict):
+            continue
+        item = {
+            "image": svc.get("image", ""),
+            "build": bool(svc.get("build")),
+            "restart": svc.get("restart", ""),
+            "depends_on": svc.get("depends_on") or [],
+            "network_mode": svc.get("network_mode", ""),
+            "privileged": bool(svc.get("privileged")),
+            "user": svc.get("user", ""),
+            "cap_add": svc.get("cap_add") or [],
+            "read_only": bool(svc.get("read_only")),
+        }
+        for port in svc.get("ports") or []:
+            ports.append(f"{name}:{port}")
+        for vol in svc.get("volumes") or []:
+            text = vol if isinstance(vol, str) else json.dumps(vol, ensure_ascii=False)
+            volumes.append(f"{name}:{text}")
+        if item["privileged"]:
+            privileged.append(name)
+        if item["network_mode"] == "host":
+            host_network.append(name)
+        summary[name] = item
+    result["details"] = {
+        "version": doc.get("version", ""),
+        "services": summary,
+        "ports": ports,
+        "volumes": volumes,
+        "privileged_services": privileged,
+        "host_network_services": host_network,
+        "networks": sorted((doc.get("networks") or {}).keys()),
+        "volumes_declared": sorted((doc.get("volumes") or {}).keys()),
+    }
+    if privileged:
+        result["warnings"].append(f"存在 privileged 服务: {privileged}")
+
+
+# --- ELF / 脚本 ------------------------------------------------------------
+def _analyze_executable(path: str, result: dict[str, Any]) -> None:
+    with open(path, "rb") as fh:
+        head = fh.read(4)
+        fh.seek(0)
+        if head == b"\x7fELF":
+            elf = parse_elf(fh)
+            result["details"] = elf
+            result["architecture"] = normalize_arch(elf.get("machine"))
+            result["os"] = "linux"
+            if elf.get("interpreter"):
+                result["details"]["needs_interpreter"] = elf["interpreter"]
+        else:
+            fh.seek(0)
+            text = fh.read(4096)
+            try:
+                first_line = text.decode("utf-8", "replace").splitlines()[0]
+            except IndexError:
+                first_line = ""
+            result["details"] = {
+                "shebang": first_line if first_line.startswith("#!") else "",
+                "looks_text": b"\x00" not in text,
+                "preview_lines": [line for line in text.decode("utf-8", "replace").splitlines()[:20] if not line.startswith("#!")][:10],
+            }
+            result["warnings"].append("非 ELF 文件：仅记录脚本头部，不执行")
+
+
+def parse_elf(fh: BinaryIO) -> dict[str, Any]:
+    ident = fh.read(16)
+    if ident[:4] != b"\x7fELF":
+        raise ValueError("不是 ELF 文件")
+    elf_class = ident[4]
+    endian = "<" if ident[5] == 1 else ">"
+    is64 = elf_class == 2
+    if is64:
+        header = struct.unpack(endian + "HHIQQQIHHHHHH", fh.read(64 - 16))
+        e_type, e_machine, _, _, phoff, shoff, _, _, phentsize, phnum, shentsize, shnum, shstrndx = header
+    else:
+        header = struct.unpack(endian + "HHIIIIIHHHHHH", fh.read(52 - 16))
+        e_type, e_machine, _, _, phoff, shoff, _, _, phentsize, phnum, shentsize, shnum, shstrndx = header
+
+    program_headers = []
+    for i in range(min(phnum, 256)):
+        fh.seek(phoff + i * phentsize)
+        if is64:
+            p_type, p_flags, p_offset, p_vaddr, _, p_filesz, p_memsz, p_align = struct.unpack(
+                endian + "IIQQQQQQ", fh.read(56)
+            )
+        else:
+            p_type, p_offset, p_vaddr, _, p_filesz, p_memsz, p_flags, p_align = struct.unpack(
+                endian + "IIIIIIII", fh.read(32)
+            )
+        program_headers.append(
+            {"type": p_type, "offset": p_offset, "filesz": p_filesz, "memsz": p_memsz, "flags": p_flags}
+        )
+
+    interpreter = ""
+    dynamic: dict[str, Any] = {"needed": [], "rpath": [], "runpath": [], "soname": ""}
+    for ph in program_headers:
+        if ph["type"] == 3:  # PT_INTERP
+            fh.seek(ph["offset"])
+            interpreter = fh.read(min(ph["filesz"], 512)).split(b"\x00")[0].decode("utf-8", "replace")
+        elif ph["type"] == 2:  # PT_DYNAMIC
+            dynamic = _parse_dynamic(fh, ph["offset"], ph["filesz"], is64, endian)
+
+    sections = _parse_section_headers(fh, shoff, shentsize, shnum, is64, endian)
+    versions = _parse_gnu_versions(fh, sections, is64, endian)
+
+    return {
+        "class": "ELF64" if is64 else "ELF32",
+        "endianness": "little" if endian == "<" else "big",
+        "machine": ELF_MACHINES.get(e_machine, f"machine-{e_machine}"),
+        "type": {2: "executable", 3: "shared-object", 1: "relocatable", 4: "core"}.get(e_type, str(e_type)),
+        "interpreter": interpreter,
+        "needed": dynamic["needed"],
+        "soname": dynamic["soname"],
+        "rpath": dynamic["rpath"],
+        "runpath": dynamic["runpath"],
+        "symbol_versions": versions,
+        "program_headers": len(program_headers),
+    }
+
+
+def _parse_dynamic(fh: BinaryIO, offset: int, size: int, is64: bool, endian: str) -> dict[str, Any]:
+    entry_size = 16 if is64 else 8
+    fmt = endian + ("qQ" if is64 else "iI")
+    entries: list[tuple[int, int]] = []
+    count = min(size // entry_size, 4096)
+    for i in range(count):
+        fh.seek(offset + i * entry_size)
+        tag, val = struct.unpack(fmt, fh.read(entry_size))
+        if tag == 0:
+            break
+        entries.append((tag, val))
+    strtab_offset = next((val for tag, val in entries if tag == 5), None)
+    strtab_size = next((val for tag, val in entries if tag == 10), None)
+
+    def read_str(relative: int) -> str:
+        if strtab_offset is None:
+            return ""
+        fh.seek(strtab_offset + relative)
+        chunk = fh.read(512)
+        return chunk.split(b"\x00")[0].decode("utf-8", "replace")
+
+    needed = [read_str(val) for tag, val in entries if tag == 1][:64]
+    soname = next((read_str(val) for tag, val in entries if tag == 14), "")
+    rpath = [read_str(val) for tag, val in entries if tag == 15]
+    runpath = [read_str(val) for tag, val in entries if tag == 29]
+    return {
+        "needed": needed,
+        "soname": soname,
+        "rpath": [p for item in rpath for p in item.split(":") if p],
+        "runpath": [p for item in runpath for p in item.split(":") if p],
+        "strtab_size": strtab_size,
+    }
+
+
+def _parse_section_headers(
+    fh: BinaryIO, shoff: int, shentsize: int, shnum: int, is64: bool, endian: str
+) -> list[dict[str, Any]]:
+    sections = []
+    for i in range(min(shnum, 512)):
+        fh.seek(shoff + i * shentsize)
+        if is64:
+            name, s_type, flags, addr, offset, size, link, info, align, entsize = struct.unpack(
+                endian + "IIQQQQIIQQ", fh.read(64)
+            )
+        else:
+            name, s_type, flags, addr, offset, size, link, info, align, entsize = struct.unpack(
+                endian + "IIIIIIIIII", fh.read(40)
+            )
+        sections.append(
+            {
+                "name_offset": name,
+                "type": s_type,
+                "offset": offset,
+                "size": size,
+                "link": link,
+                "info": info,
+                "entsize": entsize,
+            }
+        )
+    return sections
+
+
+def _parse_gnu_versions(
+    fh: BinaryIO, sections: list[dict[str, Any]], is64: bool, endian: str
+) -> dict[str, list[str]]:
+    """解析 .gnu.version_r（Verneed）得到所需符号版本，如 GLIBC_2.34。"""
+    SHT_GNU_VERNEED = 0x6FFFFFFE
+    result: dict[str, list[str]] = {}
+    for sec in sections:
+        if sec["type"] != SHT_GNU_VERNEED or sec["size"] > MAX_MEMBER_BYTES:
+            continue
+        strtab = sections[sec["link"]] if 0 <= sec["link"] < len(sections) else None
+        if strtab is None:
+            continue
+
+        def read_str(relative: int) -> str:
+            fh.seek(strtab["offset"] + relative)
+            return fh.read(256).split(b"\x00")[0].decode("utf-8", "replace")
+
+        offset = sec["offset"]
+        guard = 0
+        while guard < 256:
+            guard += 1
+            fh.seek(offset)
+            chunk = fh.read(16)
+            if len(chunk) < 16:
+                break
+            _, vn_cnt, vn_file, vn_aux, vn_next = struct.unpack(endian + "HHIII", chunk)
+            lib = read_str(vn_file)
+            versions: list[str] = []
+            aux_offset = offset + vn_aux
+            for _ in range(min(vn_cnt, 256)):
+                fh.seek(aux_offset)
+                aux = fh.read(16)
+                if len(aux) < 16:
+                    break
+                _, _, _, vna_name, vna_next = struct.unpack(endian + "IHHII", aux)
+                versions.append(read_str(vna_name))
+                if vna_next == 0:
+                    break
+                aux_offset += vna_next
+            if lib:
+                result.setdefault(lib, sorted(set(versions)))
+            if vn_next == 0:
+                break
+            offset += vn_next
+    return result
+
+
+# --- RPM ------------------------------------------------------------------
+RPM_TAGS = {
+    1000: "name",
+    1001: "version",
+    1002: "release",
+    1004: "summary",
+    1014: "license",
+    1022: "arch",
+    1044: "sourcerpm",
+    1049: "requires",
+    1050: "require_versions",
+}
+
+
+def _analyze_rpm(path: str, result: dict[str, Any]) -> None:
+    with open(path, "rb") as fh:
+        lead = fh.read(96)
+        if lead[:4] != b"\xed\xab\xee\xdb":
+            result["status"] = "UNVERIFIED"
+            result["errors"].append("RPM lead 魔数不匹配")
+            return
+        _sig_magic = fh.read(8)
+        sig_count, sig_size = struct.unpack(">II", fh.read(8))
+        fh.seek(sig_count * 16 + sig_size, 1)
+        pad = (8 - (sig_count * 16 + sig_size) % 8) % 8
+        fh.seek(pad, 1)
+        magic = fh.read(8)
+        if magic[:4] != b"\x8e\xad\xe8\x01":
+            result["status"] = "UNVERIFIED"
+            result["errors"].append("RPM header 魔数不匹配")
+            return
+        index_count, data_size = struct.unpack(">II", fh.read(8))
+        if index_count > 10000 or data_size > MAX_MEMBER_BYTES:
+            result["status"] = "UNVERIFIED"
+            result["errors"].append("RPM header 规模异常")
+            return
+        index = [struct.unpack(">IIII", fh.read(16)) for _ in range(index_count)]
+        data = fh.read(data_size)
+
+    def read_value(tag: int, value_type: int, offset: int, count: int) -> Any:
+        if value_type == 6:  # STRING
+            return data[offset : data.find(b"\x00", offset)].decode("utf-8", "replace")
+        if value_type == 8:  # STRING_ARRAY
+            items = []
+            pos = offset
+            for _ in range(min(count, 500)):
+                end = data.find(b"\x00", pos)
+                if end < 0:
+                    break
+                items.append(data[pos:end].decode("utf-8", "replace"))
+                pos = end + 1
+            return items
+        if value_type == 4:  # INT32
+            return list(struct.unpack(f">{count}i", data[offset : offset + 4 * count]))
+        return None
+
+    fields: dict[str, Any] = {}
+    for tag, value_type, offset, count in index:
+        name = RPM_TAGS.get(tag)
+        if not name:
+            continue
+        try:
+            fields[name] = read_value(tag, value_type, offset, count)
+        except Exception:
+            continue
+    result["details"] = fields
+    result["architecture"] = normalize_arch(fields.get("arch"))
+    result["os"] = "linux"
+
+
+# --- DEB ------------------------------------------------------------------
+def _analyze_deb(path: str, result: dict[str, Any]) -> None:
+    with open(path, "rb") as fh:
+        if fh.read(8) != b"!<arch>\n":
+            result["status"] = "UNVERIFIED"
+            result["errors"].append("不是 ar 归档（deb）")
+            return
+        members: dict[str, bytes] = {}
+        while True:
+            header = fh.read(60)
+            if len(header) < 60:
+                break
+            name = header[:16].decode("utf-8", "replace").strip().rstrip("/")
+            size_str = header[48:58].decode("utf-8", "replace").strip()
+            try:
+                size = int(size_str)
+            except ValueError:
+                break
+            if size > MAX_MEMBER_BYTES:
+                result["status"] = "UNVERIFIED"
+                result["errors"].append(f"deb 成员 {name} 过大")
+                return
+            payload = fh.read(size)
+            if size % 2 == 1:
+                fh.seek(1, 1)
+            if name.startswith("control.tar"):
+                members[name] = payload
+            if name == "debian-binary":
+                result["details"]["format_version"] = payload.decode("utf-8", "replace").strip()
+
+    if not members:
+        result["status"] = "UNVERIFIED"
+        result["errors"].append("deb 缺少 control.tar.*")
+        return
+    name, payload = next(iter(members.items()))
+    mode = "r:gz" if name.endswith(".gz") else "r:xz" if name.endswith(".xz") else ""
+    if not mode:
+        result["status"] = "UNVERIFIED"
+        result["errors"].append(f"不支持的 control 压缩格式: {name}（需要 zstd 支持）")
+        return
+    with tarfile.open(fileobj=io.BytesIO(payload), mode=mode) as tar:
+        control_member = next((m for m in tar.getmembers() if m.name.endswith("control")), None)
+        if control_member is None:
+            result["status"] = "UNVERIFIED"
+            result["errors"].append("control 文件缺失")
+            return
+        fh2 = tar.extractfile(control_member)
+        assert fh2 is not None
+        text = fh2.read(MAX_CONFIG_BYTES).decode("utf-8", "replace")
+    fields: dict[str, Any] = {}
+    current_key = ""
+    for line in text.splitlines():
+        if line.startswith(" ") and current_key:
+            fields[current_key] += " " + line.strip()
+            continue
+        if ":" in line:
+            key, value = line.split(":", 1)
+            current_key = key.strip()
+            fields[current_key] = value.strip()
+    details = {
+        "package": fields.get("Package", ""),
+        "version": fields.get("Version", ""),
+        "architecture": fields.get("Architecture", ""),
+        "depends": [d.strip() for d in fields.get("Depends", "").split(",") if d.strip()],
+        "pre_depends": [d.strip() for d in fields.get("Pre-Depends", "").split(",") if d.strip()],
+        "recommends": [d.strip() for d in fields.get("Recommends", "").split(",") if d.strip()],
+        "maintainer": fields.get("Maintainer", ""),
+        "description": fields.get("Description", "")[:400],
+        "installed_size": fields.get("Installed-Size", ""),
+    }
+    result["details"] = details
+    result["architecture"] = normalize_arch(details["architecture"])
+    result["os"] = "linux"
+
+
+# --- 通用归档 --------------------------------------------------------------
+def _analyze_tar_or_plain(path: str, result: dict[str, Any]) -> None:
+    if tarfile.is_tarfile(path):
+        with tarfile.open(path, "r:*") as tar:
+            members = tar.getmembers()[:2000]
+            names = [m.name for m in members]
+            suspicious = [n for n in names if n.startswith("/") or ".." in n.split("/")]
+            result["details"] = {
+                "entries": len(tar.getmembers()),
+                "top_level": sorted({n.split("/")[0] for n in names})[:80],
+                "has_install_script": any(re.search(r"(install|setup|deploy)\.(sh|py)$", n) for n in names),
+                "has_compose": any(n.endswith(("docker-compose.yml", "docker-compose.yaml", "compose.yaml")) for n in names),
+                "has_rpm_or_deb": any(n.endswith((".rpm", ".deb")) for n in names),
+            }
+            if suspicious:
+                result["warnings"].append(f"归档包含可疑路径: {suspicious[:5]}")
+    else:
+        size = os.path.getsize(path)
+        head = open(path, "rb").read(2048)
+        result["details"] = {"size_bytes": size, "looks_text": b"\x00" not in head}
+        result["warnings"].append("非归档文件，仅记录元数据")

@@ -1,0 +1,7 @@
+$ sudo docker images --digests --format '{{.Repository}}	{{.Tag}}	{{.Digest}}	{{.ID}}'
+--- stdout ---
+nginx	1.27-alpine	<none>	6769dc3a703c
+
+--- stderr ---
+
+exit=0

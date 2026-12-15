@@ -1,0 +1,75 @@
+{
+  "version": "1.1",
+  "notes": "CPU 能力字典：可见 flags 与后端 CPU model 的映射仅作为配置生成依据；指令是否真正被禁止必须由 Guest 内实测探针确认。已实测：QEMU 6.2 / libvirt 8.0 不提供 x86-64-vN 具名 model，基线通过 custom 模式 + 显式 require/disable feature 生成；QEMU 的 feature 命名与 /proc/cpuinfo 不同（sse4_1 -> sse4.1，sse3 -> pni）。",
+  "feature_naming": {
+    "host_cpuinfo": {"sse3": "pni", "sse4_1": "sse4_1", "sse4_2": "sse4_2"},
+    "qemu_libvirt": {"sse3": "pni", "sse4_1": "sse4.1", "sse4_2": "sse4.2"},
+    "notes": "生成 libvirt XML 时必须使用 qemu 侧命名，否则报 unknown CPU feature。"
+  },
+  "isa": {
+    "x86_64": {
+      "aliases": ["x86_64", "amd64", "x86-64"],
+      "baselines": {
+        "x86-64-v1": {
+          "required_flags": ["sse2"],
+          "qemu_model": "x86-64-v1",
+          "notes": "x86-64 基础基线，几乎全部现代 x86_64 CPU 满足"
+        },
+        "x86-64-v2": {
+          "required_flags": ["sse2", "sse3", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16"],
+          "qemu_model": "x86-64-v2",
+          "notes": "RHEL9/Ubuntu22.04 等发行版的常见最低要求基线"
+        },
+        "x86-64-v3": {
+          "required_flags": ["sse2", "sse3", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16", "avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave"],
+          "qemu_model": "x86-64-v3",
+          "notes": "v2 + AVX2 系列；并非所有服务器 CPU 满足，需实测"
+        },
+        "x86-64-v4": {
+          "required_flags": ["sse2", "sse3", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16", "avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave", "avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"],
+          "qemu_model": "x86-64-v4",
+          "notes": "AVX-512 基线；依赖该基线的制品在缺少 AVX-512 的宿主机上不可原生运行"
+        }
+      },
+      "feature_groups": {
+        "avx2": {"flags": ["avx", "avx2", "fma", "f16c", "bmi1", "bmi2"], "probe": "avx2"},
+        "avx512": {"flags": ["avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"], "probe": "avx512f"},
+        "aes": {"flags": ["aes"], "probe": "aes"},
+        "popcnt": {"flags": ["popcnt"], "probe": "popcnt"},
+        "sse4_2": {"flags": ["sse4_2", "sse4_1", "ssse3", "sse3"], "probe": "sse2"}
+      },
+      "probe_instructions": {
+        "sse2": {"asm": "movdqa xmm0, xmm0", "bytes": "660f6fc0c3"},
+        "popcnt": {"asm": "popcnt eax, eax", "bytes": "f30fb8c0c3"},
+        "avx2": {"asm": "vpxor ymm0, ymm0, ymm0", "bytes": "c5fdefc0c3"},
+        "avx512f": {"asm": "vpxord zmm0, zmm0, zmm0", "bytes": "62f17d48efc0c3"},
+        "aes": {"asm": "aesenc xmm0, xmm0", "bytes": "660f38dcc0c3"},
+        "fma": {"asm": "vfmadd132ps ymm0, ymm1, ymm2", "bytes": "c4e27598c2c3"},
+        "bmi2": {"asm": "pdep eax, eax, eax (VEX)", "bytes": "c4e27bf5c0c3"}
+      },
+      "named_models": {
+        "conservative": {"model": "qemu64", "notes": "QEMU 基础 x86_64 模型，功能最少"},
+        "v2": {"model": "x86-64-v2", "notes": "发行版通用基线"},
+        "v3": {"model": "x86-64-v3", "notes": "AVX2 基线"},
+        "v4": {"model": "x86-64-v4", "notes": "AVX-512 基线"},
+        "host-model": {"model": "host-model", "notes": "libvirt 根据宿主生成可用 model，仍受宿主能力限制"}
+      }
+    },
+    "aarch64": {
+      "aliases": ["aarch64", "arm64"],
+      "baselines": {},
+      "hwcap_known": ["fp", "asimd", "evtstrm", "aes", "pmull", "sha1", "sha2", "crc32", "atomics", "fphp", "asimdhp", "cpuid", "asimdrdm", "lrcpc", "dcpop", "sha3", "sm3", "sm4", "asimddp", "sha512", "sve"],
+      "named_models": {
+        "max": {"model": "max", "notes": "TCG 下使用 max 暴露尽可能多特性"},
+        "cortex-a72": {"model": "cortex-a72", "notes": "常见 ARM64 服务器/开发板参考模型"},
+        "cortex-a57": {"model": "cortex-a57", "notes": "较旧 ARM64 模型，可用于低能力验证"}
+      },
+      "notes": "ARM64 不套用 x86-64-vN 基线；HWCAP 与具体实现强相关，需按镜像与实测结果维护。"
+    }
+  },
+  "routes": {
+    "L2_kvm": {"requires": ["host_arch_equals_target", "kvm_available"], "conclusion": "同架构真实内核验证"},
+    "L3_tcg": {"requires": ["qemu_system_emulation", "target_arch_supported"], "conclusion": "功能性验证，不出具性能/硬件认证结论"},
+    "L4_real_hardware": {"requires": ["real_target_host"], "conclusion": "需人工登记证据，首期不自动管理远程物理机"}
+  }
+}

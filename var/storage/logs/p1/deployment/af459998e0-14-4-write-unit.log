@@ -1,0 +1,6 @@
+$ printf '%b' "[Unit]\nDescription=VVP demo http\nAfter=network.target\n[Service]\nType=simple\nExecStart=/usr/bin/python3 -m http.server 18080 --directory /opt/vvp-app\nRestart=no\n[Install]\nWantedBy=multi-user.target\n" | sudo tee /etc/systemd/system/vvp-demo.service >/dev/null && sudo systemctl daemon-reload
+--- stdout ---
+
+--- stderr ---
+
+exit=0

@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "report_id": "rpt-20261214-arm64-0001",
+  "tool": {"name": "vvp-collector", "version": "0.1.0", "commit": "dev"},
+  "collected_at": "2026-12-14T03:20:00Z",
+  "mode": "basic",
+  "host": {
+    "anonymous_alias": "customer-b-kylin-arm01",
+    "hostname_sha256": "a1b2c3d4e5f60718293a4b5c6d7e8f901234567890abcdef1234567890abcdef",
+    "host_fingerprint": "fp-arm64-0001",
+    "arch": "aarch64",
+    "kernel_release": "4.19.90-52.22.v2207.ky10.aarch64",
+    "os_name": "Kylin Linux Advanced Server",
+    "os_version": "V10",
+    "collected_by": "ops@customer-b"
+  },
+  "authorization": {
+    "declared_by": "客户运维负责人（离线授权）",
+    "scope": ["只读采集 /proc /sys /etc/os-release"],
+    "deep_mode_authorized": false
+  },
+  "facts": [
+    {"fact_key": "cpu.arch", "value": "aarch64", "value_type": "string", "status": "COLLECTED", "source": "uname -m"},
+    {"fact_key": "cpu.vendor", "value": "Huawei", "value_type": "string", "status": "COLLECTED", "source": "/proc/cpuinfo"},
+    {"fact_key": "cpu.model", "value": "Kunpeng-920", "value_type": "string", "status": "COLLECTED", "source": "/proc/cpuinfo"},
+    {"fact_key": "cpu.logical_count", "value": 32, "value_type": "integer", "unit": "count", "status": "COLLECTED", "source": "nproc"},
+    {"fact_key": "cpu.hwcap", "value": ["fp", "asimd", "evtstrm", "aes", "pmull", "sha1", "sha2", "crc32", "atomics", "fphp", "asimdhp", "cpuid", "asimdrdm", "lrcpc", "dcpop", "sha3", "sm3", "sm4", "asimddp", "sha512"], "value_type": "array", "status": "COLLECTED", "source": "/proc/cpuinfo Features"},
+    {"fact_key": "mem.total_kb", "value": 131072000, "value_type": "integer", "unit": "KiB", "status": "COLLECTED", "source": "/proc/meminfo"},
+    {"fact_key": "os.name", "value": "Kylin Linux Advanced Server", "value_type": "string", "status": "COLLECTED", "source": "/etc/os-release"},
+    {"fact_key": "os.id", "value": "kylin", "value_type": "string", "status": "COLLECTED", "source": "/etc/os-release"},
+    {"fact_key": "os.version_id", "value": "V10", "value_type": "version", "status": "COLLECTED", "source": "/etc/os-release"},
+    {"fact_key": "os.kernel_release", "value": "4.19.90-52.22.v2207.ky10.aarch64", "value_type": "string", "status": "COLLECTED", "source": "uname -r"},
+    {"fact_key": "os.package_manager", "value": "rpm/yum", "value_type": "string", "status": "COLLECTED", "source": "rpm -qa"},
+    {"fact_key": "os.systemd", "value": "243", "value_type": "string", "status": "COLLECTED", "source": "systemctl --version"},
+    {"fact_key": "os.cgroup_mode", "value": "v1", "value_type": "string", "status": "COLLECTED", "source": "/sys/fs/cgroup"},
+    {"fact_key": "lib.glibc", "value": "2.28", "value_type": "version", "status": "COLLECTED", "source": "ldd --version"},
+    {"fact_key": "lib.dynamic_linker", "value": "/lib/ld-linux-aarch64.so.1", "value_type": "string", "status": "COLLECTED", "source": "readelf"},
+    {"fact_key": "container.docker.present", "value": false, "value_type": "boolean", "status": "COLLECTED", "source": "command -v docker"},
+    {"fact_key": "container.docker.version", "value": null, "value_type": "version", "status": "NOT_PRESENT", "source": "docker version"},
+    {"fact_key": "storage.path./.fs", "value": "ext4", "value_type": "string", "status": "COLLECTED", "source": "findmnt /"},
+    {"fact_key": "storage.path./.free_bytes", "value": 107374182400, "value_type": "bytes", "unit": "B", "status": "COLLECTED", "source": "statvfs"},
+    {"fact_key": "network.interface.eth0", "value": {"mtu": 1500, "state": "up", "ipv4_cidr": "172.16.8.21/24"}, "value_type": "object", "status": "COLLECTED", "source": "ip -o addr"},
+    {"fact_key": "security.selinux", "value": "disabled", "value_type": "string", "status": "COLLECTED", "source": "sestatus"},
+    {"fact_key": "param.timezone", "value": "Asia/Shanghai", "value_type": "string", "status": "COLLECTED", "source": "/etc/localtime"},
+    {"fact_key": "param.locale", "value": "zh_CN.UTF-8", "value_type": "string", "status": "COLLECTED", "source": "locale"},
+    {"fact_key": "external.db_main", "value": {"type": "dm8", "version": "8.1.3", "reachable": true}, "value_type": "object", "status": "COLLECTED", "source": "客户声明 + 授权探测"}
+  ],
+  "warnings": ["国产化发行版部分命令缺失，已使用 /proc、/sys 降级采集"]
+}

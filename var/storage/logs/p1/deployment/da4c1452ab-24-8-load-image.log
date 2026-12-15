@@ -1,0 +1,7 @@
+$ set -e; cd /opt/vvp-app; sudo docker load -i /opt/vvp-artifacts/nginx-1.27-alpine.tar
+--- stdout ---
+Loaded image: nginx:1.27-alpine
+
+--- stderr ---
+
+exit=0

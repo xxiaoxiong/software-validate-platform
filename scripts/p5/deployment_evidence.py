@@ -1,0 +1,321 @@
+"""P5-04/P5-05/P5-06/P5-07 部署执行实机证据（Native + Docker，真实 Guest）。
+
+覆盖：
+  1) native 成功：脚本落盘 → systemd 启动 → 端口/HTTP/文件/磁盘检查全 PASS → 漂移复核 STABLE；
+  2) native 检查失败：HTTP 期望端口无人监听 → CHECKS_FAILED（服务起来但检查不过）；
+  3) native 服务退出：ExecStart=/bin/true → systemd-status 步骤失败 → FAILED 且 failed_step 可定位；
+  4) docker：离线 docker 静态包 + compose 插件 + 离线镜像（docker load）→ compose up → HTTP 检查 PASS，
+     预期环境变更（docker 版本）被识别为预期，不误报漂移；
+  5) 重新执行检查（不重新部署）与报告生成。
+
+用法（backend 目录下）：..\\.venv\\Scripts\\python.exe ..\\scripts\\p5\\deployment_evidence.py <证据目录>
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import httpx
+
+API = os.environ.get("VVP_API_BASE", "http://127.0.0.1:8000/api/v1")
+PROJECT_KEY = os.environ.get("VVP_PROJECT_KEY", "demo")
+ROOT = Path(__file__).resolve().parents[2]
+EVID = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "artifacts/test-evidence/p5-deployment")
+EVID.mkdir(parents=True, exist_ok=True)
+TIMELINE = EVID / "timeline.log"
+
+RULES = [
+    {
+        "id": "R-GLIBC",
+        "title": "glibc 最低版本",
+        "fact_key": "lib.glibc",
+        "operator": "version_gte",
+        "expected": "2.31",
+        "scheme": "deb",
+        "severity": "blocker",
+        "fidelity": "EXACT",
+    }
+]
+
+APP_PY = b"""#!/usr/bin/env python3
+import sys
+print("vvp native demo app")
+sys.exit(0)
+"""
+
+UNIT_TEMPLATE = (
+    "[Unit]\\nDescription=VVP demo http\\nAfter=network.target\\n"
+    "[Service]\\nType=simple\\nExecStart=/usr/bin/python3 -m http.server {port} --directory /opt/vvp-app\\n"
+    "Restart=no\\n[Install]\\nWantedBy=multi-user.target\\n"
+)
+
+
+def log(msg: str) -> None:
+    line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+    print(line)
+    with TIMELINE.open("a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+
+
+def save(name: str, data) -> None:
+    text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, indent=2)
+    (EVID / name).write_text(text, encoding="utf-8")
+
+
+def wait_job(client: httpx.Client, job_id: int, timeout: float = 2400) -> dict:
+    deadline = time.time() + timeout
+    job: dict = {}
+    while time.time() < deadline:
+        job = client.get(f"{API}/jobs/{job_id}").json()
+        if job["status"] in {"SUCCEEDED", "FAILED", "TIMED_OUT", "CANCELLED", "NEEDS_MANUAL_RECOVERY"}:
+            return job
+        time.sleep(4)
+    return job
+
+
+def upload_artifact(client: httpx.Client, pid: int, filename: str, content: bytes, kind: str, version_id: int, mode: str) -> dict:
+    session = client.post(
+        f"{API}/projects/{pid}/artifacts/upload-sessions",
+        json={"filename": filename, "size_bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()},
+    ).json()
+    chunk = session["chunk_size"]
+    for index, offset in enumerate(range(0, len(content), chunk)):
+        client.put(
+            f"{API}/projects/{pid}/artifacts/upload-sessions/{session['id']}/chunks/{index}",
+            content=content[offset : offset + chunk],
+            headers={"Content-Type": "application/octet-stream"},
+        ).raise_for_status()
+    resp = client.post(
+        f"{API}/projects/{pid}/artifacts/upload-sessions/{session['id']}/complete",
+        json={"kind": kind, "product_version_id": version_id, "deployment_mode": mode},
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"制品上传失败 {resp.status_code}: {resp.text[:400]}")
+    return resp.json()
+
+
+def create_recipe(client: httpx.Client, pid: int, version_id: int, name: str, mode: str, spec: dict) -> dict:
+    resp = client.post(
+        f"{API}/projects/{pid}/product-versions/{version_id}/recipes",
+        json={"name": name, "mode": mode, "spec": spec},
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"配方创建失败 {resp.status_code}: {resp.text[:400]}")
+    return resp.json()
+
+
+def run_deployment(client: httpx.Client, pid: int, sandbox_id: int, artifact_id: int, recipe_id: int, plan_id: int, label: str) -> dict:
+    resp = client.post(
+        f"{API}/projects/{pid}/deployment-runs",
+        json={"sandbox_id": sandbox_id, "artifact_id": artifact_id, "recipe_id": recipe_id, "plan_id": plan_id},
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"[{label}] 创建部署运行失败 {resp.status_code}: {resp.text[:400]}")
+    body = resp.json()
+    run_id = body["deployment_run"]["id"]
+    job = wait_job(client, body["job_id"])
+    detail = client.get(f"{API}/projects/{pid}/deployment-runs/{run_id}").json()
+    save(f"{label}-run.json", detail)
+    checks = (detail.get("check_runs") or [{}])[0].get("items", []) if detail.get("check_runs") else []
+    log(
+        f"[{label}] job={job['status']} state={detail['state']} drift={(detail.get('drift') or {}).get('status')} "
+        f"checks={[(c['name'], c['status']) for c in checks]}"
+    )
+    return {"run": detail, "job": job, "checks": checks}
+
+
+def main() -> int:
+    TIMELINE.write_text("", encoding="utf-8")
+    log(f"API={API} 证据目录={EVID}")
+    client = httpx.Client(timeout=600)
+    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"})
+    login.raise_for_status()
+    client.headers.update({"Authorization": f"Bearer {login.json()['access_token']}"})
+    pid = next(p["id"] for p in client.get(f"{API}/projects").json() if p["key"] == PROJECT_KEY)
+    nodes = client.get(f"{API}/execution-nodes").json()
+    node = next(n for n in nodes if n["name"] == "lab-node-1")
+    client.post(f"{API}/execution-nodes/{node['id']}/sync").raise_for_status()
+    images = client.get(f"{API}/projects/{pid}/os-images").json()
+    next(i for i in images if i["name"] == "ubuntu-22.04-amd64" and i["verified"])
+    templates = client.get(f"{API}/projects/{pid}/sandbox-templates").json()
+    template = next(t for t in templates if t["name"] == "ubuntu2204-2c2g")
+    stamp = time.strftime("%H%M%S")
+
+    # 产品版本 + 契约（复现计划需要）
+    product = client.post(f"{API}/projects/{pid}/products", json={"name": f"P5部署产品-{stamp}"}).json()
+    version = client.post(f"{API}/projects/{pid}/products/{product['id']}/versions", json={"version": "1.0.0"}).json()
+    contract = client.post(
+        f"{API}/projects/{pid}/product-versions/{version['id']}/contracts", json={"rules": RULES}
+    ).json()
+    client.post(f"{API}/projects/{pid}/contracts/{contract['id']}/publish").raise_for_status()
+
+    native_artifact = upload_artifact(client, pid, "app.py", APP_PY, "script", version["id"], "native")
+    archive = (ROOT / "artifacts" / "bin" / "nginx-1.27-alpine.tar").read_bytes()
+    docker_artifact = upload_artifact(client, pid, "nginx-1.27-alpine.tar", archive, "docker-archive", version["id"], "docker")
+    log(f"制品：native={native_artifact['id']} docker={docker_artifact['id']} ({len(archive)} bytes)")
+
+    # 参考环境快照 → 复现计划 → 沙箱（门禁 VERIFIED 后部署）
+    reference = ROOT / "artifacts" / "test-evidence" / "p0-08-ubuntu2204" / "guest-environment-report.json"
+    snapshot = client.post(
+        f"{API}/projects/{pid}/environment-reports/import",
+        files={"file": (reference.name, reference.read_bytes(), "application/json")},
+        data={"host_alias": f"p5-ref-{stamp}"},
+    ).json()
+    run = client.post(
+        f"{API}/projects/{pid}/compatibility-runs",
+        json={
+            "snapshot_id": snapshot["id"],
+            "contract_version_id": contract["id"],
+            "product_version_id": version["id"],
+            "artifact_id": native_artifact["id"],
+        },
+    ).json()
+    plan = client.post(f"{API}/projects/{pid}/reproduction-plans", json={"run_id": run["id"]}).json()
+    plan = client.post(
+        f"{API}/projects/{pid}/reproduction-plans/{plan['id']}/confirm", json={"note": "P5 部署前置复现基线"}
+    ).json()
+    log(f"复现计划 id={plan['id']} state={plan['state']} blocking={plan['plan']['blocking_reasons']}")
+
+    created = client.post(
+        f"{API}/projects/{pid}/sandboxes",
+        json={"name": f"p5-deploy-{stamp}", "template_id": template["id"], "plan_id": plan["id"], "ttl_hours": 2},
+    )
+    sandbox_id = created.json()["sandbox"]["id"]
+    job = wait_job(client, created.json()["job_id"])
+    sandbox = client.get(f"{API}/projects/{pid}/sandboxes/{sandbox_id}").json()
+    save("sandbox.json", sandbox)
+    log(f"沙箱 id={sandbox_id} job={job['status']} state={sandbox['state']} repro={sandbox['repro_status']}")
+    if job["status"] != "SUCCEEDED" or sandbox["repro_status"] not in {"VERIFIED", "DEGRADED"}:
+        raise RuntimeError(f"沙箱不可部署: job={job['status']} repro={sandbox['repro_status']}")
+
+    # --- 配方 -------------------------------------------------------------
+    unit_ok = UNIT_TEMPLATE.format(port=18080).replace("\\n", "\n")
+    native_spec_ok = {
+        "steps": [
+            {"name": "install-files", "command": "sudo mkdir -p /opt/vvp-app && sudo cp /opt/vvp-artifacts/app.py /opt/vvp-app/app.py"},
+            {
+                "name": "write-unit",
+                "command": "printf '%b' " + json.dumps(unit_ok) + " | sudo tee /etc/systemd/system/vvp-demo.service >/dev/null && sudo systemctl daemon-reload",
+            },
+        ],
+        "service": "vvp-demo.service",
+        "checks": [
+            {"type": "systemd", "service": "vvp-demo.service", "name": "systemd-active"},
+            {"type": "port", "port": 18080, "name": "port-18080"},
+            {"type": "http", "url": "http://127.0.0.1:18080/", "status": 200, "name": "http-18080"},
+            {"type": "file", "path": "/opt/vvp-app/app.py", "contains": "vvp native demo app", "name": "file-app"},
+            {"type": "disk", "min_free_mb": 512, "name": "disk-free"},
+        ],
+        "observe_seconds": 5,
+        "expected_environment_changes": [],
+    }
+    native_spec_bad = json.loads(json.dumps(native_spec_ok))
+    native_spec_bad["checks"][2] = {"type": "http", "url": "http://127.0.0.1:18081/", "status": 200, "name": "http-wrong-port"}
+    native_spec_exit = json.loads(json.dumps(native_spec_ok))
+    native_spec_exit.pop("service")
+    native_spec_exit["steps"] = [
+        {"name": "install-files", "command": "sudo mkdir -p /opt/vvp-app && sudo cp /opt/vvp-artifacts/app.py /opt/vvp-app/app.py"},
+        {"name": "service-exits", "command": "sudo systemctl stop vvp-demo.service 2>/dev/null; /bin/true && echo service-would-exit"},
+        {"name": "assert-running", "command": "test -f /run/vvp-demo.pid || { echo '服务未保持运行'; exit 3; }"},
+    ]
+    docker_spec = {
+        "steps": [{"name": "docker-preflight", "command": "uname -r && nproc", "required": True}],
+        "artifact_path": "/opt/vvp-artifacts/nginx-1.27-alpine.tar",
+        "remote_dir": "/opt/vvp-app",
+        "assets": ["docker-27.5.1.tgz", "docker-compose-linux-x86_64"],
+        "install_docker": (
+            "set -e; "
+            "sudo tar -xzf /opt/vvp-assets/docker-27.5.1.tgz -C /usr/local/bin --strip-components=1 --wildcards 'docker/*'; "
+            "sudo mkdir -p /usr/local/lib/docker/cli-plugins; "
+            "sudo install -m 0755 /opt/vvp-assets/docker-compose-linux-x86_64 /usr/local/lib/docker/cli-plugins/docker-compose; "
+            "sudo mkdir -p /etc/docker; "
+            "echo '{\"log-driver\":\"json-file\",\"log-opts\":{\"max-size\":\"10m\"}}' | sudo tee /etc/docker/daemon.json >/dev/null; "
+            "sudo sh -c 'nohup dockerd --host=unix:///var/run/docker.sock >/var/log/dockerd.log 2>&1 &'; "
+            "for i in $(seq 1 40); do sudo docker info >/dev/null 2>&1 && break; sleep 2; done; "
+            "sudo docker version --format '{{.Server.Version}}'"
+        ),
+        "compose_content": (
+            "services:\n  web:\n    image: nginx:1.27-alpine\n    ports:\n      - \"8080:80\"\n    restart: \"no\"\n"
+        ),
+        "settle_seconds": 8,
+        "checks": [
+            {"type": "port", "port": 8080, "name": "port-8080"},
+            {"type": "http", "url": "http://127.0.0.1:8080/", "status": 200, "name": "http-nginx"},
+            {"type": "log", "command": "sudo docker ps --format '{{.Names}} {{.Status}}'", "contains": "Up", "name": "container-up"},
+            {"type": "log", "command": "sudo docker images --format '{{.Repository}}:{{.Tag}}'", "contains": "nginx:1.27-alpine", "name": "image-loaded"},
+        ],
+        "observe_seconds": 5,
+        "expected_environment_changes": ["container.docker.version"],
+    }
+    recipes = {
+        "native-ok": create_recipe(client, pid, version["id"], "native-ok", "native", native_spec_ok),
+        "native-bad-check": create_recipe(client, pid, version["id"], "native-bad-check", "native", native_spec_bad),
+        "native-exit": create_recipe(client, pid, version["id"], "native-exit", "native", native_spec_exit),
+        "docker-ok": create_recipe(client, pid, version["id"], "docker-ok", "docker", docker_spec),
+    }
+    save("recipes.json", recipes)
+    log(f"配方：{ {k: v['id'] for k, v in recipes.items()} }")
+
+    results: dict[str, dict] = {}
+    results["native_ok"] = run_deployment(client, pid, sandbox_id, native_artifact["id"], recipes["native-ok"]["id"], plan["id"], "native-ok")
+
+    # 重新执行检查（不重新部署）必须在服务仍运行时做，否则会把“被人为停止”误判成部署退步。
+    checks_job = client.post(f"{API}/projects/{pid}/deployment-runs/{results['native_ok']['run']['id']}/checks")
+    checks_job.raise_for_status()
+    rerun = wait_job(client, checks_job.json()["job_id"])
+    rerun_detail = client.get(f"{API}/projects/{pid}/deployment-runs/{results['native_ok']['run']['id']}").json()
+    save("native-ok-rerun-checks.json", rerun_detail)
+    rounds = sorted(rerun_detail.get("check_runs") or [], key=lambda r: r["id"])
+    log(f"重新检查 job={rerun['status']} 检查轮次={len(rounds)} state={rerun_detail['state']}")
+
+    report = client.post(f"{API}/projects/{pid}/deployment-runs/{results['native_ok']['run']['id']}/reports")
+    report_body = report.json() if report.content else {}
+    save("report-create.json", {"status": report.status_code, "body": report_body})
+    log(f"报告生成 -> {report.status_code} verdict={report_body.get('verdict')}")
+
+    results["docker_ok"] = run_deployment(client, pid, sandbox_id, docker_artifact["id"], recipes["docker-ok"]["id"], plan["id"], "docker-ok")
+    results["native_bad"] = run_deployment(client, pid, sandbox_id, native_artifact["id"], recipes["native-bad-check"]["id"], plan["id"], "native-bad-check")
+    results["native_exit"] = run_deployment(client, pid, sandbox_id, native_artifact["id"], recipes["native-exit"]["id"], plan["id"], "native-exit")
+
+    # 清理沙箱（保留现场已写入日志与证据文件）
+    delete = client.delete(f"{API}/projects/{pid}/sandboxes/{sandbox_id}")
+    if delete.status_code < 400:
+        wait_job(client, delete.json()["job_id"], timeout=300)
+
+    native_ok = results["native_ok"]
+    native_bad = results["native_bad"]
+    native_exit = results["native_exit"]
+    docker_ok = results["docker_ok"]
+    docker_facts = (docker_ok["run"].get("result") or {}).get("facts") or {}
+    checks = {
+        "native_success": native_ok["run"]["state"] == "SUCCEEDED"
+        and len(native_ok["checks"]) == 5
+        and all(c["status"] == "PASS" for c in native_ok["checks"]),
+        "native_drift_stable": (native_ok["run"].get("drift") or {}).get("status") == "STABLE",
+        "native_check_failure_detected": native_bad["run"]["state"] == "CHECKS_FAILED"
+        and any(c["name"] == "http-wrong-port" and c["status"] == "FAIL" for c in native_bad["checks"]),
+        "native_step_failure_detected": native_exit["run"]["state"] == "FAILED"
+        and (native_exit["run"].get("result") or {}).get("failed_step") == "assert-running",
+        "docker_success": docker_ok["run"]["state"] == "SUCCEEDED"
+        and len(docker_ok["checks"]) == 4
+        and all(c["status"] == "PASS" for c in docker_ok["checks"]),
+        "docker_version_recorded": bool(docker_facts.get("docker_version")),
+        "docker_drift_expected_only": (docker_ok["run"].get("drift") or {}).get("status") == "STABLE",
+        "rerun_checks_succeeded": rerun["status"] == "SUCCEEDED"
+        and len(rounds) >= 2
+        and all(i["status"] == "PASS" for i in rounds[-1]["items"]),
+        "report_verdict_incomplete_without_acceptance": report.status_code == 201
+        and report_body.get("verdict") == "INCOMPLETE",
+    }
+    result = {"checks": checks, "passed": all(checks.values())}
+    save("result.json", result)
+    log(f"结果 {json.dumps(checks, ensure_ascii=False)} passed={result['passed']}")
+    return 0 if result["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

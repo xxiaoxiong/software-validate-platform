@@ -1,0 +1,7 @@
+$ test -f /run/vvp-demo.pid || { echo '服务未保持运行'; exit 3; }
+--- stdout ---
+服务未保持运行
+
+--- stderr ---
+
+exit=3

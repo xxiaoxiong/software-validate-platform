@@ -1,0 +1,173 @@
+"""自动检查器（P5-05）与部署后漂移复核（P5-06）。"""
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from app.sandbox.guest import GuestConnector
+
+CHECK_TYPES = {"process", "systemd", "port", "http", "file", "disk", "log", "external", "container"}
+
+
+def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds: int = 5) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for check in checks:
+        kind = check.get("type")
+        name = check.get("name") or f"{kind}-{len(results)}"
+        if kind not in CHECK_TYPES:
+            results.append({"name": name, "type": kind, "status": "SKIP", "detail": f"未知检查类型 {kind}"})
+            continue
+        try:
+            result = _run_single(connector, check)
+        except Exception as exc:
+            result = {"name": name, "type": kind, "status": "ERROR", "detail": str(exc)[:500]}
+        result["name"] = name
+        result["type"] = kind
+        results.append(result)
+    if observe_seconds:
+        time.sleep(observe_seconds)
+        # 观察窗口后再验证关键存活（避免“启动后立即退出”被误判为通过）
+        for check, result in zip(checks, results):
+            if check.get("type") in {"process", "systemd", "port"} and result.get("status") == "PASS":
+                recheck = _run_single(connector, check)
+                if recheck.get("status") != "PASS":
+                    result["status"] = "FAIL"
+                    result["detail"] = f"观察窗口后复查失败: {recheck.get('detail', '')}"[:500]
+    return results
+
+
+def _run_single(connector: GuestConnector, check: dict) -> dict[str, Any]:
+    kind = check["type"]
+    if kind == "process":
+        pattern = str(check.get("pattern", ""))
+        res = connector.exec(f"pgrep -af {_q(pattern)} | head -5", timeout=30)
+        ok = res.exit_code == 0 and res.stdout.strip()
+        return {"status": "PASS" if ok else "FAIL", "actual": res.stdout.strip()[:1000], "expected": f"process {pattern}"}
+    if kind == "systemd":
+        service = str(check.get("service", ""))
+        res = connector.exec(f"systemctl is-active {_q(service)}", timeout=30)
+        ok = res.stdout.strip() == "active"
+        return {"status": "PASS" if ok else "FAIL", "actual": res.stdout.strip(), "expected": "active"}
+    if kind == "port":
+        port = int(check.get("port", 0))
+        res = connector.exec(f"(ss -lnt 2>/dev/null || netstat -lnt 2>/dev/null) | awk '{{print $4}}' | grep -E ':{port}$' | head -3", timeout=30)
+        ok = bool(res.stdout.strip())
+        if not ok:
+            probe = connector.exec(f"timeout 3 bash -c '</dev/tcp/127.0.0.1/{port}' && echo OPEN || echo CLOSED", timeout=15)
+            ok = "OPEN" in probe.stdout
+        return {"status": "PASS" if ok else "FAIL", "actual": res.stdout.strip()[:500], "expected": f"listen :{port}"}
+    if kind == "http":
+        url = str(check.get("url", ""))
+        expect = int(check.get("status", 200))
+        res = connector.exec(
+            f"curl -s -o /dev/null -w '%{{http_code}}' --max-time {int(check.get('timeout_seconds', 10))} {_q(url)}",
+            timeout=60,
+        )
+        code = res.stdout.strip()[-3:]
+        ok = code.isdigit() and int(code) == expect
+        return {"status": "PASS" if ok else "FAIL", "actual": code, "expected": expect}
+    if kind == "file":
+        path = str(check.get("path", ""))
+        res = connector.exec(f"test -e {_q(path)} && echo EXISTS || echo MISSING", timeout=30)
+        exists = "EXISTS" in res.stdout
+        contains = check.get("contains")
+        if exists and contains:
+            read = connector.exec(f"sudo grep -c {_q(str(contains))} {_q(path)} 2>/dev/null || echo 0", timeout=30)
+            exists = read.stdout.strip().isdigit() and int(read.stdout.strip()) > 0
+        return {"status": "PASS" if exists else "FAIL", "actual": res.stdout.strip(), "expected": path}
+    if kind == "disk":
+        min_mb = int(check.get("min_free_mb", 1024))
+        res = connector.exec("df -Pm / | awk 'NR==2{print $4}'", timeout=30)
+        free = int(res.stdout.strip() or 0)
+        return {"status": "PASS" if free >= min_mb else "FAIL", "actual": free, "expected": f">={min_mb}MiB"}
+    if kind == "log":
+        command = str(check.get("command", "sudo docker ps --format '{{.Names}}'"))
+        pattern = check.get("contains")
+        forbidden = check.get("not_contains")
+        res = connector.exec(command, timeout=120)
+        text = res.stdout + res.stderr
+        ok = res.exit_code == 0
+        if pattern:
+            ok = ok and str(pattern) in text
+        if forbidden:
+            ok = ok and str(forbidden) not in text
+        return {"status": "PASS" if ok else "FAIL", "actual": text[-1000:], "expected": f"log contains={pattern} not={forbidden}"}
+    if kind == "container":
+        # 容器状态与重启次数：仅允许 [A-Za-z0-9_.-] 的容器名，避免命令注入
+        name = str(check.get("name_pattern") or check.get("container") or "")
+        if not name or not all(ch.isalnum() or ch in "_.-" for ch in name):
+            return {"status": "FAIL", "actual": name, "expected": "合法容器名 [A-Za-z0-9_.-]"}
+        max_restarts = int(check.get("max_restarts", 0))
+        fmt = "{{.State.Status}}|{{.RestartCount}}|{{.State.StartedAt}}"
+        res = connector.exec(f"sudo docker inspect -f '{fmt}' {_q(name)} 2>/dev/null", timeout=30)
+        raw = res.stdout.strip()
+        if res.exit_code != 0 or not raw or "|" not in raw:
+            return {"status": "FAIL", "actual": raw[-300:], "expected": f"container {name} 存在且可 inspect"}
+        status, restarts, started_at = (raw.split("|") + ["", "", ""])[:3]
+        try:
+            count = int(restarts)
+        except ValueError:
+            return {"status": "FAIL", "actual": raw[:300], "expected": "RestartCount 为整数"}
+        ok = status == "running" and count <= max_restarts
+        return {
+            "status": "PASS" if ok else "FAIL",
+            "actual": {"status": status, "restarts": count, "started_at": started_at},
+            "expected": f"running 且重启次数<={max_restarts}",
+        }
+    if kind == "external":
+        host = str(check.get("host", ""))
+        port = int(check.get("port", 0))
+        res = connector.exec(f"timeout 5 bash -c '</dev/tcp/{host}/{port}' && echo OPEN || echo CLOSED", timeout=15)
+        ok = "OPEN" in res.stdout
+        return {"status": "PASS" if ok else "FAIL", "actual": res.stdout.strip(), "expected": f"{host}:{port} reachable"}
+    return {"status": "SKIP", "detail": "unsupported"}
+
+
+KEY_DRIFT_FACTS = [
+    "os.kernel_release",
+    "lib.glibc",
+    "lib.libstdcpp",
+    "container.docker.version",
+    "container.docker.storage_driver",
+    "os.cgroup_mode",
+    "security.selinux",
+    "param.timezone",
+]
+
+
+def collect_key_facts(connector: GuestConnector, collector_path: str = "/tmp/vvp-collector-drift") -> dict[str, Any]:
+    result = connector.exec(f"{collector_path} --offline --output /tmp/drift-report.json --alias drift-probe", timeout=180)
+    if result.exit_code != 0:
+        return {"error": result.stderr[-500:] or f"exit {result.exit_code}"}
+    import json
+
+    report = json.loads(connector.download_bytes("/tmp/drift-report.json").decode("utf-8"))
+    return {fact["fact_key"]: fact for fact in report.get("facts", [])}
+
+
+def compare_drift(before: dict[str, Any], after: dict[str, Any], expected_changes: list[str]) -> dict[str, Any]:
+    changes: list[dict[str, Any]] = []
+    unexpected: list[dict[str, Any]] = []
+    for key in KEY_DRIFT_FACTS:
+        b = before.get(key)
+        a = after.get(key)
+        if b is None and a is None:
+            continue
+        bv = (b or {}).get("value")
+        av = (a or {}).get("value")
+        if bv == av:
+            continue
+        entry = {"fact_key": key, "before": bv, "after": av, "expected": key in expected_changes}
+        changes.append(entry)
+        if key not in expected_changes:
+            unexpected.append(entry)
+    return {
+        "changes": changes,
+        "unexpected": unexpected,
+        "expected_changes": expected_changes,
+        "status": "DRIFT_DETECTED" if unexpected else "STABLE",
+    }
+
+
+def _q(value: str) -> str:
+    return "'" + value.replace("'", "'\"'\"'") + "'"

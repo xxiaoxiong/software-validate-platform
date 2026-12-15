@@ -1,0 +1,7 @@
+$ touch /tmp/p7neg202157-cmd && echo P7-NEG-CMD-OK
+--- stdout ---
+P7-NEG-CMD-OK
+
+--- stderr ---
+
+exit=0
