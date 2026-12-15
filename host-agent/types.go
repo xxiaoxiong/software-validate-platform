@@ -89,7 +89,7 @@ type EgressRule struct {
 
 type NetworkConfig struct {
 	// Mode: "isolated"（默认拒绝出站，仅 DHCP/DNS/预览 relay）| "allowlist"（仅放行 egress）
-	Mode  string       `json:"mode"`
+	Mode   string       `json:"mode"`
 	Egress []EgressRule `json:"egress,omitempty"`
 }
 
@@ -118,6 +118,7 @@ type CreateDomainRequest struct {
 }
 
 type DomainSummary struct {
+	SSHHostKey  string   `json:"ssh_host_key,omitempty"`
 	Name        string   `json:"name"`
 	SandboxID   string   `json:"sandbox_id,omitempty"`
 	State       string   `json:"state"`
@@ -149,12 +150,12 @@ type DomainSummary struct {
 
 type DomainDetail struct {
 	DomainSummary
-	XML       string `json:"xml"`
-	SeedISO   string `json:"seed_iso,omitempty"`
-	DiskInfo  string `json:"disk_info,omitempty"`
+	XML       string   `json:"xml"`
+	SeedISO   string   `json:"seed_iso,omitempty"`
+	DiskInfo  string   `json:"disk_info,omitempty"`
 	GuestIPs  []string `json:"guest_ips,omitempty"`
-	DomainTyp string `json:"domain_type,omitempty"`
-	UUID      string `json:"uuid,omitempty"`
+	DomainTyp string   `json:"domain_type,omitempty"`
+	UUID      string   `json:"uuid,omitempty"`
 }
 
 type SnapshotRequest struct {
@@ -170,13 +171,13 @@ type RelayRequest struct {
 }
 
 type ImageInfo struct {
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	SizeBytes int64  `json:"size_bytes"`
-	Format    string `json:"format"`
-	VirtualGiB int   `json:"virtual_gib"`
-	ArchGuess string `json:"arch_guess"`
-	SHA256    string `json:"sha256,omitempty"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	SizeBytes  int64  `json:"size_bytes"`
+	Format     string `json:"format"`
+	VirtualGiB int    `json:"virtual_gib"`
+	ArchGuess  string `json:"arch_guess"`
+	SHA256     string `json:"sha256,omitempty"`
 }
 
 type ImageVerifyRequest struct {
@@ -192,15 +193,15 @@ type ImageVerifyResponse struct {
 }
 
 type ReconcileResponse struct {
-	OperationID   string          `json:"operation_id"`
-	Domains       []DomainSummary `json:"domains"`
-	Missing       []string        `json:"missing"`
-	OrphanDomains []string        `json:"orphan_domains"`
-	OrphanOverlays []string       `json:"orphan_overlays"`
-	OrphanNetworks []string       `json:"orphan_networks"`
-	ImagesDir     string          `json:"images_dir"`
-	StateDir      string          `json:"state_dir"`
-	CollectedAt   string          `json:"collected_at"`
+	OperationID    string          `json:"operation_id"`
+	Domains        []DomainSummary `json:"domains"`
+	Missing        []string        `json:"missing"`
+	OrphanDomains  []string        `json:"orphan_domains"`
+	OrphanOverlays []string        `json:"orphan_overlays"`
+	OrphanNetworks []string        `json:"orphan_networks"`
+	ImagesDir      string          `json:"images_dir"`
+	StateDir       string          `json:"state_dir"`
+	CollectedAt    string          `json:"collected_at"`
 }
 
 type SerialTailResponse struct {
@@ -210,24 +211,25 @@ type SerialTailResponse struct {
 }
 
 type GuestIPResponse struct {
-	Name string   `json:"name"`
-	IP   string   `json:"ip"`
-	All  []string `json:"all"`
-	Waited float64 `json:"waited_seconds"`
+	Name   string   `json:"name"`
+	IP     string   `json:"ip"`
+	All    []string `json:"all"`
+	Waited float64  `json:"waited_seconds"`
 }
 
 type CapabilityResponse struct {
-	NodeID            string   `json:"node_id"`
-	AllowedArch       []string `json:"allowed_arch"`
-	AllowedVirt       []string `json:"allowed_virt"`
+	TCGIsolated         bool     `json:"tcg_isolated"`
+	NodeID              string   `json:"node_id"`
+	AllowedArch         []string `json:"allowed_arch"`
+	AllowedVirt         []string `json:"allowed_virt"`
 	AllowedCPUBaselines []string `json:"allowed_cpu_baselines"`
-	AllowedCPUModels  []string `json:"allowed_cpu_models"`
-	AllowedImages     []string `json:"allowed_images"`
-	MaxDomains        int      `json:"max_domains"`
-	MaxVCPU           int      `json:"max_vcpu"`
-	MaxMemoryMiB      int      `json:"max_memory_mib"`
-	MaxDiskGiB        int      `json:"max_disk_gib"`
-	RelayPortRange    []int    `json:"relay_port_range"`
-	MaxRelaysPerDomain int     `json:"max_relays_per_domain"`
-	GuestSSHPort      int      `json:"guest_ssh_port"`
+	AllowedCPUModels    []string `json:"allowed_cpu_models"`
+	AllowedImages       []string `json:"allowed_images"`
+	MaxDomains          int      `json:"max_domains"`
+	MaxVCPU             int      `json:"max_vcpu"`
+	MaxMemoryMiB        int      `json:"max_memory_mib"`
+	MaxDiskGiB          int      `json:"max_disk_gib"`
+	RelayPortRange      []int    `json:"relay_port_range"`
+	MaxRelaysPerDomain  int      `json:"max_relays_per_domain"`
+	GuestSSHPort        int      `json:"guest_ssh_port"`
 }

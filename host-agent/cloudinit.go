@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"fmt"
@@ -22,8 +22,26 @@ func writeSeed(rec *domainRecord, ci *CloudInitConfig, node *nodeState) (string,
 	if err := os.Chmod(dir, 0o755); err != nil {
 		return "", err
 	}
+	// 注入实例独有的主机密钥。仅公钥通过受信 Agent 通道返回，首次 SSH 即校验。
+	hostPath := filepath.Join(dir, "host")
+	if _, err := runCmd(15*time.Second, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", rec.Name, "-f", hostPath); err != nil {
+		return "", err
+	}
+	defer os.Remove(hostPath)
+	priv, err := os.ReadFile(hostPath)
+	if err != nil {
+		return "", err
+	}
+	pub, err := os.ReadFile(hostPath + ".pub")
+	if err != nil {
+		return "", err
+	}
 	var b strings.Builder
-	b.WriteString("#cloud-config\n")
+	b.WriteString("#cloud-config\nssh_keys:\n  ed25519_private: |\n")
+	for _, line := range strings.Split(strings.TrimSpace(string(priv)), "\n") {
+		b.WriteString("    " + line + "\n")
+	}
+	b.WriteString("  ed25519_public: " + yamlQuote(strings.TrimSpace(string(pub))) + "\n")
 	b.WriteString(fmt.Sprintf("hostname: %s\n", ci.Hostname))
 	b.WriteString("manage_etc_hosts: true\n")
 	b.WriteString("preserve_hostname: false\n")
@@ -74,7 +92,8 @@ func writeSeed(rec *domainRecord, ci *CloudInitConfig, node *nodeState) (string,
 	b.WriteString("final_message: \"vvp sandbox ready after $UPTIME seconds\"\n")
 	userData := filepath.Join(dir, "user-data")
 	metaData := filepath.Join(dir, "meta-data")
-	if err := os.WriteFile(userData, []byte(b.String()), 0o644); err != nil {
+	defer os.Remove(userData)
+	if err := os.WriteFile(userData, []byte(b.String()), 0o600); err != nil {
 		return "", err
 	}
 	meta := fmt.Sprintf("instance-id: %s\nlocal-hostname: %s\n", rec.SandboxID, ci.Hostname)
@@ -82,13 +101,25 @@ func writeSeed(rec *domainRecord, ci *CloudInitConfig, node *nodeState) (string,
 		return "", err
 	}
 	seed := filepath.Join(dir, "seed.iso")
+	f, err := os.OpenFile(seed, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err
+	}
+	f.Close()
 	if _, err := runCmd(120*time.Second, "cloud-localds", seed, userData, metaData); err != nil {
 		return "", err
 	}
-	if err := os.Chmod(seed, 0o644); err != nil {
+	if err := os.Chmod(seed, 0o600); err != nil {
 		return "", err
 	}
 	return seed, nil
+}
+
+func removeSeed(node *nodeState, name string) error {
+	if !reDomainName.MatchString(name) || !strings.HasPrefix(name, "vvp-") {
+		return fmt.Errorf("非法 seed 目录")
+	}
+	return os.RemoveAll(filepath.Join(node.Config.StateDir, "seed", name))
 }
 
 func yamlQuote(value string) string {

@@ -1,0 +1,12 @@
+# 本地实验的 Agent 和 relay 仅连接内部专用网络，不向 Windows 映射端口。
+services:
+  backend:
+    networks: [vvp-net, lab]
+  worker:
+    networks: [vvp-net, lab]
+  gateway:
+    networks: [vvp-net, lab]
+networks:
+  lab:
+    external: true
+    name: vvp-local-lab

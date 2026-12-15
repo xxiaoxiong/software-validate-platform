@@ -1,7 +1,11 @@
-﻿package main
+package main
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -110,6 +114,9 @@ func validateCreate(req *CreateDomainRequest, node *nodeState) error {
 	if req.Virt == "kvm" && req.Arch != node.HostArch {
 		return vErr("virt", "跨架构必须使用 tcg")
 	}
+	if req.Virt == "tcg" && (!node.Config.TCGIsolated || req.Network.Mode != "isolated" || req.Arch != "arm64") {
+		return vErr("virt", "TCG 仅允许在经授权的外层隔离节点上使用独立断网沙箱")
+	}
 	if req.Virt == "tcg" && req.Arch == "arm64" && !node.ARM64Emulator {
 		return vErr("arch", "本节点缺少 qemu-system-aarch64")
 	}
@@ -130,6 +137,21 @@ func validateCreate(req *CreateDomainRequest, node *nodeState) error {
 	}
 	if !node.HasImage(req.BaseImage) {
 		return vErr("base_image", "基础镜像未在镜像目录登记: "+req.BaseImage)
+	}
+	if want := req.Metadata["base_sha256"]; want != "" {
+		info, err := os.Lstat(filepath.Join(node.Config.ImagesDir, req.BaseImage))
+		if err != nil || !info.Mode().IsRegular() {
+			return vErr("base_image", "必须为已登记的普通文件")
+		}
+		f, err := os.Open(filepath.Join(node.Config.ImagesDir, req.BaseImage))
+		if err != nil {
+			return vErr("base_image", "无法读取镜像")
+		}
+		defer f.Close()
+		digest := sha256.New()
+		if _, err = io.Copy(digest, f); err != nil || fmt.Sprintf("%x", digest.Sum(nil)) != want {
+			return vErr("base_image", "基础镜像校验与登记 SHA-256 不符")
+		}
 	}
 	if guess := guessArchFromName(req.BaseImage); guess != "" && guess != req.Arch {
 		return vErr("base_image", "镜像架构与请求架构不一致: "+guess)
@@ -260,7 +282,8 @@ func validateCloudInit(ci *CloudInitConfig) error {
 	return nil
 }
 
-func validateNetwork(n *NetworkConfig) error {	if n.Mode == "" {
+func validateNetwork(n *NetworkConfig) error {
+	if n.Mode == "" {
 		n.Mode = "isolated"
 	}
 	switch n.Mode {

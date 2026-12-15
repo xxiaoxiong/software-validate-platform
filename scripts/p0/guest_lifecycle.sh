@@ -36,7 +36,7 @@ log() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$EVID/timeline.log"; }
 ssh_guest() {
     local ip=$1
     shift
-    ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    ssh -i "$KEY" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KEY.known" \
         -o ConnectTimeout=10 -o LogLevel=ERROR "vvp@$ip" "$@"
 }
 
@@ -60,6 +60,7 @@ if [ -z "$IP" ]; then
     cat "$EVID/create-error.log" >>"$EVID/timeline.log" 2>/dev/null
     exit 1
 fi
+echo "$IP $(cat /var/lib/vvp-agent/seed/$NAME/host.pub)" >"$KEY.known"
 log "guest ip=$IP (create_seconds=$((CREATE_EPOCH - START_EPOCH)))"
 
 $CTL get "$NAME" >"$EVID/domain-detail.json"
@@ -122,14 +123,22 @@ log "SSH 可用 (累计 $((SSH_EPOCH - START_EPOCH))s)"
 } >"$EVID/guest-facts.txt" 2>&1
 
 log "上传采集器并执行探针（Guest 内实测）"
-scp -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+scp -i "$KEY" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KEY.known" -o LogLevel=ERROR \
     "$COLLECTOR" "vvp@$IP:/tmp/vvp-collector" >"$EVID/scp.log" 2>&1
 ssh_guest "$IP" "chmod +x /tmp/vvp-collector && /tmp/vvp-collector probe-suite" >"$EVID/guest-probe-suite.json" 2>&1
 ssh_guest "$IP" "command -v objdump >/dev/null && objdump -d /tmp/vvp-collector | grep -E 'aese|v0\.4s' | head -5 || echo 'objdump 不可用'" >"$EVID/probe-disassembly.txt" 2>&1
 ssh_guest "$IP" "/tmp/vvp-collector --output /tmp/env-report.json --alias $SANDBOX --authorized-by p0; echo rc=\$?" >"$EVID/guest-collect.log" 2>&1
-scp -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+scp -i "$KEY" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KEY.known" -o LogLevel=ERROR \
     "vvp@$IP:/tmp/env-report.json" "$EVID/guest-environment-report.json" >>"$EVID/scp.log" 2>&1
 
+python3 - "$EVID" <<'PY'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+if not json.loads((p/'guest-environment-report.json').read_text())["facts"] or not json.loads((p/'guest-probe-suite.json').read_text())["probes"]:
+    raise ValueError("无 Guest 实测")
+PY
+if [ "$?" != "0" ]; then exit 3; fi
 log "优雅关机"
 $CTL stop "$NAME" false >"$EVID/stop-response.json"
 sleep 3

@@ -22,12 +22,7 @@ RUN systemctl enable libvirtd.service \
     && systemctl mask systemd-udevd.service systemd-udevd-control.socket systemd-udevd-kernel.socket \
     && mkdir -p /var/lib/libvirt/images /var/lib/libvirt/boot
 
-# 允许 root 通过 libvirt 默认 URI 操作；容器内无 polkit 会话
-RUN sed -i 's/^#\?auth_unix_rw.*/auth_unix_rw = "none"/' /etc/libvirt/libvirtd.conf || true \
-    && sed -i 's/^#\?unix_sock_group.*/unix_sock_group = "root"/' /etc/libvirt/libvirtd.conf || true \
-    && sed -i 's/^#\?unix_sock_ro_perms.*/unix_sock_ro_perms = "0777"/' /etc/libvirt/libvirtd.conf || true \
-    && sed -i 's/^#\?unix_sock_rw_perms.*/unix_sock_rw_perms = "0777"/' /etc/libvirt/libvirtd.conf || true
-
+# 沿用发行版 libvirt socket 访问控制，Agent 经节点内受限通道调用。
 VOLUME ["/var/lib/libvirt/images", "/var/lib/libvirt/boot"]
 EXPOSE 22
 

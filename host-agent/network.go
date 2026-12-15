@@ -86,7 +86,7 @@ func ensureIsolation(rec *domainRecord, cfg NetworkConfig, node *nodeState) erro
 	// 它位于 VVP-ISO 之后。relay 的 DNAT 属于“新建连接”，若不在此显式放行，
 	// 外部访问宿主 relay 端口会被 LIBVIRT_FWI 拒绝（实测：SYN 被 DNAT 后不出现于 vbpN）。
 	if !iptRuleExists("filter", "VVP-ISO", "-m", "conntrack", "--ctstate", "DNAT", "-d", node.Config.SubnetPrefix+".0.0/16", "-j", "ACCEPT") {
-		if _, err := iptRule("filter", "-I", "VVP-ISO", "1", "-m", "conntrack", "--ctstate", "DNAT", "-d", node.Config.SubnetPrefix+".0.0/16", "-j", "ACCEPT"); err != nil {
+		if _, err := iptRule("filter", "-A", "VVP-ISO", "-m", "conntrack", "--ctstate", "DNAT", "-d", node.Config.SubnetPrefix+".0.0/16", "-j", "ACCEPT"); err != nil {
 			return err
 		}
 	}
@@ -96,7 +96,7 @@ func ensureIsolation(rec *domainRecord, cfg NetworkConfig, node *nodeState) erro
 	}
 	flushChain("filter", chain)
 	if !iptRuleExists("filter", "VVP-ISO", "-i", rec.Bridge, "-j", chain) {
-		if _, err := iptRule("filter", "-A", "VVP-ISO", "-i", rec.Bridge, "-j", chain); err != nil {
+		if _, err := iptRule("filter", "-I", "VVP-ISO", "-i", rec.Bridge, "-j", chain); err != nil {
 			return err
 		}
 	}
@@ -207,7 +207,7 @@ func applyRelays(rec *domainRecord, guestIP string, relays []Relay, node *nodeSt
 	for _, r := range relays {
 		to := fmt.Sprintf("%s:%d", guestIP, r.GuestPort)
 		for _, chain := range []string{"PREROUTING", "OUTPUT"} {
-			rule := []string{"-p", "tcp", "--dport", fmt.Sprintf("%d", r.HostPort), "-j", "DNAT", "--to-destination", to}
+			rule := relayRule(chain, rec, r.HostPort, to)
 			if iptRuleExists("nat", chain, rule...) {
 				continue
 			}
@@ -219,27 +219,30 @@ func applyRelays(rec *domainRecord, guestIP string, relays []Relay, node *nodeSt
 	return nil
 }
 
-func removeRelayRule(hostPort int) {
-	rules, err := iptRaw("nat", "-S", "PREROUTING")
-	if err != nil {
-		return
+// 只改指向本域、本机目的地址的规则。Guest 不得经宿主 relay 回流到其他沙箱。
+func relayRule(chain string, rec *domainRecord, port int, to string) []string {
+	rule := []string{"-m", "addrtype", "--dst-type", "LOCAL"}
+	if chain == "PREROUTING" {
+		rule = append(rule, "!", "-i", "vbp+")
 	}
-	needle := fmt.Sprintf("--dport %d", hostPort)
-	for _, line := range strings.Split(rules, "\n") {
-		if !strings.Contains(line, needle) || !strings.Contains(line, "DNAT") {
+	return append(rule, "-p", "tcp", "--dport", fmt.Sprint(port), "-m", "comment",
+		"--comment", rec.Name, "-j", "DNAT", "--to-destination", to)
+}
+
+func removeRelayRule(rec *domainRecord, hostPort int) {
+	for _, r := range rec.Relays {
+		if r.HostPort != hostPort || rec.GuestIP == "" {
 			continue
 		}
-		spec := strings.TrimSpace(strings.TrimPrefix(line, "-A "))
-		parts := strings.Fields(spec)
-		if len(parts) < 4 {
-			continue
+		for _, chain := range []string{"PREROUTING", "OUTPUT"} {
+			rule := relayRule(chain, rec, hostPort, fmt.Sprintf("%s:%d", rec.GuestIP, r.GuestPort))
+			_, _ = iptRule("nat", "-D", chain, rule...)
 		}
-		chain := parts[0]
-		_, _ = iptRule("nat", "-D", chain, parts[1:]...)
 	}
 }
 
 func teardownIsolation(rec *domainRecord) {
+	_, _ = iptRule("nat", "-D", "POSTROUTING", "-o", rec.Bridge, "-m", "conntrack", "--ctstate", "DNAT", "-j", "MASQUERADE")
 	chain := isolationChain(rec)
 	inChain := chain + "-IN"
 	_, _ = iptRule("filter", "-D", "INPUT", "-i", rec.Bridge, "-j", inChain)
@@ -247,7 +250,7 @@ func teardownIsolation(rec *domainRecord) {
 	_, _ = iptRule("filter", "-D", "VVP-ISO", "-i", rec.Bridge, "-j", chain)
 	deleteChain("filter", chain)
 	for _, r := range rec.Relays {
-		removeRelayRule(r.HostPort)
+		removeRelayRule(rec, r.HostPort)
 	}
 }
 
@@ -261,6 +264,7 @@ func pruneIsolationChains(node *nodeState) []string {
 	node.mu.Lock()
 	for _, rec := range node.Domains {
 		active[isolationChain(rec)] = true
+		active[isolationChain(rec)+"-IN"] = true
 	}
 	node.mu.Unlock()
 	orphans := []string{}

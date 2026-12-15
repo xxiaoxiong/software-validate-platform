@@ -20,13 +20,13 @@ import (
 )
 
 type Options struct {
-	Mode        string
-	Alias       string
+	Mode         string
+	Alias        string
 	AuthorizedBy string
-	Targets     []string
-	Declared    []string
-	PathProbe   []string
-	Deep        bool
+	Targets      []string
+	Declared     []string
+	PathProbe    []string
+	Deep         bool
 }
 
 func normArch(goarch string) string {
@@ -569,7 +569,10 @@ func collectLibs(b *Builder, warnings *[]string) {
 		b.Missing("lib.dynamic_linker", StatusNotPresent, "ld-linux", "")
 	}
 
-	for _, rt := range []struct{ name, bin string; args []string }{
+	for _, rt := range []struct {
+		name, bin string
+		args      []string
+	}{
 		{"lib.runtime.python3", "python3", []string{"-V"}},
 		{"lib.runtime.java", "java", []string{"-version"}},
 		{"lib.runtime.node", "node", []string{"-v"}},
@@ -725,14 +728,18 @@ func mountFor(path string, mounts []mountEntry) (mountEntry, bool) {
 
 func collectStorage(b *Builder, paths []string) {
 	mounts := readMounts()
-	if len(paths) == 0 {
-		paths = []string{"/", "/tmp", "/var", "/dev/shm"}
-		if _, err := os.Stat("/var/lib/docker"); err == nil {
-			paths = append(paths, "/var/lib/docker")
-		}
+	// --paths adds application paths without removing baseline measurements.
+	all := []string{"/", "/tmp", "/var", "/dev/shm"}
+	if _, err := os.Stat("/var/lib/docker"); err == nil {
+		all = append(all, "/var/lib/docker")
 	}
-	for _, path := range paths {
+	seen := make(map[string]bool)
+	for _, path := range append(all, paths...) {
 		clean := filepath.Clean(path)
+		if !filepath.IsAbs(clean) || seen[clean] {
+			continue
+		}
+		seen[clean] = true
 		var st syscall.Statfs_t
 		if err := syscall.Statfs(clean, &st); err != nil {
 			b.Missing("storage.path."+clean+".fs", StatusError, clean, err.Error())
@@ -748,14 +755,15 @@ func collectStorage(b *Builder, paths []string) {
 		b.OK("storage.path."+clean+".free_bytes", int64(st.Frsize)*int64(st.Bavail), "bytes", "B", "statfs")
 		b.OK("storage.path."+clean+".total_bytes", int64(st.Frsize)*int64(st.Blocks), "bytes", "B", "statfs")
 		b.OK("storage.path."+clean+".inodes_free", int64(st.Ffree), "integer", "count", "statfs")
-		// 写权限探测：仅创建并立即删除临时文件
-		writable := false
-		if f, err := os.CreateTemp(clean, ".vvp-probe-*"); err == nil {
-			writable = true
-			f.Close()
-			os.Remove(f.Name())
+		// access(2) checks permission without creating a file in the customer's filesystem.
+		const writeAndSearch = 3
+		err := syscall.Access(clean, writeAndSearch)
+		key := "storage.path." + clean + ".writable"
+		if err == nil || err == syscall.EACCES || err == syscall.EROFS {
+			b.OK(key, err == nil, "boolean", "", "access(W_OK|X_OK), 未执行写入")
+		} else {
+			b.Missing(key, StatusError, "access", err.Error())
 		}
-		b.OK("storage.path."+clean+".writable", writable, "boolean", "", "临时文件创建探测")
 	}
 }
 

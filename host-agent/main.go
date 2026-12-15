@@ -68,7 +68,7 @@ func main() {
 			if isTCP {
 				auth := r.Header.Get("Authorization")
 				token := strings.TrimPrefix(auth, "Bearer ")
-				if subtle.ConstantTimeCompare([]byte(token), []byte(cfg.Token)) != 1 {
+				if !strings.HasPrefix(auth, "Bearer ") || subtle.ConstantTimeCompare([]byte(token), []byte(cfg.Token)) != 1 {
 					writeError(recorder, http.StatusUnauthorized, "UNAUTHORIZED", "Bearer token 无效", nil)
 					logRequest(isTCP, caller, r, recorder.status, started, "unauthorized")
 					return
@@ -149,7 +149,8 @@ func loadConfig() Config {
 	flag.Parse()
 
 	return Config{
-		SocketPath: *socket, TCPAddr: *tcpAddr, TokenFile: *tokenFile,
+		TCGIsolated: envOr("VVP_AGENT_TCG_ISOLATED", "") == "1",
+		SocketPath:  *socket, TCPAddr: *tcpAddr, TokenFile: *tokenFile,
 		StateDir: *stateDir, ImagesDir: *imagesDir,
 		AllowedCallers: splitTrim(*callers),
 		MaxDomains:     *maxDomains, MaxVCPU: *maxVCPU, MaxMemoryMiB: *maxMem, MaxDiskGiB: *maxDisk,
@@ -197,15 +198,15 @@ func (r *statusRecorder) WriteHeader(code int) {
 
 func logRequest(isTCP bool, caller string, r *http.Request, status int, started time.Time, flagNote string) {
 	entry := map[string]any{
-		"ts":      time.Now().UTC().Format(time.RFC3339Nano),
-		"kind":    "agent_request",
-		"tcp":     isTCP,
-		"caller":  caller,
-		"method":  r.Method,
-		"path":    r.URL.Path,
-		"status":  status,
-		"dur_ms":  time.Since(started).Milliseconds(),
-		"remote":  r.RemoteAddr,
+		"ts":     time.Now().UTC().Format(time.RFC3339Nano),
+		"kind":   "agent_request",
+		"tcp":    isTCP,
+		"caller": caller,
+		"method": r.Method,
+		"path":   r.URL.Path,
+		"status": status,
+		"dur_ms": time.Since(started).Milliseconds(),
+		"remote": r.RemoteAddr,
 	}
 	if op := r.Header.Get("X-VVP-Operation-Id"); op != "" {
 		entry["operation_id"] = op

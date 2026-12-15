@@ -148,8 +148,10 @@ func (h *handler) summary(rec *domainRecord) DomainSummary {
 	if len(ips) > 0 {
 		ip = ips[0]
 	}
+	key, _ := os.ReadFile(filepath.Join(h.node.Config.StateDir, "seed", rec.Name, "host.pub"))
 	return DomainSummary{
-		Name: rec.Name, SandboxID: rec.SandboxID, State: strings.TrimSpace(state),
+		SSHHostKey: strings.TrimSpace(string(key)),
+		Name:       rec.Name, SandboxID: rec.SandboxID, State: strings.TrimSpace(state),
 		Arch: rec.Arch, Virt: rec.Virt, VCPU: rec.VCPU, MemoryMiB: rec.MemoryMiB,
 		IP: ip, Network: rec.Network, OverlayPath: rec.OverlayPath, SeedPath: rec.SeedPath,
 		SerialLog: rec.SerialLog, CPUModel: rec.CPUModel, CPUBaseline: rec.CPUBaseline,
@@ -211,9 +213,20 @@ func (h *handler) createDomain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "CAPACITY_EXCEEDED", "节点沙箱数已达上限", map[string]any{"max_domains": h.node.Config.MaxDomains})
 		return
 	}
+	for _, existing := range h.node.Domains {
+		for _, reserved := range existing.Relays {
+			for _, requested := range req.Relays {
+				if reserved.HostPort == requested.HostPort {
+					h.node.mu.Unlock()
+					writeError(w, http.StatusConflict, "RELAY_IN_USE", "中继端口已预留", nil)
+					return
+				}
+			}
+		}
+	}
 	idx := h.node.nextSubnetIndexLocked()
 	rec := &domainRecord{
-		Name: req.Name, SandboxID: req.SandboxID, Arch: req.Arch, Virt: req.Virt,
+		Policy: req.Network, Name: req.Name, SandboxID: req.SandboxID, Arch: req.Arch, Virt: req.Virt,
 		VCPU: req.VCPU, MemoryMiB: req.MemoryMiB, DiskGiB: req.DiskGiB, BaseImage: req.BaseImage,
 		OverlayPath: filepath.Join(h.node.Config.ImagesDir, req.Name+"-overlay.qcow2"),
 		SerialLog:   filepath.Join(h.node.Config.StateDir, "logs", req.Name+"-serial.log"),
@@ -255,9 +268,7 @@ func (h *handler) createDomain(w http.ResponseWriter, r *http.Request) {
 		if rec.DataDiskPath != "" {
 			_ = os.Remove(rec.DataDiskPath)
 		}
-		if rec.SeedPath != "" {
-			_ = os.Remove(rec.SeedPath)
-		}
+		_ = removeSeed(h.node, rec.Name)
 		h.node.mu.Lock()
 		delete(h.node.Domains, rec.Name)
 		_ = h.node.persistRecordsLocked()
@@ -312,13 +323,15 @@ func (h *handler) createDomain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "DEFINE_FAILED", err.Error(), nil)
 		return
 	}
+	if err := ensureIsolation(rec, req.Network, h.node); err != nil {
+		cleanup()
+		writeError(w, http.StatusInternalServerError, "ISOLATION_FAILED", err.Error(), nil)
+		return
+	}
 	if err := startDomain(rec.Name); err != nil {
 		cleanup()
 		writeError(w, http.StatusInternalServerError, "START_FAILED", err.Error(), nil)
 		return
-	}
-	if err := ensureIsolation(rec, req.Network, h.node); err != nil {
-		notes = append(notes, "隔离规则写入失败: "+err.Error())
 	}
 	timeout := 240
 	if rec.Virt == "tcg" {
@@ -394,6 +407,10 @@ func (h *handler) simpleAction(w http.ResponseWriter, r *http.Request, name, act
 		return
 	}
 	if action == "start" {
+		if err := ensureIsolation(rec, rec.Policy, h.node); err != nil {
+			writeError(w, http.StatusInternalServerError, "ISOLATION_FAILED", err.Error(), nil)
+			return
+		}
 		if err := startDomain(name); err != nil {
 			writeError(w, http.StatusConflict, "START_FAILED", err.Error(), nil)
 			return
@@ -404,6 +421,12 @@ func (h *handler) simpleAction(w http.ResponseWriter, r *http.Request, name, act
 				rec.GuestIP = ip
 				_ = h.node.persistRecordsLocked()
 				h.node.mu.Unlock()
+			}
+		}
+		if rec.GuestIP != "" {
+			if err := applyRelays(rec, rec.GuestIP, rec.Relays, h.node); err != nil {
+				writeError(w, http.StatusInternalServerError, "RELAY_FAILED", err.Error(), nil)
+				return
 			}
 		}
 	}
@@ -423,10 +446,23 @@ func (h *handler) stopDomain(w http.ResponseWriter, r *http.Request, name string
 		writeError(w, http.StatusConflict, "STOP_FAILED", err.Error(), nil)
 		return
 	}
-	for _, relay := range rec.Relays {
-		removeRelayRule(relay.HostPort)
-	}
+	h.clearRelays(rec)
 	writeJSON(w, http.StatusOK, h.summary(rec))
+}
+
+func (h *handler) clearRelays(rec *domainRecord) {
+	h.node.mu.Lock()
+	defer h.node.mu.Unlock()
+	kept := []Relay{}
+	for _, relay := range rec.Relays {
+		removeRelayRule(rec, relay.HostPort)
+		if relay.GuestPort == h.node.Config.GuestSSHPort {
+			kept = append(kept, relay)
+		}
+	}
+	rec.Relays = kept
+	rec.GuestIP = ""
+	_ = h.node.persistRecordsLocked()
 }
 
 func (h *handler) resetDomain(w http.ResponseWriter, r *http.Request, name string) {
@@ -437,6 +473,7 @@ func (h *handler) resetDomain(w http.ResponseWriter, r *http.Request, name strin
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", "未登记的域名", nil)
 		return
 	}
+	h.clearRelays(rec)
 	_, _ = virsh(120*time.Second, "destroy", name)
 	if err := os.Remove(rec.OverlayPath); err != nil && !os.IsNotExist(err) {
 		writeError(w, http.StatusInternalServerError, "RESET_FAILED", err.Error(), nil)
@@ -453,6 +490,10 @@ func (h *handler) resetDomain(w http.ResponseWriter, r *http.Request, name strin
 			writeError(w, http.StatusInternalServerError, "RESET_FAILED", err.Error(), nil)
 			return
 		}
+	}
+	if err := ensureIsolation(rec, rec.Policy, h.node); err != nil {
+		writeError(w, http.StatusInternalServerError, "ISOLATION_FAILED", err.Error(), nil)
+		return
 	}
 	if err := startDomain(name); err != nil {
 		writeError(w, http.StatusInternalServerError, "RESET_START_FAILED", err.Error(), nil)
@@ -489,8 +530,9 @@ func (h *handler) deleteDomain(w http.ResponseWriter, r *http.Request, name stri
 	if rec.DataDiskPath != "" {
 		_ = os.Remove(rec.DataDiskPath)
 	}
-	if rec.SeedPath != "" {
-		_ = os.Remove(rec.SeedPath)
+	if err := removeSeed(h.node, rec.Name); err != nil {
+		writeError(w, http.StatusInternalServerError, "SEED_CLEANUP_FAILED", err.Error(), nil)
+		return
 	}
 	_ = os.Remove(filepath.Join(h.node.Config.StateDir, "xml", name+".xml"))
 	h.node.mu.Lock()
@@ -562,7 +604,7 @@ func (h *handler) relayAction(w http.ResponseWriter, r *http.Request, name strin
 		return
 	}
 	for _, port := range req.RemovePorts {
-		removeRelayRule(port)
+		removeRelayRule(rec, port)
 	}
 	kept := []Relay{}
 	for _, relay := range rec.Relays {
@@ -742,9 +784,9 @@ func (h *handler) reconcile(w http.ResponseWriter, r *http.Request) {
 func (h *handler) appendOperationLog(opID, caller, action, target string, started time.Time, notes []string) {
 	entry := map[string]any{
 		"operation_id": opID, "caller": caller, "action": action, "target": target,
-		"started_at": started.UTC().Format(time.RFC3339Nano),
+		"started_at":  started.UTC().Format(time.RFC3339Nano),
 		"duration_ms": time.Since(started).Milliseconds(),
-		"notes": notes,
+		"notes":       notes,
 	}
 	data, _ := json.Marshal(entry)
 	f, err := os.OpenFile(filepath.Join(h.node.Config.StateDir, "operations.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)

@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"bufio"
@@ -11,29 +11,32 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
 type Config struct {
-	SocketPath       string
-	TCPAddr          string
-	TokenFile        string
-	Token            string
-	StateDir         string
-	ImagesDir        string
-	MaxDomains       int
-	MaxVCPU          int
-	MaxMemoryMiB     int
-	MaxDiskGiB       int
-	RelayPortStart   int
-	RelayPortEnd     int
+	TCGIsolated        bool
+	SocketPath         string
+	TCPAddr            string
+	TokenFile          string
+	Token              string
+	StateDir           string
+	ImagesDir          string
+	MaxDomains         int
+	MaxVCPU            int
+	MaxMemoryMiB       int
+	MaxDiskGiB         int
+	RelayPortStart     int
+	RelayPortEnd       int
 	MaxRelaysPerDomain int
-	GuestSSHPort     int
-	AllowedCallers   []string
-	SubnetPrefix     string // 前两段，例如 10.200
+	GuestSSHPort       int
+	AllowedCallers     []string
+	SubnetPrefix       string // 前两段，例如 10.200
 }
 
 type domainRecord struct {
+	Policy      NetworkConfig
 	Name        string            `json:"name"`
 	SandboxID   string            `json:"sandbox_id"`
 	Arch        string            `json:"arch"`
@@ -66,18 +69,18 @@ type domainRecord struct {
 }
 
 type nodeState struct {
-	Config        Config
-	NodeID        string
-	HostArch      string
-	KVMAvailable  bool
-	KVMModule     string
-	NestedKVMPath string
-	ARM64Emulator bool
-	ARM64Firmware string
-	CPUFeatures   map[string]bool
-	HostCPUFlags  map[string]bool
+	Config         Config
+	NodeID         string
+	HostArch       string
+	KVMAvailable   bool
+	KVMModule      string
+	NestedKVMPath  string
+	ARM64Emulator  bool
+	ARM64Firmware  string
+	CPUFeatures    map[string]bool
+	HostCPUFlags   map[string]bool
 	CPUNamedModels map[string]bool
-	ARM64Models   map[string]bool
+	ARM64Models    map[string]bool
 
 	mu      sync.Mutex
 	Domains map[string]*domainRecord
@@ -115,8 +118,12 @@ func readOrCreateNodeID(path string) string {
 
 // detectHost 采集本节点能力。所有“能力”都来自实际命令输出，不做假设。
 func (st *nodeState) detectHost() {
-	if _, err := os.Stat("/dev/kvm"); err == nil {
-		st.KVMAvailable = true
+	// Nested guests can have a static device node with no usable KVM driver.
+	if dev, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0); err == nil {
+		const kvmGetAPIVersion = 0xAE00
+		version, _, errno := syscall.Syscall(syscall.SYS_IOCTL, dev.Fd(), kvmGetAPIVersion, 0)
+		st.KVMAvailable = errno == 0 && version == 12
+		dev.Close()
 	}
 	if data, err := os.ReadFile("/sys/module/kvm_intel/parameters/nested"); err == nil {
 		st.KVMModule = "kvm_intel"
@@ -397,10 +404,23 @@ func (st *nodeState) capabilities() CapabilityResponse {
 	for name := range st.CPUNamedModels {
 		models = append(models, name)
 	}
+	virt := []string{}
+	arches := []string{}
+	if st.KVMAvailable {
+		virt = append(virt, "kvm")
+		arches = append(arches, st.HostArch)
+	}
+	if st.Config.TCGIsolated && st.ARM64Emulator && st.ARM64Firmware != "" {
+		virt = append(virt, "tcg")
+		if !st.KVMAvailable || st.HostArch != "arm64" {
+			arches = append(arches, "arm64")
+		}
+	}
 	return CapabilityResponse{
+		TCGIsolated:         st.Config.TCGIsolated,
 		NodeID:              st.NodeID,
-		AllowedArch:         []string{"amd64", "arm64"},
-		AllowedVirt:         []string{"kvm", "tcg"},
+		AllowedArch:         arches,
+		AllowedVirt:         virt,
 		AllowedCPUBaselines: baselines,
 		AllowedCPUModels:    models,
 		AllowedImages:       images,

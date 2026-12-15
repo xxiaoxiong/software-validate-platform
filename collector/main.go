@@ -62,7 +62,7 @@ func main() {
 			}
 			payload := probesAsJSON(results)
 			if out != "" {
-				if err := os.WriteFile(out, []byte(payload), 0o644); err != nil {
+				if err := os.WriteFile(out, []byte(payload), 0o600); err != nil {
 					fmt.Fprintln(os.Stderr, "写入探针结果失败:", err)
 					os.Exit(1)
 				}
@@ -201,7 +201,7 @@ func main() {
 		fmt.Println(string(data))
 		return
 	}
-	if err := os.WriteFile(*output, data, 0o644); err != nil {
+	if err := os.WriteFile(*output, data, 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, "写入报告失败:", err)
 		os.Exit(1)
 	}
