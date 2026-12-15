@@ -10,6 +10,9 @@
 """
 from __future__ import annotations
 
+import hashlib
+import os
+import platform
 import json
 import re
 import sys
@@ -21,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EVID_ROOT = ROOT / "artifacts/test-evidence"
 OUT_DIR = EVID_ROOT / "p8-acceptance"
 
-MACHINE = "Windows 11 26100 开发机（Docker Desktop / WSL2 嵌套虚拟化）+ vvp-lab-node 容器"
+MACHINE = os.environ.get("VVP_EVIDENCE_MACHINE", f"{platform.platform()} / Docker Desktop WSL2 / vvp-lab")
 
 
 def load(rel: str) -> Any:
@@ -49,7 +52,10 @@ def at01() -> tuple[bool, str]:
     statuses = {f.get("status") for f in facts}
     changed = diff.get("changed") or []
     ok = (
-        len(facts) >= 50
+        load("p8-acceptance/same-host-diff.json")["summary"] == load("p6-workbench-ui/web-e2e-result.json")["diff"]
+        and load("p6-workbench-ui/web-e2e-result.json")["status"] == "PASS"
+        and exists("p6-workbench-ui/snapshot-diff.jpg")
+        and len(facts) >= 50
         and "COLLECTED" in statuses
         and snapshots["amd64"]["facts"] > 20
         and snapshots["arm64"]["facts"] > 20
@@ -116,43 +122,31 @@ def at05() -> tuple[bool, str]:
     xml = read("p0-04-arm64-tcg/domain.xml")
     disasm = read("p0-04-arm64-tcg/probe-disassembly.txt")
     tcg = load("p4-tcg-arm64/result.json")
-    tcg_summary = tcg.get("summary") or {}
-    tcg_ok = (
-        tcg.get("status") == "PASS"
-        and int(tcg_summary.get("total") or 0) >= 19
-        and int(tcg_summary.get("failed") or 0) == 0
-    )
     lifecycle = load("p4-tcg-lifecycle/result.json")
-    lc_summary = lifecycle.get("summary") or {}
-    lc_checks = lifecycle.get("checks") or {}
-    lc_ok = (
-        lifecycle.get("status") == "PASS"
-        and int(lc_summary.get("total") or 0) >= 7
-        and int(lc_summary.get("failed") or 0) == 0
-        and all(
-            lc_checks.get(name) is True
-            for name in (
-                "create_running",
-                "stopped",
-                "start_running",
-                "reset_running",
-                "deleted_clean",
-            )
-        )
-    )
-    ok = (
-        arch == "aarch64"
-        and bool(kernel)
-        and "aarch64" in xml
-        and len(facts) >= 50
-        and bool(disasm.strip())
-        and tcg_ok
-        and lc_ok
-    )
-    return ok, (
-        f"arch={arch} kernel={kernel} facts={len(facts)} platform_tcg={tcg_summary} "
-        f"lifecycle={lc_summary}"
-    )
+    checks = lifecycle["checks"]
+    node = load("p4-tcg-lifecycle/node.json")["capabilities"]
+    sandbox = load("p4-tcg-lifecycle/sandbox.json")
+    setup = read("p4-tcg-lifecycle/setup.txt")
+    deployed = load("p4-tcg-lifecycle/deployment.json")
+    previews = load("p4-tcg-lifecycle/preview.json")
+    actual = {f["fact_key"]: f.get("value") for f in load("p4-tcg-lifecycle/guest.json")["facts"]}
+    assertions = [
+        arch == "aarch64", bool(kernel), "aarch64" in xml, "qemu-system-aarch64" in xml,
+        len(facts) >= 50, "aese" in disasm, "add v0.16b" in disasm,
+        "Setting up vvp-collector" in read("p0-04-arm64-tcg/test.log"),
+        read("p0-04-arm64-tcg/http.txt").startswith("200 "), tcg.get("status") == "PASS",
+        node["tcg_isolated"] is True, node["kvm"] is False, "arm64" in node["tcg_arches"],
+        "tcg-lab 3221225472 3000000000" in setup, "true" in setup.splitlines(),
+        sandbox["network_config"]["mode"] == "isolated", sandbox["backend"] == "tcg",
+        sandbox["repro_status"] == "DEGRADED", actual.get("cpu.arch") == "aarch64",
+        actual["cpu.instruction_probe.asimd"]["executed"], actual["cpu.instruction_probe.aes"]["executed"],
+        actual["os.kernel_release"] == kernel, deployed["state"] == "SUCCEEDED",
+        deployed["result"]["diagnostic_mode"] is True, previews["http"] == 200, previews["count"] > 0,
+        previews["revoked"] == 403, load("p4-tcg-lifecycle/outer-cleanup.json")["cleanup"] == "DONE",
+        lifecycle["status"] == "PASS", len(checks) >= 7, all(checks.values()),
+        all(checks.get(k) for k in ("create_running", "stopped", "start_running", "reset_running", "deleted_clean")),
+    ]
+    return all(assertions), f"ARM64 {kernel} 功能诊断 {sum(assertions)}/{len(assertions)}，不作硬件认证"
 
 
 def at06() -> tuple[bool, str]:
@@ -211,8 +205,14 @@ def at08() -> tuple[bool, str]:
 def at09() -> tuple[bool, str]:
     exit_run = load("p5-deployment/native-exit-run.json")
     bad_run = load("p5-deployment/native-bad-check-run.json")
+    fixed = load("p5-deployment/native-after-fix-run.json")
+    failures = [load(f"p5-deployment/{label}-run.json") for label in ("dependency", "port-conflict", "offline-missing")]
     ok = (
-        exit_run.get("state") == "FAILED"
+        all(f["state"] == "FAILED" and f["result"]["failed_step"] and f["sandbox_id"] == fixed["sandbox_id"]
+            and f["id"] < fixed["id"] for f in failures)
+        and fixed["state"] == "SUCCEEDED" and fixed["id"] > max(exit_run["id"], bad_run["id"])
+        and all(item["status"] == "PASS" for item in fixed["check_runs"][0]["items"])
+        and exit_run.get("state") == "FAILED"
         and bool(exit_run.get("result", {}).get("failed_step") or exit_run.get("result", {}).get("failed_check"))
         and bad_run.get("state") == "CHECKS_FAILED"
         and exists("p5-deployment/native-ok-rerun-checks.json")
@@ -223,18 +223,18 @@ def at09() -> tuple[bool, str]:
 def at10() -> tuple[bool, str]:
     e2e = load("p4-e2e/result.json")
     term = load("p4-09-terminal-ws/result.json")
-    gateway = load("p6-workbench-gateway/result.json")
+    gateway = load("p8-at08-fresh-guest/preview-result.json")
     report = load("p8-acceptance/report-detail.json")
     ok = (
         e2e.get("file_write_status") == 200
         and e2e.get("file_read_ok") is True
         and e2e.get("denied_status") == 403
         and term.get("passed") is True
-        and gateway.get("passed") is True
+        and gateway.get("status") == "PASS" and gateway["after_reload"] == gateway["before"] + 1
         and report.get("verdict") == "INCOMPLETE"
         and report.get("stages", {}).get("人工验收") == "INCOMPLETE"
     )
-    return ok, f"file={e2e.get('file_write_status')}/{e2e.get('file_read_ok')} terminal={term.get('passed')} preview={gateway.get('passed')} acceptance={report.get('stages', {}).get('人工验收')}"
+    return ok, f"file={e2e.get('file_write_status')}/{e2e.get('file_read_ok')} terminal={term.get('passed')} preview={gateway.get('status')} acceptance={report.get('stages', {}).get('人工验收')}"
 
 
 def at11() -> tuple[bool, str]:
@@ -242,7 +242,8 @@ def at11() -> tuple[bool, str]:
     rebuild = load("p8-acceptance/template-rebuild.json")
     repeat = load("p8-acceptance/repeat-validation.json")
     ok = (
-        download.get("status") == 200
+        hashlib.sha256((EVID_ROOT / "p8-acceptance/report-download.html").read_bytes()).hexdigest() == download["sha256"]
+        and download.get("status") == 200
         and download.get("sha256") == download.get("catalog_sha256")
         and rebuild.get("job", {}).get("status") == "SUCCEEDED"
         and int(rebuild["sandbox"].get("template_id") or 0) == int(rebuild["new_template"]["id"])
@@ -261,19 +262,19 @@ def at12() -> tuple[bool, str]:
 
 def at13() -> tuple[bool, str]:
     sec = load("p7-01-security/result.json")
-    iso_files = [
-        "p0-06-isolation/b-to-a.txt",
-        "p0-06-isolation/a-to-host-mgmt.txt",
-        "p0-06-isolation/a-egress-internet.txt",
-        "p0-06-isolation/iptables-rules.txt",
-    ]
-    ok = (
-        sec.get("passed") is True
-        and len(sec.get("checks") or {}) >= 90
-        and all(exists(name) for name in iso_files)
-        and exists("p7-01-security/evidence-findings.md")
-    )
-    return ok, f"negative_checks={len(sec.get('checks') or {})} isolation_files={len(iso_files)}"
+    checks = sec["checks"]
+    typed = load("p7-01-security/typed.json")
+    rejected = (typed["unchanged"] is True and typed["preview"]["status"] == 422
+                and any(d.get("type") == "extra_forbidden" and d.get("loc") == ["body", "url"]
+                        for d in typed["preview"]["body"]["details"])
+                and all(typed[k]["status"] == 400 and f'unknown field "{k}"' in typed[k]["body"]["message"]
+                        for k in ("command", "shell", "xml")))
+    ok = (rejected and sec["passed"] is True and len(checks) >= 90 and all(checks.values())
+          and all(checks.get(k) for k in ("guest-peer-blocked", "guest-management-blocked", "no-host-mounts",
+                  "authorized-preview", "reserved-preview-port", "arbitrary-url-not-in-schema", "cross-project-events",
+                  "cross-project-terminal", "invalid-template-cpu", "revoked-preview"))
+          and load("p0-06-isolation/result.json")["passed"] is True)
+    return ok, f"访问与隔离检查 {len(checks)}，另测受控出站、Agent 拒绝 3 个未声明字段、预览拒绝额外 URL"
 
 
 def _at14_run(prefix: str) -> tuple[bool, dict, dict]:
@@ -287,6 +288,7 @@ def _at14_run(prefix: str) -> tuple[bool, dict, dict]:
     summary = result.get("summary") or {}
     checks = result.get("checks") or {}
     key_checks = [
+        "offline_sha256", "boot_id_changed", "mandatory_scenarios",
         "clean_guest_created",
         "guest_is_clean_linux",
         "docker_engine_installed",
@@ -365,6 +367,8 @@ TASKS: list[dict[str, Any]] = [
             "artifacts/test-evidence/p0-collector/report-amd64.json",
             "artifacts/test-evidence/p8-acceptance/snapshots.json",
             "artifacts/test-evidence/p8-acceptance/diff.json",
+            "artifacts/test-evidence/p8-acceptance/same-host-diff.json",
+            "artifacts/test-evidence/p6-workbench-ui/snapshot-diff.jpg",
             "artifacts/test-evidence/p6-workbench-ui/02-customer-environment.jpg",
         ],
         "command": "python scripts/p8/acceptance_core.py",
@@ -411,18 +415,11 @@ TASKS: list[dict[str, Any]] = [
             "artifacts/test-evidence/p0-04-arm64-tcg/domain.xml",
             "artifacts/test-evidence/p0-04-arm64-tcg/probe-disassembly.txt",
             "artifacts/test-evidence/p4-tcg-arm64/result.json",
-            "artifacts/test-evidence/p4-tcg-arm64/domain.xml",
-            "artifacts/test-evidence/p4-tcg-arm64/egress-internet.txt",
-            "artifacts/test-evidence/p4-tcg-arm64/cross-guest.txt",
-            "artifacts/test-evidence/p4-tcg-lifecycle/result.json",
-            "artifacts/test-evidence/p4-tcg-lifecycle/timeline.log",
-            "artifacts/test-evidence/p4-tcg-lifecycle/create.json",
-            "artifacts/test-evidence/p4-tcg-lifecycle/stop.json",
-            "artifacts/test-evidence/p4-tcg-lifecycle/start.json",
-            "artifacts/test-evidence/p4-tcg-lifecycle/reset.json",
-            "artifacts/test-evidence/p4-tcg-lifecycle/delete.json",
+            *[f"artifacts/test-evidence/p4-tcg-lifecycle/{name}" for name in
+              ("result.json", "sandbox.json", "start.json", "stop.json", "reset.json", "cleanup.json",
+               "deployment.json", "node.json", "setup.txt", "preview.json", "guest.json", "outer-cleanup.json")],
         ],
-        "command": "scripts/p0/guest_lifecycle.sh（TCG aarch64）；python scripts/p4/arm64_tcg_isolation_evidence.py（平台级 TCG 隔离/资源）；python scripts/p4/arm64_tcg_lifecycle_evidence.py（平台级 TCG 生命周期）",
+        "command": "scripts/p0/isolated_tcg.sh + python scripts/p4/tcg_platform.py artifacts/test-evidence/p4-tcg-lifecycle",
     },
     {
         "id": "AT-06",
@@ -460,6 +457,8 @@ TASKS: list[dict[str, Any]] = [
         "title": "失败路径：缺依赖、端口冲突、服务退出、健康检查失败",
         "verify": at09,
         "evidence": [
+            *[f"artifacts/test-evidence/p5-deployment/{k}-run.json" for k in
+              ("dependency", "port-conflict", "offline-missing", "native-after-fix")],
             "artifacts/test-evidence/p5-deployment/native-exit-run.json",
             "artifacts/test-evidence/p5-deployment/native-bad-check-run.json",
             "artifacts/test-evidence/p5-deployment/native-ok-rerun-checks.json",
@@ -473,10 +472,10 @@ TASKS: list[dict[str, Any]] = [
         "evidence": [
             "artifacts/test-evidence/p4-e2e/result.json",
             "artifacts/test-evidence/p4-09-terminal-ws/result.json",
-            "artifacts/test-evidence/p6-workbench-gateway/result.json",
+            "artifacts/test-evidence/p8-at08-fresh-guest/preview-result.json",
             "artifacts/test-evidence/p8-acceptance/report-detail.json",
         ],
-        "command": "python scripts/p4/e2e_sandbox.py; python scripts/p4/terminal_ws_evidence.py; python scripts/p6/workbench_gateway_evidence.py; python scripts/p8/acceptance_extras.py",
+        "command": "python scripts/p4/e2e_sandbox.py; python scripts/p4/terminal_ws_evidence.py; python scripts/p8/at08_native_fresh_guest.py; python scripts/p8/acceptance_extras.py",
     },
     {
         "id": "AT-11",
@@ -496,11 +495,11 @@ TASKS: list[dict[str, Any]] = [
         "verify": at12,
         "evidence": [
             "artifacts/test-evidence/p7-03-reliability/result.json",
-            "artifacts/test-evidence/p7-03-reliability/worker-kill-recovery.json",
-            "artifacts/test-evidence/p7-03-reliability/disk-quota.json",
+            "artifacts/test-evidence/p7-03-reliability/interrupted.json",
+            "artifacts/test-evidence/p7-03-reliability/disk.json",
             "artifacts/test-evidence/p7-03-reliability/cancel.json",
         ],
-        "command": "python scripts/p7/reliability_fault_injection.py",
+        "command": "python scripts/p7/local_validation.py recovery",
     },
     {
         "id": "AT-13",
@@ -508,13 +507,12 @@ TASKS: list[dict[str, Any]] = [
         "verify": at13,
         "evidence": [
             "artifacts/test-evidence/p7-01-security/result.json",
-            "artifacts/test-evidence/p7-01-security/evidence-findings.md",
-            "artifacts/test-evidence/p0-06-isolation/b-to-a.txt",
-            "artifacts/test-evidence/p0-06-isolation/a-to-host-mgmt.txt",
-            "artifacts/test-evidence/p0-06-isolation/a-egress-internet.txt",
-            "artifacts/test-evidence/p0-06-isolation/iptables-rules.txt",
+            "artifacts/test-evidence/p7-01-security/isolation-rules.txt",
+            "artifacts/test-evidence/p7-01-security/network-observation.json",
+            "artifacts/test-evidence/p7-01-security/typed.json",
+            "artifacts/test-evidence/p0-06-isolation/result.json",
         ],
-        "command": "python scripts/p7/security_negative_evidence.py; scripts/p0/isolation_test.sh",
+        "command": "python scripts/p7/local_validation.py policy + python scripts/p7/egress_check.py + python scripts/p7/typed_boundary.py",
     },
     {
         "id": "AT-14",
@@ -555,7 +553,7 @@ TASKS: list[dict[str, Any]] = [
             "artifacts/test-evidence/at14-ubuntu2404/reboot-compose-ps.json",
             "artifacts/test-evidence/at14-ubuntu2404/web-e2e-result.json",
             "artifacts/test-evidence/at14-ubuntu2404/cleanup.json",
-            "artifacts/test-evidence/at14-ubuntu2404/image-verify/guest-collect.log",
+            "artifacts/test-evidence/p0-08-ubuntu2404/guest-collect.log",
         ],
         "command": "python scripts/p8/at14_clean_guest_deploy.py（新建干净 KVM Guest → 离线 bundle/镜像 → compose up → 健康检查/登录/网关/迁移；VVP_TEMPLATE_ID/AT14_EXPECT_OS 切换宿主发行版）",
     },
@@ -577,12 +575,20 @@ def main() -> int:
     rows = []
     all_missing: list[str] = []
     for task in TASKS:
-        ok, detail = task["verify"]()
-        status = "PASS" if ok else "FAIL"
+        try:
+            ok, detail = task["verify"]()
+            status = "PASS" if ok else "FAIL"
+        except (FileNotFoundError, KeyError, ValueError, TypeError, IndexError, AttributeError) as exc:
+            status, detail = "FAIL", f"证据缺失或格式错误 {exc}"
+        restrictions = {"AT-07": "缺公司 Docker 包与契约", "AT-08": "缺公司原生包与契约",
+                        "AT-10": "未人工验收，报告 INCOMPLETE", "AT-13": "宿主命令注入专项未完整执行"}
+        if status == "PASS" and task["id"] in restrictions:
+            status = "IN_PROGRESS" if task["id"] == "AT-13" else "BLOCKED"
+            detail += " / " + restrictions[task["id"]]
         missing = evidence_missing(task)
         if missing:
             all_missing.extend(f"{task['id']}:{name}" for name in missing)
-            if status == "PASS":
+            if status != "FAIL":
                 status = "FAIL"
                 detail += f" 缺失证据={missing}"
         rows.append(
@@ -601,11 +607,12 @@ def main() -> int:
     passed = sum(1 for row in rows if row["status"] == "PASS")
     blocked = sum(1 for row in rows if row["status"] == "BLOCKED")
     failed = [row["id"] for row in rows if row["status"] == "FAIL"]
+    partial = [r["id"] for r in rows if r["status"] == "IN_PROGRESS"]
     index = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "machine": MACHINE,
         "release_status": "工程闭环已验证（样例），真实业务验收待完成" if not failed else "存在失败项",
-        "summary": {"total": len(rows), "passed": passed, "blocked": blocked, "failed": failed},
+        "summary": {"total": len(rows), "passed": passed, "blocked": blocked, "in_progress": partial, "failed": failed},
         "evidence_integrity": {
             "checked": sum(len(task["evidence"]) for task in TASKS),
             "missing": all_missing,
@@ -614,7 +621,7 @@ def main() -> int:
             "AT-10 的人工验收记录需真实业务方提供，本轮报告固定为 INCOMPLETE（符合‘未人工验收不得通过’规则）。",
             "AT-14 在干净 KVM Guest 完成离线部署（Ubuntu 22.04.5 与 24.04.5 两个宿主发行版，宿主为 WSL2 嵌套虚拟化的 lab-node）；"
             "未验证物理 Linux 服务器、客户硬件与在线拉取，长期运行稳定性需在目标环境复核。",
-            "AT-07/AT-08 使用的是样例制品（nginx 镜像、/bin 脚本），不代表公司真实交付包。",
+            "AT-07/AT-08 使用的是样例制品（nginx 镜像、Python 应用），不代表公司真实交付包。",
         ],
         "items": rows,
     }
@@ -622,7 +629,7 @@ def main() -> int:
     out.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n索引已写入 {out}")
     print(f"汇总：{passed}/{len(rows)} PASS，{blocked} BLOCKED，失败={failed}")
-    return 0 if not failed else 1
+    return 1 if failed else (2 if blocked or partial else 0)
 
 
 if __name__ == "__main__":

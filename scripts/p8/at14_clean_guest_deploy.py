@@ -21,6 +21,8 @@ AT14_AGENT=1（额外安装 Host Agent 到 systemd 并验证 Socket/TCP/Bearer �
 """
 from __future__ import annotations
 
+import io
+import subprocess
 import json
 import os
 import secrets
@@ -135,19 +137,60 @@ def check(name: str, ok: bool, note: str = "") -> bool:
 
 
 class Guest:
-    def __init__(self, port: int, key_path: Path) -> None:
+    def __init__(self, sandbox: dict) -> None:
+        from app.sandbox.guest import pin_host_key, private_key_path
+
+        sid = int(sandbox["id"])
+        port = int(sandbox["ssh_port"])
         self.client = paramiko.SSHClient()
-        self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        self.client.connect(
-            "127.0.0.1",
-            port=port,
-            username="vvp",
-            pkey=paramiko.Ed25519Key.from_private_key_file(str(key_path)),
-            timeout=30,
-            allow_agent=False,
-            look_for_keys=False,
-        )
-        self.sftp = self.client.open_sftp()
+        host = os.environ.get("AT14_SSH_HOST", "127.0.0.1")
+        pin_host_key(self.client, host, port, sandbox["detail"]["agent_create"]["ssh_host_key"])
+        backend = os.getenv("VVP_BACKEND_CONTAINER")
+        if backend:
+            raw = subprocess.check_output(["docker", "exec", backend, "cat",
+                f"/var/lib/vvp/storage/keys/sandbox-{sid}/id_ed25519"])
+            key = paramiko.Ed25519Key.from_private_key(io.StringIO(raw.decode("ascii")))
+        else:
+            key = paramiko.Ed25519Key.from_private_key_file(str(private_key_path(sid, None)))
+        self.process = None
+        sock = None
+        node = os.getenv("VVP_NODE_CONTAINER")
+        if node:
+            # Local Docker Desktop lab has no published relay ports.
+            ip = ipaddress.ip_address(sandbox["ip_address"])
+            if not ip.is_private or ip.is_loopback:
+                raise ValueError("Unexpected guest address")
+            sock, peer = socket.socketpair()
+            proc = self.process = subprocess.Popen(["docker", "exec", "-i", node, "nc", str(ip), "22"],
+                                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+
+            def to_guest():
+                try:
+                    with proc.stdin:
+                        while data := peer.recv(65536):
+                            view = memoryview(data)
+                            while view:
+                                view = view[proc.stdin.write(view):]
+                except (ValueError, OSError):
+                    pass
+
+            def from_guest():
+                try:
+                    with proc.stdout, peer:
+                        while data := proc.stdout.read(65536):
+                            peer.sendall(data)
+                except OSError:
+                    pass
+
+            for forward in (to_guest, from_guest):
+                threading.Thread(target=forward, daemon=True).start()
+        try:
+            self.client.connect(host, port=port, username="vvp", sock=sock, pkey=key,
+                                timeout=20, banner_timeout=15, auth_timeout=20, allow_agent=False, look_for_keys=False)
+            self.sftp = self.client.open_sftp()
+        except Exception:
+            self.close()
+            raise
 
     def run(self, cmd: str, timeout: int = 300) -> str:
         # 通过 stdin 传脚本给 bash：避免经 sshd 外层 shell 提前展开 $(...)、$VAR、引号
@@ -157,7 +200,7 @@ class Guest:
         text = out.read().decode(errors="replace") + err.read().decode(errors="replace")
         code = out.channel.recv_exit_status()
         if code != 0:
-            raise RuntimeError(f"命令失败({code}): {cmd[:160]} => {text[-500:]}")
+            raise RuntimeError(f"命令失败({code}): {text[-500:]}".replace(ADMIN_PASSWORD, "[redacted]"))
         return text.strip()
 
     def try_run(self, cmd: str, timeout: int = 300) -> tuple[int, str]:
@@ -174,9 +217,13 @@ class Guest:
 
     def close(self) -> None:
         try:
-            self.sftp.close()
+            if hasattr(self, "sftp"):
+                self.sftp.close()
         finally:
             self.client.close()
+            if self.process and self.process.poll() is None:
+                self.process.terminate()
+                self.process.wait(5)
 
 
 def wait_job(client: httpx.Client, job_id: int, timeout: float = 600) -> dict:
@@ -248,7 +295,7 @@ def main() -> int:
     if not IMAGES.is_file() or not BUNDLE.is_file():
         raise RuntimeError(f"缺少离线资产: {IMAGES} / {BUNDLE}")
     client = httpx.Client(timeout=180)
-    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"})
+    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]})
     login.raise_for_status()
     client.headers.update({"Authorization": f"Bearer {login.json()['access_token']}"})
 
@@ -268,10 +315,9 @@ def main() -> int:
         f"id={sandbox_id} state={sandbox.get('state')} ip={sandbox.get('ip_address')}",
     )
 
-    from app.sandbox.service import private_key_path
-
-    guest = Guest(int(sandbox["ssh_port"]), private_key_path(sandbox_id, None))
+    guest = None
     try:
+        guest = Guest(sandbox)
         base = guest.run(
             "uname -r; grep '^PRETTY_NAME=' /etc/os-release || true; command -v docker || echo NO_DOCKER"
         )
@@ -313,6 +359,11 @@ def main() -> int:
 
         t_images = guest.upload(run_dir, IMAGES)
         t_bundle = guest.upload(run_dir, BUNDLE)
+        for asset in ("offline-deploy.sh", "SHA256SUMS"):
+            guest.upload(run_dir, BUNDLE.parent / asset)
+        verified = guest.run(f"cd {run_dir} && sha256sum --strict -c SHA256SUMS")
+        save("offline-sha256.txt", verified)
+        check("offline_sha256", verified.count(": OK") == 3)
         save(
             "upload.json",
             {
@@ -404,10 +455,11 @@ def main() -> int:
             f"POSTGRES_PASSWORD={secrets.token_urlsafe(24)}",
             "POSTGRES_DB=vvp",
             "VVP_PG_PORT=55432",
-            "VVP_API_BIND=0.0.0.0",
+            "VVP_API_BIND=127.0.0.1",
             "VVP_GATEWAY_PORT=8088",
             "VVP_SANDBOX_SSH_HOST=host.docker.internal",
             f"VVP_PREVIEW_BACKEND_HOST={preview_host}",
+            f"VVP_NET_SUBNET={net_subnet}",
         ]
 
         with tempfile.NamedTemporaryFile("w", delete=False, suffix=".env", encoding="utf-8") as handle:
@@ -461,7 +513,7 @@ def main() -> int:
 
         admin = guest.run(
             "cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker-compose.yml exec -T backend "
-            f"python -m app.cli create-admin --username admin --password {shlex.quote(ADMIN_PASSWORD)}"
+            f"python -m app.cli create-admin --username admin --password-stdin <<< {shlex.quote(ADMIN_PASSWORD)}"
         )
         save("admin-create.txt", admin)
         check("admin_created", "已创建" in admin, admin[-120:])
@@ -496,7 +548,7 @@ def main() -> int:
                 gw_token_len = len(json.loads(gw_body).get("access_token") or "")
             except json.JSONDecodeError:
                 gw_token_len = 0
-        save("gateway-api-login.json", gw_body)
+        save("gateway-api-login.json", {"http": gw_status, "token_length": gw_token_len})
         check(
             "gateway_api_proxy",
             gw_status == 200 and gw_token_len > 100,
@@ -546,7 +598,6 @@ def main() -> int:
         check("image_runtime_deps", "DEPS_OK" in deps, deps[-120:])
 
         # 附加：用交付给运维的 infra/host/offline-deploy.sh 在同一 Guest 上重跑（幂等性 + 脚本自身可用）
-        guest.upload(run_dir, ROOT / "infra/host/offline-deploy.sh")
         try:
             script_out = guest.run(
                 f"VVP_ADMIN_PASSWORD={ADMIN_PASSWORD} bash {run_dir}/offline-deploy.sh {run_dir}",
@@ -791,9 +842,10 @@ def main() -> int:
                 "\"select 'projects='||count(*)||' keys='||coalesce(string_agg(key, ',' order by key),'') from projects\""
             )
             save("reboot-before.txt", pre_rows)
+            old_boot = guest.run("cat /proc/sys/kernel/random/boot_id")
             log("重启 Guest（systemctl reboot）")
             try:
-                guest.try_run("systemctl reboot; sleep 1", timeout=30)
+                guest.try_run("sudo -n systemctl reboot; sleep 1", timeout=30)
             except Exception:
                 # reboot 会直接断开 SSH 通道，命令不会正常返回，这里按预期吞掉
                 pass
@@ -803,15 +855,19 @@ def main() -> int:
             ssh_back = False
             while time.time() < deadline:
                 try:
-                    with socket.create_connection(("127.0.0.1", int(sandbox["ssh_port"])), timeout=3):
+                    time.sleep(5)
+                    guest = Guest(sandbox)
+                    new_boot = guest.run("cat /proc/sys/kernel/random/boot_id")
+                    if new_boot and old_boot != new_boot:
                         ssh_back = True
                         break
-                except OSError:
-                    time.sleep(3)
+                    guest.close()
+                except (OSError, EOFError, RuntimeError, paramiko.SSHException):
+                    continue
             if not ssh_back:
-                raise RuntimeError("重启后 SSH 中继端口在 420s 内未恢复")
-            time.sleep(10)
-            guest = Guest(int(sandbox["ssh_port"]), private_key_path(sandbox_id, None))
+                raise RuntimeError("重启后 420s 内未确认 SSH 恢复及 boot_id 变化")
+            save("reboot-ids.json", {"before": old_boot, "after": new_boot})
+            check("boot_id_changed", new_boot != old_boot)
             code, run_dir = guest.try_run("mktemp -d /tmp/at14b.XXXXXX")
             if code != 0 or not run_dir.startswith("/tmp/"):
                 raise RuntimeError(f"重启后创建远端目录失败: {run_dir}")
@@ -888,27 +944,19 @@ def main() -> int:
 
         # Web E2E（AT-14 证据要求）：SSH 隧道把 Guest 网关映射到本机，由真实浏览器登录工作台
         web_result: dict[str, Any] = {}
-        if os.environ.get("AT14_WEB") == "1":
+        if os.environ.get("AT14_WEB", "1") == "1":
             tunnel_port = int(os.environ.get("AT14_WEB_PORT", "18088"))
             start_tunnel(guest.client.get_transport(), tunnel_port, "127.0.0.1", 8088)
-            request_info = {
-                "url": f"http://127.0.0.1:{tunnel_port}/",
-                "username": "admin",
-                "password": ADMIN_PASSWORD,
-                "sandbox_id": sandbox_id,
-                "note": "真实浏览器经 SSH 隧道访问 Guest 内 gateway(8088)；结果写入 web-e2e-result.json",
-            }
-            save("web-e2e-request.json", request_info)
-            log(f"Web E2E 就绪：{request_info['url']}，等待 web-e2e-result.json")
-            marker = EVID / "web-e2e-result.json"
-            marker.unlink(missing_ok=True)
-            deadline = time.time() + int(os.environ.get("AT14_WEB_TIMEOUT", "900"))
-            while time.time() < deadline and not marker.is_file():
-                time.sleep(5)
-            if marker.is_file():
-                web_result = json.loads(marker.read_text(encoding="utf-8"))
+            completed = subprocess.run(
+                [os.environ.get("VVP_BROWSER_PYTHON", sys.executable), str(ROOT / "scripts/p6/browser_acceptance.py"),
+                 str(EVID), "web-e2e"],
+                env={**os.environ, "VVP_TEST_PAGE": f"http://127.0.0.1:{tunnel_port}/", "VVP_ADMIN_PASSWORD": ADMIN_PASSWORD},
+                timeout=180, check=False,
+            )
+            if completed.returncode == 0:
+                web_result = json.loads((EVID / "web-e2e-result.json").read_text(encoding="utf-8"))
             else:
-                web_result = {"status": "TIMEOUT", "detail": "未在超时内收到浏览器结果"}
+                web_result = {"status": "FAIL", "detail": "Browser test failed"}
             check("web_e2e", web_result.get("status") == "PASS", str(web_result.get("detail"))[:200])
     finally:
         if guest is not None:
@@ -917,13 +965,15 @@ def main() -> int:
             except Exception:
                 pass
 
-    deleted = client.delete(f"{API}/projects/{PROJECT_ID}/sandboxes/{sandbox_id}")
-    if deleted.status_code in {200, 202}:
-        wait_job(client, int(deleted.json().get("job_id") or 0), timeout=300)
-    final = client.get(f"{API}/projects/{PROJECT_ID}/sandboxes/{sandbox_id}").json()
-    save("cleanup.json", {"state": final.get("state"), "cleanup": final.get("cleanup_status")})
-    check("guest_removed", final.get("state") == "DELETED", f"state={final.get('state')}")
+        deleted = client.delete(f"{API}/projects/{PROJECT_ID}/sandboxes/{sandbox_id}")
+        if deleted.status_code in {200, 202}:
+            wait_job(client, int(deleted.json().get("job_id") or 0), timeout=300)
+        final = client.get(f"{API}/projects/{PROJECT_ID}/sandboxes/{sandbox_id}").json()
+        save("cleanup.json", {"state": final.get("state"), "cleanup": final.get("cleanup_status")})
+        check("guest_removed", final.get("state") == "DELETED", f"state={final.get('state')}")
 
+    check("mandatory_scenarios", all(CHECKS.get(k) for k in ("host_reboot_recovery", "web_e2e", "boot_id_changed"))
+          and bool(alt_ports) and offline_script["ok"])
     passed = sum(1 for value in CHECKS.values() if value)
     total = len(CHECKS)
     result = {

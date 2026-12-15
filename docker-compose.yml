@@ -9,8 +9,7 @@
 #
 # 安全约定：
 #   1. 所有密钥/密码必须由环境提供（${VAR:?...} 强制必填），仓库内不存在默认弱密码；
-#   2. 数据库只发布到 127.0.0.1；后端 8000 为了让网关（另一个容器）经 host.docker.internal 访问而发布，
-#      生产请用宿主防火墙把 8000 限制到 127.0.0.1 与 Docker 网段（详见 docs/DEPLOY.md）；
+#   2. 数据库、API、工作台与独立预览端口默认只发布到宿主回环，外部访问由可信 TLS 网关提供。
 #   3. 镜像为固定版本；离线部署先用 `docker save` 导出，目标机 `docker load` 导入（见 docs/DEPLOY.md）。
 #
 # 使用：
@@ -75,17 +74,20 @@ x-vvp-env: &vvp-env
   VVP_JOB_LOG_MAX_BYTES: ${VVP_JOB_LOG_MAX_BYTES:-33554432}
   # ---- 预览网关与沙箱入口
   VVP_PREVIEW_TOKEN_TTL_SECONDS: ${VVP_PREVIEW_TOKEN_TTL_SECONDS:-3600}
-  VVP_PREVIEW_PUBLIC_BASE: ${VVP_PREVIEW_PUBLIC_BASE:-http://127.0.0.1:8088}
+  VVP_PREVIEW_PUBLIC_BASE: ${VVP_PREVIEW_PUBLIC_BASE:-http://127.0.0.1:8089}
   # 容器内访问宿主 relay 端口：必须是宿主可达地址，默认走 host.docker.internal（进程解析可用）
   VVP_SANDBOX_SSH_HOST: ${VVP_SANDBOX_SSH_HOST:-host.docker.internal}
   # 预览上游给 nginx 变量转发，走 Docker DNS：Linux 宿主请填字面量 IP（如 vvp-net 网关），
   # host.docker.internal 只写 /etc/hosts，Docker DNS 不解析（offline-deploy.sh 会自动生成）
   VVP_PREVIEW_BACKEND_HOST: ${VVP_PREVIEW_BACKEND_HOST:-host.docker.internal}
   # ---- 执行节点与离线资产
+  VVP_TCG_TRUSTED_SHA256: ${VVP_TCG_TRUSTED_SHA256:-}
   VVP_AGENT_TIMEOUT_SECONDS: ${VVP_AGENT_TIMEOUT_SECONDS:-30}
   VVP_RUNTIME_ASSETS_DIR: ${VVP_RUNTIME_ASSETS_DIR:-/var/lib/vvp/bin}
   VVP_SCHEMAS_DIR: /schemas
-  VVP_COLLECTOR_BIN: /var/lib/vvp/bin/vvp-collector-linux-amd64
+  VVP_AGENT_CREATE_TIMEOUT_SECONDS: ${VVP_AGENT_CREATE_TIMEOUT_SECONDS:-1800}
+  VVP_REAP_INTERVAL_SECONDS: ${VVP_REAP_INTERVAL_SECONDS:-300}
+  VVP_DISK_ALERT_FREE_BYTES: ${VVP_DISK_ALERT_FREE_BYTES:-5368709120}
 
 x-vvp-logging: &vvp-logging
   driver: json-file
@@ -133,7 +135,7 @@ services:
   backend:
     <<: *vvp-backend-image
     restart: unless-stopped
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+    command: ["uvicorn", "app.main:app", "--no-access-log", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
     environment: *vvp-env
     depends_on:
       postgres:
@@ -141,8 +143,8 @@ services:
       migrate:
         condition: service_completed_successfully
     ports:
-      # 网关容器经 host.docker.internal 回连该端口；生产用防火墙限制来源（见 docs/DEPLOY.md）
-      - "${VVP_API_BIND:-0.0.0.0}:${VVP_API_PORT:-8000}:8000"
+      # 网关通过内部 DNS 访问 API，默认只在宿主回环提供诊断入口。
+      - "${VVP_API_BIND:-127.0.0.1}:${VVP_API_PORT:-8000}:8000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -162,6 +164,11 @@ services:
   worker:
     <<: *vvp-backend-image
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker_health"]
+      interval: 20s
+      timeout: 10s
+      retries: 4
     # 每个实例用 hostname 作为 worker_id，支持 docker compose up -d --scale worker=2
     command: ["sh", "-c", "exec python -m app.worker worker-$$(hostname)"]
     environment: *vvp-env
@@ -181,9 +188,15 @@ services:
 
   gateway:
     image: nginx:1.27-alpine
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 20s
+      timeout: 5s
+      retries: 4
     restart: unless-stopped
     ports:
-      - "${VVP_GATEWAY_PORT:-8088}:80"
+      - "${VVP_GATEWAY_BIND:-127.0.0.1}:${VVP_GATEWAY_PORT:-8088}:80"
+      - "${VVP_GATEWAY_BIND:-127.0.0.1}:${VVP_PREVIEW_PORT:-8089}:8089"
     volumes:
       - ./frontend/dist:/usr/share/nginx/html:ro
       - ./infra/nginx/workbench.conf:/etc/nginx/conf.d/default.conf:ro

@@ -60,6 +60,7 @@ command -v docker >/dev/null 2>&1 || die "缺少 docker 命令"
 running="$(docker inspect -f '{{.State.Running}}' "$PG_CONTAINER" 2>/dev/null || echo missing)"
 [ "$running" = "true" ] || die "PostgreSQL 容器 $PG_CONTAINER 未运行（docker ps 确认名字，或用 VVP_PG_CONTAINER 指定）"
 [ -d "$STORAGE_DIR" ] || die "制品存储目录不存在: $STORAGE_DIR（用 VVP_STORAGE_DIR 指定）"
+[[ "$KEEP" =~ ^[1-9][0-9]*$ ]] || die "备份保留数必须为正整数"
 mkdir -p "$BACKUP_ROOT"
 chmod 0700 "$BACKUP_ROOT"
 mkdir -p "$DEST"
@@ -89,7 +90,7 @@ git_commit="$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
 ok "PG=$pg_version alembic=$alembic_rev commit=${git_commit:0:12}"
 
 step "4. 制品存储目录"
-if tar -czf "$DEST/storage.tar.gz" -C "$(dirname "$STORAGE_DIR")" "$(basename "$STORAGE_DIR")" 2>"$DEST/storage.tar.err"; then
+if tar --exclude="$(basename "$STORAGE_DIR")/keys" -czf "$DEST/storage.tar.gz" -C "$(dirname "$STORAGE_DIR")" "$(basename "$STORAGE_DIR")" 2>"$DEST/storage.tar.err"; then
     ok "storage.tar.gz $(du -h "$DEST/storage.tar.gz" | awk '{print $1}')"
 else
     die "打包 $STORAGE_DIR 失败: $(head -2 "$DEST/storage.tar.err" | tr '\n' ' ')"

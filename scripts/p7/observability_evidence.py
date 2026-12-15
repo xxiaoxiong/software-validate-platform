@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -30,7 +31,7 @@ ROOT_API = API.rsplit("/api/", 1)[0]
 PROJECT_ID = int(os.environ.get("VVP_PROJECT_ID", "1"))
 TEMPLATE_ID = int(os.environ.get("VVP_TEMPLATE_ID", "2"))
 ADMIN_USER = os.environ.get("VVP_ADMIN_USER", "admin")
-ADMIN_PASSWORD = os.environ.get("VVP_ADMIN_PASSWORD", "Admin@Vvp2026")
+ADMIN_PASSWORD = os.environ["VVP_ADMIN_PASSWORD"]
 ROOT = Path(__file__).resolve().parents[2]
 EVID = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "artifacts/test-evidence/p7-05-observability")
 EVID.mkdir(parents=True, exist_ok=True)
@@ -107,13 +108,19 @@ def fetch_logs() -> dict[str, list[dict]]:
     parsed: dict[str, list[dict]] = {}
     for path in [API_LOG, *WORKER_LOGS]:
         rows: list[dict] = []
-        if path.exists():
+        if os.getenv("VVP_OBSERVE_DOCKER") == "1":
+            stream = subprocess.run(["docker", "logs", "--tail", "400", str(path)], check=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            tail = stream.stdout.decode("utf-8", errors="replace").splitlines()
+        elif path.exists():
             tail = path.read_text(encoding="utf-8", errors="replace").splitlines()[-400:]
-            for line in tail:
-                try:
-                    rows.append(json.loads(line))
-                except json.JSONDecodeError:
-                    rows.append({"__invalid__": line[:200]})
+        else:
+            raise FileNotFoundError(path)
+        for line in tail:
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                rows.append({"__invalid__": line[:200]})
         parsed[str(path)] = rows
     return parsed
 
@@ -200,7 +207,7 @@ def main() -> int:
     check(
         "api_log_has_duration",
         trace_row is not None and isinstance(trace_row.get("duration_ms"), int) and trace_row["duration_ms"] >= 0,
-        str(trace_row.get("duration_ms")),
+        str((trace_row or {}).get("duration_ms")),
     )
 
     worker_rows = [row for rows in logs.values() for row in rows if row.get("logger") == "app.worker"]
@@ -226,7 +233,7 @@ def main() -> int:
     if disk_template is None:
         resp = client.post(
             f"{API}/projects/{PROJECT_ID}/sandbox-templates",
-            json={"name": f"p7-obs-disk-{STAMP}", "os_image_id": 2, "backend": "kvm", "vcpu": 1, "memory_mb": 1024, "disk_gb": 200},
+            json={"name": f"p7-obs-disk-{STAMP}", "os_image_id": int(os.environ["VVP_IMAGE_ID"]), "backend": "kvm", "vcpu": 1, "memory_mb": 1024, "disk_gb": 200},
         )
         disk_template = resp.json() if resp.status_code < 400 else None
     if disk_template:
@@ -267,7 +274,7 @@ def main() -> int:
         "findings": FINDINGS,
         "artifacts": sorted(p.name for p in EVID.iterdir() if p.is_file()),
     }
-    FINDINGS.append("日志文件使用 RotatingFileHandler（默认 32MiB × 5 个备份，可用 VVP_LOG_MAX_BYTES 调整）；JSON 行可直接接入 Loki/ELK。")
+    FINDINGS.append("日志轮转取决于运行环境，Compose 由 json-file 配置限制。")
     FINDINGS.append("/metrics 为纯文本 Prometheus 格式，未引入客户端库；存储对象大小每次抓取遍历 storage_root，大规模制品场景需改为增量统计。")
     save("result.json", result)
     log(f"P7-05 完成：{passed}/{total} 通过，状态 {result['status']}")

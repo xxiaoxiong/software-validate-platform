@@ -27,7 +27,7 @@ API = os.environ.get("VVP_API_BASE", "http://127.0.0.1:8000/api/v1")
 PROJECT_ID = int(os.environ.get("VVP_PROJECT_ID", "1"))
 TEMPLATE_ID = int(os.environ.get("VVP_TEMPLATE_ID", "2"))
 ADMIN_USER = os.environ.get("VVP_ADMIN_USER", "admin")
-ADMIN_PASSWORD = os.environ.get("VVP_ADMIN_PASSWORD", "Admin@Vvp2026")
+ADMIN_PASSWORD = os.environ["VVP_ADMIN_PASSWORD"]
 ROOT = Path(__file__).resolve().parents[2]
 EVID = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "artifacts/test-evidence/p8-acceptance")
 EVID.mkdir(parents=True, exist_ok=True)
@@ -180,7 +180,7 @@ def main() -> int:
     body = download.content
     digest = hashlib.sha256(body).hexdigest()
     html = body.decode("utf-8", errors="replace")
-    save("report-download.html", html)
+    (EVID / "report-download.html").write_bytes(body)
     save(
         "report-download.json",
         {

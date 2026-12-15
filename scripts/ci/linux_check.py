@@ -15,7 +15,6 @@ import argparse
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,9 +55,11 @@ def ensure_wheels(wheels: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-lint", action="store_true")
-    parser.add_argument("--wheels", default=str(Path(tempfile.gettempdir()) / "vvp-wheels"))
+    parser.add_argument("--wheels", default=str(ROOT / "artifacts/work/vvp-wheels"))
     args = parser.parse_args()
 
+    if not TEST_DB.split("?", 1)[0].endswith("/vvp_test"):
+        raise ValueError("requires dedicated vvp_test")
     wheels = Path(args.wheels)
     ensure_wheels(wheels)
     EVID.mkdir(parents=True, exist_ok=True)
@@ -67,7 +68,7 @@ def main() -> int:
     if not args.no_lint:
         install += " " + " ".join(RUFF_PKG)
     steps = [
-        "set -o pipefail",
+        "set -eo pipefail",
         "uname -a > /evidence/env.txt",
         "python -V >> /evidence/env.txt",
         f"{install} >> /evidence/env.txt 2>&1",
@@ -85,6 +86,7 @@ def main() -> int:
         "--entrypoint",
         "bash",
         "--add-host=host.docker.internal:host-gateway",
+        "--network", os.getenv("VVP_CHECK_NETWORK", "bridge"),
         "-v",
         f"{ROOT}:/repo:ro",
         "-v",
@@ -94,13 +96,13 @@ def main() -> int:
         "-w",
         "/repo/backend",
         "-e",
-        f"VVP_TEST_DATABASE_URL={TEST_DB}",
+        "VVP_TEST_DATABASE_URL",
         IMAGE,
         "-lc",
         "; ".join(steps),
     ]
     print("==> Linux 容器内运行 pytest" + ("" if args.no_lint else " + ruff"))
-    result = subprocess.run(cmd)
+    result = subprocess.run(cmd, env={**os.environ, "VVP_TEST_DATABASE_URL": TEST_DB}, check=False)
     print(f"==> 证据已写入 {EVID}")
     return result.returncode
 

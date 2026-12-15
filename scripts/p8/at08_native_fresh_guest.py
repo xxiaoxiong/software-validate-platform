@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -39,14 +40,11 @@ RULES = [
         "fidelity": "EXACT",
     }
 ]
-APP_PY = b"""#!/usr/bin/env python3
-import sys
-print("vvp native demo app")
-sys.exit(0)
-"""
+APP_PY = (ROOT / "fixtures/smoke/app.py").read_bytes()
+
 UNIT_TEMPLATE = (
     "[Unit]\\nDescription=VVP demo http\\nAfter=network.target\\n"
-    "[Service]\\nType=simple\\nExecStart=/usr/bin/python3 -m http.server {port} --directory /opt/vvp-app\\n"
+    "[Service]\\nUser=vvp\\nType=simple\\nExecStart=/usr/bin/python3 /opt/vvp-app/app.py {port}\\n"
     "Restart=no\\n[Install]\\nWantedBy=multi-user.target\\n"
 )
 
@@ -106,7 +104,7 @@ def upload_artifact(client: httpx.Client, pid: int, content: bytes, version_id: 
 def main() -> int:
     log(f"AT-08 全新 Guest 原生部署开始，证据目录={EVID}")
     client = httpx.Client(timeout=600)
-    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"})
+    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]})
     login.raise_for_status()
     client.headers.update({"Authorization": f"Bearer {login.json()['access_token']}"})
     pid = next(p["id"] for p in client.get(f"{API}/projects").json() if p["key"] == PROJECT_KEY)
@@ -123,7 +121,7 @@ def main() -> int:
     artifact = upload_artifact(client, pid, APP_PY, version["id"])
     log(f"制品 id={artifact['id']} sha={artifact['sha256'][:12]}")
 
-    reference = ROOT / "artifacts/test-evidence/p0-08-ubuntu2204/guest-environment-report.json"
+    reference = ROOT / "artifacts/test-evidence/p0-02-kvm-v3/guest-environment-report.json"
     snapshot = client.post(
         f"{API}/projects/{pid}/environment-reports/import",
         files={"file": (reference.name, reference.read_bytes(), "application/json")},
@@ -162,7 +160,7 @@ def main() -> int:
     unit_ok = UNIT_TEMPLATE.format(port=18080).replace("\\n", "\n")
     spec = {
         "steps": [
-            {"name": "install-files", "command": "sudo mkdir -p /opt/vvp-app && sudo cp /opt/vvp-artifacts/app.py /opt/vvp-app/app.py"},
+            {"name": "install-files", "command": "sudo install -d -o vvp -g vvp /opt/vvp-app && sudo cp /opt/vvp-artifacts/app.py /opt/vvp-app/app.py"},
             {
                 "name": "write-unit",
                 "command": "printf '%b' " + json.dumps(unit_ok) + " | sudo tee /etc/systemd/system/vvp-demo.service >/dev/null && sudo systemctl daemon-reload",
@@ -225,6 +223,16 @@ def main() -> int:
     history = client.get(f"{API}/projects/{pid}/deployment-runs/{run_id}").json()
     log(f"部署运行 id={run_id} drift={(history.get('drift') or {}).get('status')}")
 
+    grant = client.post(f"{API}/projects/{pid}/sandboxes/{sandbox_id}/preview-sessions", json={"port": 18080}).raise_for_status().json()
+    try:
+        browser = subprocess.run(
+            [os.environ.get("VVP_BROWSER_PYTHON", sys.executable), str(ROOT / "scripts/p6/browser_acceptance.py"), str(EVID), "preview"],
+            env={**os.environ, "VVP_TEST_PAGE": grant["url"]}, timeout=100, check=False,
+        )
+        check("preview_browser_persistence", browser.returncode == 0)
+    finally:
+        client.delete(f"{API}/projects/{pid}/preview-sessions/{grant['id']}").raise_for_status()
+    check("preview_revoked", httpx.get(grant["url"]).status_code == 403)
     deleted = client.delete(f"{API}/projects/{pid}/sandboxes/{sandbox_id}")
     if deleted.status_code in {200, 202}:
         wait_job(client, int(deleted.json().get("job_id") or 0), timeout=300)

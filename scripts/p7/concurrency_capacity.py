@@ -23,7 +23,7 @@ import httpx
 API = os.environ.get("VVP_API_BASE", "http://127.0.0.1:8000/api/v1")
 PROJECT_ID = int(os.environ.get("VVP_PROJECT_ID", "1"))
 ADMIN_USER = os.environ.get("VVP_ADMIN_USER", "admin")
-ADMIN_PASSWORD = os.environ.get("VVP_ADMIN_PASSWORD", "Admin@Vvp2026")
+ADMIN_PASSWORD = os.environ["VVP_ADMIN_PASSWORD"]
 NODE_ID = int(os.environ.get("VVP_NODE_ID", "2"))
 CONTAINER = os.environ.get("VVP_NODE_CONTAINER", "vvp-lab-node")
 ROOT = Path(__file__).resolve().parents[2]
@@ -111,7 +111,7 @@ def create_template(client: httpx.Client, vcpu: int, memory_mb: int, disk_gb: in
         f"{API}/projects/{PROJECT_ID}/sandbox-templates",
         json={
             "name": f"p7-conc-{label}-{STAMP}",
-            "os_image_id": 2,
+            "os_image_id": int(os.environ["VVP_IMAGE_ID"]),
             "backend": "kvm",
             "vcpu": vcpu,
             "memory_mb": memory_mb,
@@ -276,6 +276,7 @@ def run_quota_rejection(client: httpx.Client, template_id: int) -> None:
 
 
 def main() -> int:
+    started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     TIMELINE.write_text("", encoding="utf-8")
     log(f"P7-04 开始，证据目录={EVID}")
     client = login()
@@ -304,15 +305,15 @@ def main() -> int:
     total = len(CHECKS)
     result = {
         "task": "P7-04",
-        "status": "PASS" if passed == total else "FAIL",
-        "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "environment": {"node": "vvp-lab-node（WSL2 嵌套虚拟化）", "container": CONTAINER},
+        "status": "PASS" if total and not only and passed == total else "FAIL",
+        "started_at": started, "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "environment": {"node": "本轮指定的 Linux 容器节点", "container": CONTAINER},
         "checks": CHECKS,
         "summary": {"total": total, "passed": passed, "failed": total - passed},
         "findings": FINDINGS,
         "artifacts": sorted(p.name for p in EVID.iterdir() if p.is_file()),
     }
-    FINDINGS.append("ARM64 TCG 并发未测：单实例启动已由 P0-04 实测（90s 拿 IP/154s SSH），并发 TCG 在共享开发机风险高，标记 BLOCKED。")
+    FINDINGS.append("ARM64 TCG 并发未测：单实例启动见 P0-04，并发 TCG 在共享开发机风险高，标记 BLOCKED。")
     FINDINGS.append("节点内存峰值取 docker stats 采样（每任务完成时采样一次），不是秒级监控峰值；生产环境应以 Prometheus 采集。")
     save("result.json", result)
     log(f"P7-04 完成：{passed}/{total} 通过，状态 {result['status']}")

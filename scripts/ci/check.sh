@@ -8,7 +8,7 @@ PYTHON="${PYTHON:-python3}"
 step() { echo "==> $1"; }
 
 step "ruff 静态检查"
-"$PYTHON" -m ruff check backend/app backend/tests scripts
+"$PYTHON" -m ruff check --config backend/pyproject.toml backend/app backend/tests scripts
 
 step "pytest"
 (cd "$ROOT/backend" && PYTHONPATH=. "$PYTHON" -m pytest -q)

@@ -32,7 +32,7 @@ import httpx
 API = os.environ.get("VVP_API_BASE", "http://127.0.0.1:8000/api/v1")
 PROJECT_KEY = os.environ.get("VVP_PROJECT_KEY", "demo")
 ADMIN_USER = os.environ.get("VVP_ADMIN_USER", "admin")
-ADMIN_PASSWORD = os.environ.get("VVP_ADMIN_PASSWORD", "Admin@Vvp2026")
+ADMIN_PASSWORD = os.environ["VVP_ADMIN_PASSWORD"]
 ROOT = Path(__file__).resolve().parents[2]
 EVID = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "artifacts/test-evidence/p7-01-security")
 EVID.mkdir(parents=True, exist_ok=True)

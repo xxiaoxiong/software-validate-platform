@@ -42,7 +42,7 @@ API = API_BASE + "/api/v1"
 OLD_IMAGE = os.environ.get("VVP_DRILL_OLD_IMAGE", "vvp/platform-backend:1.0.0")
 NEW_IMAGE = os.environ.get("VVP_DRILL_NEW_IMAGE", "vvp/platform-backend:1.0.1")
 ADMIN_USER = "admin"
-ADMIN_PASS = "Admin@Vvp2026"
+ADMIN_PASS = os.environ["VVP_ADMIN_PASSWORD"]
 
 CHECKS: dict[str, bool] = {}
 NOTES: dict[str, str] = {}

@@ -11,7 +11,7 @@
   VVP_SOAK_WORKERS（可选，逗号分隔的期望 worker_id，如 worker-a,worker-b；不设则要求至少 1 个在线）
   VVP_SOAK_CONTAINERS（可选，逗号分隔的容器名，默认 vvp-pg,vvp-workbench,vvp-lab-node；不存在则跳过）
   VVP_SOAK_EVID（证据目录，默认 artifacts/test-evidence/p7-soak）
-  VVP_SOAK_USER / VVP_SOAK_PASSWORD（默认 admin / Admin@Vvp2026）
+  VVP_SOAK_USER / VVP_SOAK_PASSWORD（默认 admin / 读取 VVP_ADMIN_PASSWORD）
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ EXPECTED_WORKERS = [w.strip() for w in os.environ.get("VVP_SOAK_WORKERS", "").sp
 CONTAINERS_ENV = os.environ.get("VVP_SOAK_CONTAINERS", "").strip()
 CONTAINERS = [c.strip() for c in (CONTAINERS_ENV or "vvp-pg,vvp-workbench,vvp-lab-node").split(",") if c.strip()]
 USERNAME = os.environ.get("VVP_SOAK_USER", "admin")
-PASSWORD = os.environ.get("VVP_SOAK_PASSWORD", "Admin@Vvp2026")
+PASSWORD = os.environ.get("VVP_SOAK_PASSWORD", os.environ["VVP_ADMIN_PASSWORD"])
 
 METRIC_RE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+([0-9eE.+-]+)\s*$")
 LABEL_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
