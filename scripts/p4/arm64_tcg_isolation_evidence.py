@@ -115,7 +115,7 @@ def main() -> int:
     log(f"API={API} 证据目录={EVID}")
 
     client = httpx.Client(timeout=180)
-    token = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"}).json()["access_token"]
+    token = client.post(f"{API}/auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]}).json()["access_token"]
     client.headers.update({"Authorization": f"Bearer {token}"})
     pid = next(p["id"] for p in client.get(f"{API}/projects").json() if p["key"] == PROJECT_KEY)
     node = next(n for n in client.get(f"{API}/execution-nodes").json() if n["name"] == "lab-node-1")

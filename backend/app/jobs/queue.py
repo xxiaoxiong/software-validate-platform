@@ -9,13 +9,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Job, JobAttempt, JobEvent, utcnow
+from app.models import DeploymentRun, Job, JobAttempt, JobEvent, utcnow
 
 logger = logging.getLogger("app.jobs")
 
 ACTIVE_STATUSES = ("CLAIMED", "RUNNING")
 # 有不可回滚的 Guest 内副作用：失败后不自动重跑，避免在脏现场上产生错误结论。
-NON_RETRYABLE_TYPES = {"deployment.execute"}
+NON_RETRYABLE_TYPES = {"deployment.execute", "sandbox.create", "sandbox.reset", "sandbox.start"}
 
 
 def _now() -> dt.datetime:
@@ -37,6 +37,10 @@ def enqueue(
     """创建任务；相同幂等键返回既有任务，避免重复副作用。"""
     settings = get_settings()
     if idempotency_key:
+        import hashlib
+
+        digest = hashlib.sha256(f"{project_id}:{type}:{idempotency_key}".encode()).hexdigest()
+        idempotency_key = f"p{project_id}:{digest}"
         existing = session.scalar(select(Job).where(Job.idempotency_key == idempotency_key))
         if existing is not None:
             return existing, False
@@ -107,7 +111,7 @@ def claim_next(session: Session, worker_id: str) -> Job | None:
         session.rollback()
         return None
     job_id = row[0]
-    job = session.get(Job, job_id)
+    job = session.get(Job, job_id, populate_existing=True)
     assert job is not None
     session.add(
         JobAttempt(
@@ -144,6 +148,7 @@ def heartbeat(session: Session, job: Job, *, fencing_token: int, stage: str = ""
         .where(
             Job.id == job.id,
             Job.fencing_token == fencing_token,
+            Job.lease_expires_at > _now(),
             Job.status.in_(("CLAIMED", "RUNNING", "CANCEL_REQUESTED")),
         )
         .values(**values)
@@ -155,7 +160,7 @@ def heartbeat(session: Session, job: Job, *, fencing_token: int, stage: str = ""
 def start_running(session: Session, job: Job, fencing_token: int, stage: str = "") -> bool:
     result = session.execute(
         update(Job)
-        .where(Job.id == job.id, Job.fencing_token == fencing_token, Job.status == "CLAIMED")
+        .where(Job.id == job.id, Job.fencing_token == fencing_token, Job.status == "CLAIMED", Job.lease_expires_at > _now())
         .values(status="RUNNING", stage=stage, heartbeat_at=_now())
     )
     session.commit()
@@ -193,7 +198,9 @@ def finish(
     if status == "SUCCEEDED":
         values["progress"] = 100
     res = session.execute(
-        update(Job).where(Job.id == job.id, Job.fencing_token == fencing_token).values(**values)
+        update(Job).where(Job.id == job.id, Job.fencing_token == fencing_token,
+                          Job.status.in_(("RUNNING", "CLAIMED", "CANCEL_REQUESTED") if status == "CANCELLED" else ACTIVE_STATUSES),
+                          Job.lease_expires_at > _now()).values(**values)
     )
     if res.rowcount != 1:
         session.rollback()
@@ -222,7 +229,8 @@ def requeue_after_failure(
         return finish(session, job, fencing_token=fencing_token, status="FAILED", error=error)
     res = session.execute(
         update(Job)
-        .where(Job.id == job.id, Job.fencing_token == fencing_token)
+        .where(Job.id == job.id, Job.fencing_token == fencing_token,
+               Job.status.in_(ACTIVE_STATUSES), Job.lease_expires_at > _now())
         .values(
             status="QUEUED",
             lease_owner="",
@@ -234,6 +242,8 @@ def requeue_after_failure(
     if res.rowcount != 1:
         session.rollback()
         return False
+    session.execute(update(JobAttempt).where(JobAttempt.job_id == job.id, JobAttempt.fencing_token == fencing_token)
+                    .values(status="FAILED", finished_at=_now(), error=error))
     append_event(session, job, "retry", error.get("message", "任务失败，准备重试"), {"attempt": job.attempts})
     session.commit()
     logger.warning("job.requeued", extra={"job_type": job.type, "status": "QUEUED", "job_id": job.id})
@@ -241,64 +251,44 @@ def requeue_after_failure(
 
 
 def recover_expired_leases(session: Session) -> int:
-    """回收过期租约：超过租约且无心跳的任务进入人工恢复或重新排队。"""
+    """并发回收立即废止旧令牌，副作用未确认的任务留待对账。"""
     now = _now()
     jobs = session.scalars(
         select(Job).where(
             Job.status.in_(("CLAIMED", "RUNNING", "CANCEL_REQUESTED")),
-            Job.lease_expires_at.is_not(None),
             Job.lease_expires_at < now,
-        )
+        ).with_for_update(skip_locked=True)
     ).all()
-    recovered = 0
     for job in jobs:
-        if job.cancel_requested:
-            # 取消请求已经落库但 Worker 在终态前死亡：直接收敛到 CANCELLED，不能永久卡在 CANCEL_REQUESTED。
-            job.status = "CANCELLED"
-            job.finished_at = now
-            job.lease_expires_at = None
-            job.error = {"error_code": "CANCELLED", "message": "用户取消（租约到期时回收）"}
-            job.updated_at = now
-            job.event_seq += 1
-            session.add(JobEvent(job_id=job.id, seq=job.event_seq, type="cancelled", message="租约到期回收为 CANCELLED"))
-            session.add(
-                JobAttempt(
-                    job_id=job.id,
-                    attempt_no=job.attempts,
-                    worker_id=job.lease_owner or "unknown",
-                    fencing_token=job.fencing_token,
-                    status="CANCELLED",
-                )
-            )
-            recovered += 1
-            continue
-        if job.attempts >= job.max_attempts:
+        old_token = job.fencing_token
+        unsafe = job.type in NON_RETRYABLE_TYPES and job.status != "CLAIMED"
+        if unsafe or (not job.cancel_requested and job.attempts >= job.max_attempts):
             job.status = "NEEDS_MANUAL_RECOVERY"
-            job.error = {
-                "error_code": "LEASE_EXPIRED",
-                "message": "Worker 租约过期且已达最大尝试次数，需人工确认真实执行状态",
-            }
+            message = "租约过期，需核对真实副作用与实例状态，禁止自动重放"
+        elif job.cancel_requested:
+            job.status = "CANCELLED"
+            message = "取消期间租约到期"
         else:
             job.status = "QUEUED"
-            job.lease_owner = ""
-            job.lease_expires_at = None
-            job.error = {"error_code": "LEASE_EXPIRED", "message": "Worker 租约过期，任务重新排队"}
+            message = "租约过期，可重试操作重新排队"
+        job.fencing_token += 1
+        job.lease_owner = ""
+        job.lease_expires_at = None
         job.updated_at = now
-        job.event_seq += 1
-        session.add(
-            JobEvent(job_id=job.id, seq=job.event_seq, type="lease_recovered", message=job.status)
-        )
-        session.add(
-            JobAttempt(
-                job_id=job.id,
-                attempt_no=job.attempts,
-                worker_id=job.lease_owner or "unknown",
-                fencing_token=job.fencing_token,
-                status="LEASE_EXPIRED",
+        job.finished_at = None if job.status == "QUEUED" else now
+        job.error = {"error_code": "LEASE_EXPIRED", "message": message}
+        if job.type == "deployment.execute" and job.status != "QUEUED":
+            session.execute(
+                update(DeploymentRun).where(
+                    DeploymentRun.job_id == job.id, DeploymentRun.state.in_(("QUEUED", "RUNNING"))
+                ).values(state="UNKNOWN" if unsafe else job.status, finished_at=now)
             )
+        session.execute(
+            update(JobAttempt).where(JobAttempt.job_id == job.id, JobAttempt.fencing_token == old_token)
+            .values(status="LEASE_EXPIRED", finished_at=now, error=job.error)
         )
-        recovered += 1
+        append_event(session, job, "lease_recovered", message, {"status": job.status, "old_token": old_token})
     session.commit()
-    if recovered:
+    if jobs:
         logger.warning("jobs.leases_recovered", extra={"status": "RECOVERED", "event": "lease_recovered"})
-    return recovered
+    return len(jobs)

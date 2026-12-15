@@ -4,8 +4,10 @@ QEMU Guest Agent 仅作为辅助；没有 Agent 时使用 SSH 与 relay 端口�
 """
 from __future__ import annotations
 
+import base64
 import io
 import os
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +54,40 @@ def private_key_path(sandbox_id: int, rel: str | None = None) -> Path:
     return storage.object_path(rel or f"keys/sandbox-{sandbox_id}/id_ed25519")
 
 
+def pin_host_key(client: paramiko.SSHClient, host: str, port: int, public_key: str) -> None:
+    """只接受从创建实例的受信 Agent 通道得到的公钥。旧实例须重建。"""
+    try:
+        kind, data, *_ = public_key.split()
+        if kind != "ssh-ed25519":
+            raise ValueError(kind)
+        key = paramiko.Ed25519Key(data=base64.b64decode(data, validate=True))
+    except (ValueError, paramiko.SSHException, EOFError) as exc:
+        raise ApiError("SSH_HOST_KEY_REQUIRED", "缺少有效实例主机公钥，请核对 Agent 版本并重建实例", status_code=409) from exc
+    client.get_host_keys().add(host if port == 22 else f"[{host}]:{port}", kind, key)
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+
+
+def _check_remote_file(sftp: paramiko.SFTPClient, path: str, *, directory: bool = False) -> None:
+    """Reject indirect paths and devices on Guest file endpoints before data transfer."""
+    current = ""
+    components = path.strip("/").split("/")
+    for idx, part in enumerate(components):
+        if part in {"", ".", ".."}:
+            raise ApiError("INVALID_PATH", "非法文件路径", status_code=400)
+        current += "/" + part
+        try:
+            attr = sftp.lstat(current)
+        except FileNotFoundError:
+            return
+        mode = attr.st_mode or 0
+        if directory or idx < len(components) - 1:
+            safe = stat.S_ISDIR(mode)
+        else:
+            safe = stat.S_ISREG(mode)
+        if not safe:
+            raise ApiError("FORBIDDEN_PATH", "文件接口禁止符号链接和特殊设备", status_code=403)
+
+
 class GuestConnector:
     def __init__(
         self,
@@ -60,18 +96,20 @@ class GuestConnector:
         port: int,
         username: str,
         key_path: Path,
+        host_public_key: str,
         timeout: float = 20.0,
     ) -> None:
         self.host = host
         self.port = port
         self.username = username
         self.key_path = key_path
+        self.host_public_key = host_public_key
         self.settings = get_settings()
         self._client: paramiko.SSHClient | None = None
 
     def _connect(self) -> paramiko.SSHClient:
         client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        pin_host_key(client, self.host, self.port, self.host_public_key)
         key = paramiko.Ed25519Key.from_private_key_file(str(self.key_path))
         client.connect(
             hostname=self.host,
@@ -102,9 +140,30 @@ class GuestConnector:
             command = f"sudo -n bash -lc {_shell_quote(command)}"
         started = time.time()
         stdin, stdout, stderr = client.exec_command(command, timeout=timeout, get_pty=False)
-        out = stdout.read()
-        err = stderr.read()
-        exit_code = stdout.channel.recv_exit_status()
+        channel = stdout.channel
+        out, err = bytearray(), bytearray()
+        limit = get_settings().job_log_max_bytes
+        stdin.channel.shutdown_write()
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Guest 执行超过 {timeout}s，需核对实际进程状态")
+                if channel.recv_ready():
+                    out.extend(channel.recv(65536))
+                if channel.recv_stderr_ready():
+                    err.extend(channel.recv_stderr(65536))
+                if len(out) + len(err) > limit:
+                    raise ApiError("OUTPUT_LIMIT", "Guest 命令输出超过上限，需核对实际进程状态", status_code=413)
+                if not channel.recv_ready() and not channel.recv_stderr_ready():
+                    if channel.exit_status_ready():
+                        if channel.recv_ready() or channel.recv_stderr_ready():
+                            continue
+                        break
+                    time.sleep(0.02)
+            exit_code = channel.recv_exit_status()
+        finally:
+            channel.close()
         return CommandResult(
             exit_code=exit_code,
             stdout=out.decode("utf-8", "replace"),
@@ -116,6 +175,7 @@ class GuestConnector:
         client = self._client or self._connect()
         sftp = client.open_sftp()
         try:
+            _check_remote_file(sftp, remote_path)
             sftp.put(str(local_path), remote_path)
             sftp.chmod(remote_path, 0o755)
         finally:
@@ -125,6 +185,7 @@ class GuestConnector:
         client = self._client or self._connect()
         sftp = client.open_sftp()
         try:
+            _check_remote_file(sftp, remote_path)
             with sftp.open(remote_path, "wb") as fh:
                 fh.write(data)
             sftp.chmod(remote_path, mode)
@@ -145,11 +206,14 @@ class GuestConnector:
         sftp = client.open_sftp()
         buf = io.BytesIO()
         try:
+            _check_remote_file(sftp, remote_path)
             with sftp.open(remote_path, "rb") as fh:
                 while True:
                     chunk = fh.read(65536)
                     if not chunk:
                         break
+                    if buf.tell() + len(chunk) > 64 * 1024 * 1024:
+                        raise ApiError("FILE_TOO_LARGE", "下载超过 64MiB 上限", status_code=413)
                     buf.write(chunk)
         finally:
             sftp.close()
@@ -159,6 +223,7 @@ class GuestConnector:
         client = self._client or self._connect()
         sftp = client.open_sftp()
         try:
+            _check_remote_file(sftp, path, directory=True)
             entries = []
             for attr in sftp.listdir_attr(path):
                 entries.append(
@@ -179,6 +244,7 @@ class GuestConnector:
         client = self._client or self._connect()
         sftp = client.open_sftp()
         try:
+            _check_remote_file(sftp, path)
             with sftp.open(path, "rb") as fh:
                 data = fh.read(max_bytes + 1)
             if len(data) > max_bytes:
@@ -191,6 +257,7 @@ class GuestConnector:
         client = self._client or self._connect()
         sftp = client.open_sftp()
         try:
+            _check_remote_file(sftp, path)
             with sftp.open(path, "w") as fh:
                 fh.write(content)
         finally:
@@ -200,6 +267,7 @@ class GuestConnector:
         client = self._client or self._connect()
         sftp = client.open_sftp()
         try:
+            _check_remote_file(sftp, path, directory=True)
             parts = [p for p in path.strip("/").split("/") if p]
             current = ""
             for part in parts:

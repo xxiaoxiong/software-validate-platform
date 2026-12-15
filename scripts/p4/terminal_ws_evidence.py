@@ -97,7 +97,7 @@ def main() -> int:
     TIMELINE.write_text("", encoding="utf-8")
     log(f"API={API} WS={WS_BASE} 证据目录={EVID}")
     client = httpx.Client(timeout=120)
-    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"})
+    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]})
     login.raise_for_status()
     token = login.json()["access_token"]
     client.headers.update({"Authorization": f"Bearer {token}"})

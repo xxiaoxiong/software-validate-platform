@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import os
+
 import json
 import time
 from pathlib import Path
@@ -61,7 +63,7 @@ def action(client: httpx.Client, pid: int, sandbox_id: int, verb: str, label: st
 def main() -> int:
     TIMELINE.write_text("", encoding="utf-8")
     client = httpx.Client(timeout=120)
-    token = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"}).json()["access_token"]
+    token = client.post(f"{API}/auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]}).json()["access_token"]
     client.headers.update({"Authorization": f"Bearer {token}"})
     pid = next(p["id"] for p in client.get(f"{API}/projects").json() if p["key"] == "demo")
     template = next(t for t in client.get(f"{API}/projects/{pid}/sandbox-templates").json() if t["name"] == "tcg-arm64-2c2g")

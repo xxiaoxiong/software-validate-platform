@@ -19,6 +19,8 @@ def cmd_init_db(_args: argparse.Namespace) -> int:
 
 
 def cmd_create_admin(args: argparse.Namespace) -> int:
+    if args.password_stdin:
+        args.password = sys.stdin.readline().rstrip("\r\n")
     if len(args.password) < 10:
         print("密码至少 10 位")
         return 2
@@ -63,7 +65,9 @@ def main() -> int:
 
     p_admin = sub.add_parser("create-admin", help="创建管理员")
     p_admin.add_argument("--username", required=True)
-    p_admin.add_argument("--password", required=True)
+    passwords = p_admin.add_mutually_exclusive_group(required=True)
+    passwords.add_argument("--password")
+    passwords.add_argument("--password-stdin", action="store_true")
     p_admin.set_defaults(func=cmd_create_admin)
 
     p_project = sub.add_parser("create-project", help="创建项目")

@@ -16,6 +16,8 @@ from app.models import (
     AcceptanceRecord,
     Artifact,
     CheckRun,
+    CompatibilityRun,
+    DeploymentContractVersion,
     DeploymentRecipe,
     DeploymentRun,
     Report,
@@ -57,6 +59,7 @@ def run_to_dict(run: DeploymentRun, *, include_steps: bool = False) -> dict[str,
         "recipe_id": run.recipe_id,
         "contract_version_id": run.contract_version_id,
         "plan_id": run.plan_id,
+        "snapshot_id": run.snapshot_id,
         "mode": run.mode,
         "state": run.state,
         "artifact_sha256": run.artifact_sha256,
@@ -88,7 +91,7 @@ def create_deployment_run(
     project_id: int, payload: DeploymentRunCreate, user: CurrentUser, session: DbSession
 ) -> dict[str, Any]:
     ensure_project_access(session, user, project_id, "delivery")
-    sandbox = session.get(Sandbox, payload.sandbox_id)
+    sandbox = session.get(Sandbox, payload.sandbox_id, with_for_update=True)
     if sandbox is None or sandbox.project_id != project_id:
         raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
     artifact = session.get(Artifact, payload.artifact_id)
@@ -97,13 +100,48 @@ def create_deployment_run(
     recipe = session.get(DeploymentRecipe, payload.recipe_id)
     if recipe is None or recipe.project_id != project_id:
         raise ApiError("NOT_FOUND", "部署配方不存在", status_code=404)
+    if sandbox.backend == "tcg":
+        from app.config import get_settings
+        from app.deps import require_admin
+        require_admin(user)
+        if recipe.created_by != user.id:
+            raise ApiError("TCG_RECIPE_DENIED", "仅允许管理员执行本人审核登记的配方", status_code=403)
+        get_settings().require_tcg_trust(artifact.sha256)
     if artifact.product_version_id != recipe.product_version_id:
         raise ApiError("INVALID_REQUEST", "制品与配方不属于同一产品版本", status_code=400)
-    plan = None
-    if payload.plan_id is not None:
-        plan = session.get(ReproductionPlan, payload.plan_id)
-        if plan is None or plan.project_id != project_id:
-            raise ApiError("NOT_FOUND", "复现计划不存在", status_code=404)
+    if artifact.deployment_mode and artifact.deployment_mode != recipe.mode:
+        raise ApiError("MODE_MISMATCH", "制品与配方部署方式不一致", status_code=409)
+    if payload.plan_id is not None and payload.plan_id != sandbox.plan_id:
+        raise ApiError("PLAN_MISMATCH", "必须使用创建当前沙箱的计划", status_code=409)
+    plan = session.get(ReproductionPlan, sandbox.plan_id) if sandbox.plan_id else None
+    compat = session.get(CompatibilityRun, plan.run_id) if plan else None
+    contract_id = payload.contract_version_id or (compat.contract_version_id if compat else None)
+    contract = session.get(DeploymentContractVersion, contract_id) if contract_id else None
+    if contract_id and (not contract or contract.project_id != project_id):
+        raise ApiError("NOT_FOUND", "契约不存在", status_code=404)
+    if contract and (contract.product_version_id != recipe.product_version_id or contract.state != "published"):
+        raise ApiError("CONTRACT_MISMATCH", "契约未发布或与产品版本不匹配", status_code=409)
+    if plan and (not compat or plan.project_id != project_id or compat.project_id != project_id
+                 or plan.product_version_id != recipe.product_version_id or plan.snapshot_id != compat.snapshot_id
+                 or compat.contract_version_id != contract_id or compat.artifact_id != artifact.id):
+        raise ApiError("PLAN_MISMATCH", "计划的项目、快照、版本、制品或契约与本次部署不匹配", status_code=409)
+    if not payload.diagnostic_mode:
+        if not plan or plan.state != "CONFIRMED" or not contract or not compat:
+            raise ApiError("PLAN_REQUIRED", "正式部署需要已确认计划及绑定制品的预检", status_code=409)
+        if (plan.plan or {}).get("blocking_reasons") or compat.summary.get("conclusion") not in {"PASS", "PASS_WITH_RISK"}:
+            raise ApiError("PRECHECK_BLOCKED", "关键阻断项或未知证据未解决", status_code=409)
+        if sandbox.repro_status not in {"VERIFIED", "DEGRADED"} or not (sandbox.detail or {}).get("guest_snapshot_id"):
+            raise ApiError("REPRO_GATE_BLOCKED", "缺少可部署的 Guest 实测结论", status_code=409)
+        if not (recipe.spec or {}).get("checks"):
+            raise ApiError("CHECKS_REQUIRED", "正式部署必须登记自动检查", status_code=409)
+    previous = session.scalar(select(DeploymentRun).where(
+        DeploymentRun.sandbox_id == sandbox.id, DeploymentRun.state.in_(("QUEUED", "RUNNING", "UNKNOWN"))
+    ))
+    if previous:
+        if (previous.state != "UNKNOWN" and previous.artifact_id == artifact.id and previous.recipe_id == recipe.id
+                and bool(previous.result.get("diagnostic_mode")) == payload.diagnostic_mode):
+            return {"deployment_run": run_to_dict(previous), "job_id": previous.job_id, "duplicate": True}
+        raise ApiError("DEPLOYMENT_CONFLICT", "沙箱已有活动或待恢复的部署", status_code=409)
     if sandbox.state != "RUNNING":
         raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，不能部署", status_code=409)
 
@@ -113,13 +151,16 @@ def create_deployment_run(
         product_version_id=recipe.product_version_id,
         artifact_id=artifact.id,
         recipe_id=recipe.id,
-        contract_version_id=payload.contract_version_id,
+        contract_version_id=contract_id,
         plan_id=plan.id if plan else sandbox.plan_id,
         snapshot_id=plan.snapshot_id if plan else None,
         mode=recipe.mode,
         state="QUEUED",
         artifact_sha256=artifact.sha256,
-        result={"diagnostic_mode": payload.diagnostic_mode},
+        result={"diagnostic_mode": payload.diagnostic_mode, "recipe_version": recipe.version,
+                "guest_snapshot_id": (sandbox.detail or {}).get("guest_snapshot_id"),
+                "reproduction": (sandbox.detail or {}).get("reproduction", {}),
+                "repro_status": sandbox.repro_status},
         created_by=user.id,
     )
     session.add(run)
@@ -209,6 +250,7 @@ def get_deployment_run(project_id: int, run_id: int, user: CurrentUser, session:
             "status": a.status,
             "note": a.note,
             "reviewer": a.reviewer_name,
+            "attachment_ref": a.attachment_ref,
             "created_at": a.created_at.isoformat(),
         }
         for a in acceptance
@@ -252,6 +294,10 @@ def submit_acceptance(
     run = session.get(DeploymentRun, run_id)
     if run is None or run.project_id != project_id:
         raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
+    if run.state in {"QUEUED", "RUNNING", "UNKNOWN"}:
+        raise ApiError("NOT_READY", "部署尚未结束或需要人工恢复", status_code=409)
+    if len({item.item.strip() for item in payload.items}) != len(payload.items) or any(not i.item.strip() for i in payload.items):
+        raise ApiError("INVALID_ACCEPTANCE", "验收项须非空且不重复", status_code=422)
     existing = {
         a.item
         for a in session.scalars(
@@ -377,6 +423,8 @@ def download_report(project_id: int, report_id: int, user: CurrentUser, session:
     path = storage.object_path(report.path)
     if not path.is_file():
         raise ApiError("NOT_FOUND", "报告文件缺失", status_code=404)
+    if storage.hash_file(report.path) != report.sha256:
+        raise ApiError("REPORT_CORRUPTED", "报告摘要与归档不一致", status_code=409)
     record_audit(session, action="report.download", user=user, project_id=project_id, object_type="report", object_id=report.id)
     session.commit()
     return FileResponse(path, media_type="text/html", filename=f"report-{report.id}-v{report.version}.html")

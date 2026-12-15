@@ -84,8 +84,8 @@ TEMPLATE = """<!DOCTYPE html>
 {% else %}<p>无差异记录或未绑定目标快照。</p>{% endif %}
 
 <h2>7. 部署步骤</h2>
-<table><tr><th>#</th><th>步骤</th><th>退出码</th><th>状态</th><th>耗时(s)</th></tr>
-{% for s in report.steps %}<tr><td>{{ s.seq }}</td><td>{{ s.name }}</td><td>{{ s.exit_code }}</td><td>{{ s.status }}</td><td>{{ s.duration }}</td></tr>{% endfor %}
+<table><tr><th>#</th><th>步骤</th><th>退出码</th><th>状态</th><th>耗时(s)</th><th>日志与摘要</th></tr>
+{% for s in report.steps %}<tr><td>{{ s.seq }}</td><td>{{ s.name }}</td><td>{{ s.exit_code }}</td><td>{{ s.status }}</td><td>{{ s.duration }}</td><td>{{ s.log }}<br>{{ s.sha256 }}</td></tr>{% endfor %}
 </table>
 
 <h2>8. 自动检查</h2>
@@ -96,7 +96,7 @@ TEMPLATE = """<!DOCTYPE html>
 <h2>9. 人工验收</h2>
 {% if report.acceptance %}
 <table><tr><th>检查项</th><th>结果</th><th>验收人</th><th>备注</th></tr>
-{% for a in report.acceptance %}<tr><td>{{ a.item }}</td><td>{{ a.status }}</td><td>{{ a.reviewer }}</td><td>{{ a.note }}</td></tr>{% endfor %}
+{% for a in report.acceptance %}<tr><td>{{ a.item }}</td><td>{{ a.status }}</td><td>{{ a.reviewer }}</td><td>{{ a.note }} · {{ a.at }} · {{ a.attachment }}</td></tr>{% endfor %}
 </table>
 {% else %}<p>尚未完成人工验收，最终结论不得为无条件通过。</p>{% endif %}
 
@@ -123,7 +123,9 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
     customer_snapshot = session.get(EnvironmentSnapshot, run.snapshot_id) if run.snapshot_id else None
     template = session.get(SandboxTemplate, sandbox.template_id) if sandbox and sandbox.template_id else None
     image = session.get(OSImage, template.os_image_id) if template else None
-    guest_snapshot_id = ((sandbox.detail or {}).get("guest_snapshot_id") if sandbox else None)
+    bound = run.result or {}
+    guest_snapshot_id = bound.get("guest_snapshot_id")
+    repro_status = bound.get("repro_status", "UNVERIFIED")
     guest_snapshot = session.get(EnvironmentSnapshot, guest_snapshot_id) if guest_snapshot_id else None
     check_runs = session.scalars(
         select(CheckRun).where(CheckRun.deployment_run_id == run.id).order_by(CheckRun.id.desc())
@@ -136,13 +138,18 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
         select(DeploymentStep).where(DeploymentStep.run_id == run.id).order_by(DeploymentStep.seq)
     ).all()
 
-    repro = (sandbox.detail or {}).get("reproduction", {}) if sandbox else {}
+    repro = bound.get("reproduction", {})
     checks_summary = (latest_checks.summary if latest_checks else {}) or {}
     drift = run.drift or {"status": "UNKNOWN", "changes": [], "unexpected": []}
 
     acceptance_all_pass = bool(acceptance) and all(a.status == "PASS" for a in acceptance)
-    acceptance_done = bool(acceptance)
-    precheck = "PASS"
+    acceptance_done = bool(acceptance) and all(a.status in {"PASS", "FAIL"} for a in acceptance)
+    manual_failed = any(a.status == "FAIL" for a in acceptance)
+    checks_failed = any(i.status in {"FAIL", "ERROR"} for i in latest_checks.items) if latest_checks else False
+    checks_ok = bool(latest_checks and latest_checks.items and latest_checks.state == "SUCCEEDED"
+                     and len(latest_checks.items) == len((recipe.spec or {}).get("checks", []))
+                     and all(i.status == "PASS" for i in latest_checks.items)) if recipe else False
+    precheck = "UNKNOWN"
     if plan and plan.run_id:
         from app.models import CompatibilityRun
 
@@ -151,10 +158,10 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
 
     conclusions = [
         {"stage": "L1 静态预检", "result": precheck, "note": "静态通过仅代表预检，不等于部署通过"},
-        {"stage": "环境复现", "result": sandbox.repro_status if sandbox else "N/A", "note": "Guest 实测与客户目标比对结果"},
+        {"stage": "环境复现", "result": repro_status, "note": "Guest 实测与客户目标比对结果"},
         {"stage": "部署执行", "result": run.state, "note": "真实步骤与退出码见部署步骤"},
-        {"stage": "自动检查", "result": "PASS" if checks_summary.get("failed", 1) == 0 and checks_summary else "FAIL", "note": str(checks_summary)},
-        {"stage": "人工验收", "result": "PASS" if acceptance_all_pass else ("INCOMPLETE" if not acceptance_done else "FAIL"), "note": f"{len(acceptance)} 条记录"},
+        {"stage": "自动检查", "result": "PASS" if checks_ok else ("FAIL" if checks_failed else "INCOMPLETE"), "note": str(checks_summary)},
+        {"stage": "人工验收", "result": "FAIL" if manual_failed else ("PASS" if acceptance_all_pass else "INCOMPLETE"), "note": f"{len(acceptance)} 条记录"},
     ]
 
     if run.state not in {"SUCCEEDED"}:
@@ -163,19 +170,29 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
     elif precheck == "BLOCKED":
         verdict = "FAILED"
         reason = "静态预检存在 BLOCKER 失败"
-    elif checks_summary.get("failed", 0):
+    elif checks_failed or checks_summary.get("failed", 0):
         verdict = "FAILED"
         reason = "自动检查存在失败项"
-    elif sandbox and sandbox.repro_status == "BLOCKED":
+    elif repro_status == "BLOCKED" or bound.get("guest_conclusion") == "BLOCKED":
         verdict = "FAILED"
         reason = "复现门禁被关键差异阻断"
+    elif manual_failed:
+        verdict, reason = "FAILED", "人工验收失败"
+    elif bound.get("diagnostic_mode"):
+        verdict, reason = "INCOMPLETE", "诊断任务不得签发目标合格结论"
+    elif not checks_ok or not customer_snapshot or not guest_snapshot or not contract or not plan:
+        verdict, reason = "INCOMPLETE", "客户、Guest、契约、计划或自动检查证据不完整"
+    elif (precheck not in {"PASS", "PASS_WITH_RISK"} or bound.get("guest_conclusion") not in {"PASS", "PASS_WITH_RISK"}
+          or repro_status not in {"VERIFIED", "DEGRADED"} or drift["status"] == "UNKNOWN"
+          or (plan.plan or {}).get("blocking_reasons")):
+        verdict, reason = "INCOMPLETE", "关键事实未复核或计划仍存在阻断"
     elif not acceptance_done:
         verdict = "INCOMPLETE"
         reason = "人工验收未完成，不能签发无条件通过"
     elif not acceptance_all_pass:
         verdict = "FAILED"
         reason = "人工验收存在失败项"
-    elif sandbox and sandbox.repro_status != "VERIFIED" or precheck != "PASS" or drift.get("unexpected"):
+    elif repro_status != "VERIFIED" or precheck != "PASS" or bound.get("guest_conclusion") != "PASS" or drift.get("status") != "STABLE" or drift.get("unexpected"):
         verdict = "CONDITIONAL"
         reason = "存在受控差异/静态风险/环境漂移，需人工复核"
     else:
@@ -201,16 +218,19 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
         "conclusions": conclusions,
         "environment": {
             "客户快照": f"{customer_snapshot.anonymous_host_alias} @ {customer_snapshot.collected_at.isoformat()}" if customer_snapshot else "未绑定",
+            "复现计划": run.plan_id,
+            "部署前 Guest 快照哈希": guest_snapshot.raw_sha256 if guest_snapshot else "",
+            "Guest 契约复核": bound.get("guest_conclusion", "UNKNOWN"),
             "客户报告哈希": customer_snapshot.raw_sha256 if customer_snapshot else "",
             "Guest 快照": f"#{guest_snapshot.id} {guest_snapshot.anonymous_host_alias}" if guest_snapshot else "未采集",
             "Guest OS": (guest_snapshot.summary or {}).get("key_facts", {}).get("os.id", {}).get("value", "") if guest_snapshot else "",
             "Guest 内核": (guest_snapshot.summary or {}).get("key_facts", {}).get("os.kernel_release", {}).get("value", "") if guest_snapshot else "",
-            "复现门禁": sandbox.repro_status if sandbox else "",
+            "复现门禁": repro_status,
         },
         "product": {
             "产品": f"{product.name} {version.version}" if product and version else "",
             "制品": f"{artifact.name} ({artifact.kind})" if artifact else "",
-            "制品 SHA-256": artifact.sha256 if artifact else "",
+            "制品 SHA-256": run.artifact_sha256,
             "制品架构": artifact.arch if artifact else "",
             "部署方式": run.mode,
             "配方": f"{recipe.name} v{recipe.version}" if recipe else "",
@@ -227,7 +247,7 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
         },
         "probes": probes,
         "reproduction": {
-            "status": sandbox.repro_status if sandbox else "UNVERIFIED",
+            "status": repro_status,
             "differences": repro.get("differences", []),
             "blocked": repro.get("blocked_facts", []),
             "unverified": repro.get("unverified_facts", []),
@@ -235,6 +255,8 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
         "steps": [
             {
                 "seq": s.seq,
+                "log": s.log_path,
+                "sha256": (s.detail or {}).get("log_sha256", ""),
                 "name": s.name,
                 "exit_code": s.exit_code,
                 "status": s.status,
@@ -247,7 +269,7 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
             for c in (latest_checks.items if latest_checks else [])
         ],
         "acceptance": [
-            {"item": a.item, "status": a.status, "reviewer": a.reviewer_name or a.reviewer_id, "note": a.note}
+            {"item": a.item, "status": a.status, "reviewer": a.reviewer_name or a.reviewer_id, "note": a.note, "at": a.updated_at.isoformat(), "attachment": a.attachment_ref}
             for a in acceptance
         ],
         "drift": drift,
@@ -259,17 +281,17 @@ def _extract_probes(snapshot: EnvironmentSnapshot | None) -> list[dict[str, Any]
     if snapshot is None:
         return []
 
-    # 允许在报告阶段查询，这里依赖调用方会话不可用，改为从 summary 提取
-    key_facts = (snapshot.summary or {}).get("key_facts", {})
     probes = []
-    for name, data in key_facts.items():
-        probes.append({"name": name, "advertised": data.get("value"), "probe": "见 Guest 快照", "note": data.get("status", "")})
+    for fact in snapshot.facts:
+        if fact.fact_key.startswith("cpu.instruction_probe.") and isinstance(fact.value, dict):
+            probes.append({"name": fact.fact_key.split(".")[-1], "advertised": fact.value.get("advertised"),
+                           "probe": fact.value.get("executed"), "note": fact.value.get("signal") or fact.value.get("instruction")})
     return probes
 
 
 def generate_report(deployment_run_id: int, *, created_by: int | None = None) -> dict[str, Any]:
     with SessionLocal() as session:
-        run = session.get(DeploymentRun, deployment_run_id)
+        run = session.get(DeploymentRun, deployment_run_id, with_for_update=True)
         if run is None:
             raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
         content = build_content(session, run)

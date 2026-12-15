@@ -5,11 +5,12 @@ import io
 import posixpath
 import re
 import uuid
+from urllib.parse import quote
 from typing import Any
 
 from fastapi import APIRouter, File, Form, Query, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from app.audit import record_audit
@@ -31,7 +32,6 @@ from app.models import (
     User,
     utcnow,
 )
-from app.sandbox.guest import private_key_path
 from app.sandbox.service import (
     _ssh_connector,  # noqa: PLC2701 - 复用同一连接策略
     allocate_preview_relay_port,
@@ -98,6 +98,7 @@ class FileWrite(BaseModel):
 
 
 class PreviewCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     port: int = Field(ge=1, le=65535)
     ttl_seconds: int = Field(default=3600, ge=60, le=86400)
 
@@ -182,9 +183,17 @@ def verify_image(
     image = session.get(OSImage, image_id)
     if image is None or image.project_id not in (None, project_id):
         raise ApiError("NOT_FOUND", "镜像不存在", status_code=404)
+    if image.project_id != project_id and user.role != "admin":
+        raise ApiError("FORBIDDEN", "仅管理员可确认公共镜像", status_code=403)
+    if not (image.source.strip() and image.license.strip() and re.fullmatch(r"[a-f0-9]{64}", image.sha256)):
+        raise ApiError("IMAGE_METADATA_REQUIRED", "验证前须登记来源、许可和 SHA-256", status_code=409)
+    if payload is None or not payload.evidence_ref.strip() or not all(
+        payload.checks.get(k) is True for k in ("boot", "ssh", "collector")
+    ):
+        raise ApiError("IMAGE_EVIDENCE_REQUIRED", "需提供启动、SSH、采集实测结果与证据路径", status_code=422)
     body = {"verified": True}
     image.verified = True
-    evidence = payload or ImageVerify()
+    evidence = payload
     image.verification = {
         "note": "人工确认：已在执行节点完成启动、SSH、采集器实测",
         **body,
@@ -325,6 +334,8 @@ def create_sandbox_endpoint(
     template = session.get(SandboxTemplate, payload.template_id)
     if template is None or template.project_id != project_id:
         raise ApiError("NOT_FOUND", "沙箱模板不存在", status_code=404)
+    if template.backend == "tcg" and user.role != "admin":
+        raise ApiError("TCG_ADMIN_REQUIRED", "隔离实验仅开放给管理员", status_code=403)
     image = session.get(OSImage, template.os_image_id)
     if image is None:
         raise ApiError("NO_IMAGE", "沙箱模板未关联系统镜像", status_code=409)
@@ -342,6 +353,10 @@ def create_sandbox_endpoint(
             raise ApiError("NOT_FOUND", "复现计划不存在", status_code=404)
         if plan.state != "CONFIRMED":
             raise ApiError("PLAN_NOT_CONFIRMED", "复现计划未确认，不能创建沙箱", status_code=409)
+        if plan.os_image_id and plan.os_image_id != image.id:
+            raise ApiError("PLAN_IMAGE_MISMATCH", "镜像与已确认计划不符", status_code=409)
+        if plan.plan.get("backend") and plan.plan["backend"] != template.backend:
+            raise ApiError("PLAN_BACKEND_MISMATCH", "后端与已确认计划不符", status_code=409)
         target_arch = normalize_arch(str((plan.plan or {}).get("target_arch") or ""))
         if target_arch and normalize_arch(image.arch) != target_arch:
             raise ApiError(
@@ -509,7 +524,7 @@ def _get_sandbox(session, project_id: int, sandbox_id: int) -> Sandbox:
 
 # --- 文件 ------------------------------------------------------------------
 def _check_path(path: str) -> str:
-    if not path.startswith("/"):
+    if not path.startswith("/") or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
         raise ApiError("INVALID_PATH", "必须使用绝对路径", status_code=400)
     normalized = posixpath.normpath(path)
     if normalized != path:
@@ -581,7 +596,7 @@ async def upload_file(
     ensure_project_access(session, user, project_id, "engineer")
     _get_sandbox(session, project_id, sandbox_id)
     path = _check_path(path)
-    data = await file.read()
+    data = await file.read(64 * 1024 * 1024 + 1)
     if len(data) > 64 * 1024 * 1024:
         raise ApiError("FILE_TOO_LARGE", "单文件上传上限 64MiB", status_code=413)
     sandbox = session.get(Sandbox, sandbox_id)
@@ -615,7 +630,7 @@ def download_file(
     return StreamingResponse(
         io.BytesIO(data),
         media_type="application/octet-stream",
-        headers={"Content-Disposition": f'attachment; filename="{posixpath.basename(path)}"'},
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(posixpath.basename(path))}"},
     )
 
 
@@ -623,7 +638,8 @@ def download_file(
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/terminal-sessions", status_code=201)
 def create_terminal_session(project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    _get_sandbox(session, project_id, sandbox_id)
+    if _get_sandbox(session, project_id, sandbox_id).state != "RUNNING":
+        raise ApiError("SANDBOX_NOT_RUNNING", "终端要求运行中的沙箱", status_code=409)
     term = TerminalSession(
         project_id=project_id,
         sandbox_id=sandbox_id,
@@ -632,6 +648,7 @@ def create_terminal_session(project_id: int, sandbox_id: int, user: CurrentUser,
         meta={"audit": "终端会话绑定用户与沙箱；命令在 Guest 内执行，不可操作宿主机"},
     )
     session.add(term)
+    session.flush()
     record_audit(session, action="terminal.open", user=user, project_id=project_id, object_type="terminal_session", object_id=term.id)
     session.commit()
     return {"id": term.id, "sandbox_id": sandbox_id, "state": term.state}
@@ -657,68 +674,63 @@ async def terminal_ws(websocket: WebSocket, session_id: str, token: str = Query(
     except Exception:
         await websocket.close(code=4401)
         return
-    with SessionLocal() as db:
-        user = db.get(User, int(payload["sub"]))
-        term = db.get(TerminalSession, session_id)
-        if user is None or term is None or term.user_id != user.id or term.state != "ACTIVE":
-            await websocket.close(code=4403)
-            return
-        sandbox = db.get(Sandbox, term.sandbox_id)
-        if sandbox is None:
-            await websocket.close(code=4404)
-            return
-    await websocket.accept()
-    import paramiko
-
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    key = paramiko.Ed25519Key.from_private_key_file(str(private_key_path(sandbox.id, sandbox.ssh_credential_ref)))
-    client.connect(
-        hostname=(sandbox.gateway_config or {}).get("ssh_host", "127.0.0.1"),
-        port=sandbox.ssh_port,
-        username=sandbox.ssh_user,
-        pkey=key,
-        timeout=15,
-        allow_agent=False,
-        look_for_keys=False,
-    )
-    chan = client.invoke_shell(term="xterm")
-    chan.settimeout(0.0)
-
     import asyncio
 
-    async def pump_output() -> None:
-        while True:
-            if chan.recv_ready():
-                data = chan.recv(65536)
-                await websocket.send_bytes(data)
-            else:
-                await asyncio.sleep(0.05)
-            if chan.closed:
-                break
+    def authorized(db):
+        user = db.get(User, int(payload["sub"]))
+        term = db.get(TerminalSession, session_id)
+        if not user or not user.is_active or not term or term.user_id != user.id or term.state != "ACTIVE":
+            return None
+        if (utcnow() - term.created_at).total_seconds() > 1800 or utcnow().timestamp() >= payload["exp"]:
+            return None
+        try:
+            ensure_project_access(db, user, term.project_id, "engineer")
+            sandbox = _get_sandbox(db, term.project_id, term.sandbox_id)
+        except ApiError:
+            return None
+        return sandbox if sandbox.state == "RUNNING" else None
 
-    task = asyncio.create_task(pump_output())
+    with SessionLocal() as db:
+        sandbox = authorized(db)
+        if not sandbox:
+            await websocket.close(code=4403)
+            return
+        connector = _ssh_connector(db, sandbox)
+    await websocket.accept()
     try:
-        while True:
-            message = await websocket.receive()
-            if message.get("type") == "websocket.disconnect":
+        client = await asyncio.to_thread(connector._connect)
+        chan = await asyncio.to_thread(client.invoke_shell, term="xterm")
+        chan.settimeout(10)
+        check_at = 0.0
+        loop = asyncio.get_running_loop()
+        while not chan.closed:
+            if loop.time() >= check_at:
+                with SessionLocal() as db:
+                    if not authorized(db):
+                        await websocket.close(code=4403)
+                        return
+                check_at = loop.time() + 1
+            if chan.recv_ready():
+                await websocket.send_bytes(chan.recv(65536))
+            try:
+                msg = await asyncio.wait_for(websocket.receive(), timeout=0.05)
+            except TimeoutError:
+                continue
+            if msg["type"] == "websocket.disconnect":
                 break
-            if message.get("bytes"):
-                chan.send(message["bytes"])
-            elif message.get("text"):
-                chan.send(message["text"])
+            data = msg.get("bytes") or (msg.get("text") or "").encode()
+            if data:
+                await asyncio.to_thread(chan.sendall, data)
     except WebSocketDisconnect:
         pass
     finally:
-        task.cancel()
-        chan.close()
-        client.close()
-        with SessionLocal() as db2:
-            term = db2.get(TerminalSession, session_id)
-            if term is not None:
+        connector.close()
+        with SessionLocal() as db:
+            term = db.get(TerminalSession, session_id)
+            if term and term.state == "ACTIVE":
                 term.state = "CLOSED"
                 term.closed_at = utcnow()
-                db2.commit()
+                db.commit()
 
 
 # --- 预览 ------------------------------------------------------------------
@@ -728,6 +740,8 @@ def create_preview(project_id: int, sandbox_id: int, payload: PreviewCreate, use
     sandbox = _get_sandbox(session, project_id, sandbox_id)
     if sandbox.state != "RUNNING":
         raise ApiError("INVALID_STATE", "只有运行中的沙箱可创建预览", status_code=409)
+    if payload.port < 80 or payload.port in {111, 135, 139, 445, 2375, 2376, 5432, 6379, 16509, 22200}:
+        raise ApiError("PREVIEW_PORT_DENIED", "预览只接受业务 HTTP 端口", status_code=403)
     relay_port = allocate_preview_relay_port(session)
     node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
     if node is None:
@@ -747,6 +761,7 @@ def create_preview(project_id: int, sandbox_id: int, payload: PreviewCreate, use
         expires_at=utcnow() + __import__("datetime").timedelta(seconds=payload.ttl_seconds),
     )
     session.add(preview)
+    session.flush()
     record_audit(session, action="preview.create", user=user, project_id=project_id, object_type="preview_session", object_id=preview.id, detail={"port": payload.port})
     session.commit()
     base = get_settings().preview_public_base.rstrip("/")

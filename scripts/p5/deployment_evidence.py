@@ -41,15 +41,11 @@ RULES = [
     }
 ]
 
-APP_PY = b"""#!/usr/bin/env python3
-import sys
-print("vvp native demo app")
-sys.exit(0)
-"""
+APP_PY = (ROOT / "fixtures/smoke/app.py").read_bytes()
 
 UNIT_TEMPLATE = (
     "[Unit]\\nDescription=VVP demo http\\nAfter=network.target\\n"
-    "[Service]\\nType=simple\\nExecStart=/usr/bin/python3 -m http.server {port} --directory /opt/vvp-app\\n"
+    "[Service]\\nUser=vvp\\nType=simple\\nExecStart=/usr/bin/python3 /opt/vvp-app/app.py {port}\\n"
     "Restart=no\\n[Install]\\nWantedBy=multi-user.target\\n"
 )
 
@@ -132,7 +128,7 @@ def main() -> int:
     TIMELINE.write_text("", encoding="utf-8")
     log(f"API={API} 证据目录={EVID}")
     client = httpx.Client(timeout=600)
-    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"})
+    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]})
     login.raise_for_status()
     client.headers.update({"Authorization": f"Bearer {login.json()['access_token']}"})
     pid = next(p["id"] for p in client.get(f"{API}/projects").json() if p["key"] == PROJECT_KEY)
@@ -151,7 +147,8 @@ def main() -> int:
     contract = client.post(
         f"{API}/projects/{pid}/product-versions/{version['id']}/contracts", json={"rules": RULES}
     ).json()
-    client.post(f"{API}/projects/{pid}/contracts/{contract['id']}/publish").raise_for_status()
+    published = client.post(f"{API}/projects/{pid}/contracts/{contract['id']}/publish").raise_for_status().json()
+    save("contract-published.json", published)
 
     native_artifact = upload_artifact(client, pid, "app.py", APP_PY, "script", version["id"], "native")
     archive = (ROOT / "artifacts" / "bin" / "nginx-1.27-alpine.tar").read_bytes()
@@ -159,44 +156,59 @@ def main() -> int:
     log(f"制品：native={native_artifact['id']} docker={docker_artifact['id']} ({len(archive)} bytes)")
 
     # 参考环境快照 → 复现计划 → 沙箱（门禁 VERIFIED 后部署）
-    reference = ROOT / "artifacts" / "test-evidence" / "p0-08-ubuntu2204" / "guest-environment-report.json"
+    reference = ROOT / "artifacts" / "test-evidence" / "p0-02-kvm-v3" / "guest-environment-report.json"
     snapshot = client.post(
         f"{API}/projects/{pid}/environment-reports/import",
         files={"file": (reference.name, reference.read_bytes(), "application/json")},
         data={"host_alias": f"p5-ref-{stamp}"},
     ).json()
-    run = client.post(
-        f"{API}/projects/{pid}/compatibility-runs",
-        json={
-            "snapshot_id": snapshot["id"],
-            "contract_version_id": contract["id"],
-            "product_version_id": version["id"],
-            "artifact_id": native_artifact["id"],
-        },
-    ).json()
-    plan = client.post(f"{API}/projects/{pid}/reproduction-plans", json={"run_id": run["id"]}).json()
-    plan = client.post(
-        f"{API}/projects/{pid}/reproduction-plans/{plan['id']}/confirm", json={"note": "P5 部署前置复现基线"}
-    ).json()
-    log(f"复现计划 id={plan['id']} state={plan['state']} blocking={plan['plan']['blocking_reasons']}")
+    def fresh(artifact, label):
+        run = client.post(
+            f"{API}/projects/{pid}/compatibility-runs",
+            json={
+                "snapshot_id": snapshot["id"],
+                "contract_version_id": contract["id"],
+                "product_version_id": version["id"],
+                "artifact_id": artifact["id"],
+            },
+        ).json()
+        save(f"{label}-compat.json", run)
+        plan = client.post(f"{API}/projects/{pid}/reproduction-plans", json={"run_id": run["id"]}).json()
+        plan = client.post(
+            f"{API}/projects/{pid}/reproduction-plans/{plan['id']}/confirm", json={"note": "P5 部署前置复现基线"}
+        ).json()
+        log(f"复现计划 id={plan['id']} state={plan['state']} blocking={plan['plan']['blocking_reasons']}")
 
-    created = client.post(
-        f"{API}/projects/{pid}/sandboxes",
-        json={"name": f"p5-deploy-{stamp}", "template_id": template["id"], "plan_id": plan["id"], "ttl_hours": 2},
-    )
-    sandbox_id = created.json()["sandbox"]["id"]
-    job = wait_job(client, created.json()["job_id"])
-    sandbox = client.get(f"{API}/projects/{pid}/sandboxes/{sandbox_id}").json()
-    save("sandbox.json", sandbox)
-    log(f"沙箱 id={sandbox_id} job={job['status']} state={sandbox['state']} repro={sandbox['repro_status']}")
-    if job["status"] != "SUCCEEDED" or sandbox["repro_status"] not in {"VERIFIED", "DEGRADED"}:
-        raise RuntimeError(f"沙箱不可部署: job={job['status']} repro={sandbox['repro_status']}")
+        save(f"{label}-plan.json", plan)
+        created = client.post(
+            f"{API}/projects/{pid}/sandboxes",
+            json={"name": f"p5-{label}-{stamp}", "template_id": template["id"], "plan_id": plan["id"], "ttl_hours": 2},
+        )
+        created.raise_for_status()
+        sandbox_id = created.json()["sandbox"]["id"]
+        job = wait_job(client, created.json()["job_id"])
+        sandbox = client.get(f"{API}/projects/{pid}/sandboxes/{sandbox_id}").json()
+        save(f"{label}-sandbox.json", sandbox)
+        log(f"沙箱 id={sandbox_id} job={job['status']} state={sandbox['state']} repro={sandbox['repro_status']}")
+        if job["status"] != "SUCCEEDED" or sandbox["repro_status"] not in {"VERIFIED", "DEGRADED"}:
+            raise RuntimeError(f"沙箱不可部署: job={job['status']} repro={sandbox['repro_status']}")
 
+        return sandbox_id, plan
+
+    def cleanup(sid):
+        response = client.delete(f"{API}/projects/{pid}/sandboxes/{sid}").raise_for_status()
+        job = wait_job(client, response.json()["job_id"])
+        final = client.get(f"{API}/projects/{pid}/sandboxes/{sid}").raise_for_status().json()
+        save(f"cleanup-{sid}.json", {"job": job["status"], "state": final["state"], "cleanup_status": final["cleanup_status"]})
+        if final["state"] != "DELETED" or final["cleanup_status"] != "DONE":
+            raise RuntimeError(f"清理失败 {sid}")
+
+    sandbox_id, plan = fresh(native_artifact, "native")
     # --- 配方 -------------------------------------------------------------
     unit_ok = UNIT_TEMPLATE.format(port=18080).replace("\\n", "\n")
     native_spec_ok = {
         "steps": [
-            {"name": "install-files", "command": "sudo mkdir -p /opt/vvp-app && sudo cp /opt/vvp-artifacts/app.py /opt/vvp-app/app.py"},
+            {"name": "install-files", "command": "sudo install -d -o vvp -g vvp /opt/vvp-app && sudo cp /opt/vvp-artifacts/app.py /opt/vvp-app/app.py"},
             {
                 "name": "write-unit",
                 "command": "printf '%b' " + json.dumps(unit_ok) + " | sudo tee /etc/systemd/system/vvp-demo.service >/dev/null && sudo systemctl daemon-reload",
@@ -219,8 +231,8 @@ def main() -> int:
     native_spec_exit.pop("service")
     native_spec_exit["steps"] = [
         {"name": "install-files", "command": "sudo mkdir -p /opt/vvp-app && sudo cp /opt/vvp-artifacts/app.py /opt/vvp-app/app.py"},
-        {"name": "service-exits", "command": "sudo systemctl stop vvp-demo.service 2>/dev/null; /bin/true && echo service-would-exit"},
-        {"name": "assert-running", "command": "test -f /run/vvp-demo.pid || { echo '服务未保持运行'; exit 3; }"},
+        {"name": "service-exits", "command": "sudo systemctl stop vvp-demo.service && sudo systemd-run --unit=vvp-oneshot --wait /bin/true"},
+        {"name": "assert-running", "command": "systemctl is-active vvp-oneshot.service"},
     ]
     docker_spec = {
         "steps": [{"name": "docker-preflight", "command": "uname -r && nproc", "required": True}],
@@ -277,14 +289,43 @@ def main() -> int:
     save("report-create.json", {"status": report.status_code, "body": report_body})
     log(f"报告生成 -> {report.status_code} verdict={report_body.get('verdict')}")
 
-    results["docker_ok"] = run_deployment(client, pid, sandbox_id, docker_artifact["id"], recipes["docker-ok"]["id"], plan["id"], "docker-ok")
+    docker_sid, docker_plan = fresh(docker_artifact, "docker")
+    mismatched = client.post(f"{API}/projects/{pid}/deployment-runs", json={
+        "sandbox_id": sandbox_id, "artifact_id": docker_artifact["id"], "recipe_id": recipes["docker-ok"]["id"],
+        "plan_id": plan["id"],
+    })
+    save("mismatch.json", {"status": mismatched.status_code, "body": mismatched.json()})
+    if mismatched.status_code != 409:
+        raise RuntimeError("禁止跨计划替换制品")
+    results["docker_ok"] = run_deployment(client, pid, docker_sid, docker_artifact["id"], recipes["docker-ok"]["id"], docker_plan["id"], "docker-ok")
+    for sid, port, label in [(sandbox_id, 18080, "native"), (docker_sid, 8080, "docker")]:
+        base = f"{API}/projects/{pid}/sandboxes/{sid}/preview-sessions"
+        grant = client.post(base, json={"port": port}).raise_for_status().json()
+        url = grant["url"]
+        response = httpx.get(url, timeout=30)
+        evidence = {"http": response.status_code, "body": response.text[:1400], "sandbox": sid}
+        if label == "native" and response.status_code == 200:
+            count = httpx.post(url+"requests").raise_for_status().json()["count"]
+            evidence["stored"] = httpx.get(url+"requests").raise_for_status().json()["count"] == count and count > 0
+        client.delete(f"{API}/projects/{pid}/preview-sessions/{grant['id']}").raise_for_status()
+        evidence["revoked"] = httpx.get(url).status_code
+        save(f"{label}-preview.json", evidence)
+        results[label+"_preview"] = evidence
+    cleanup(docker_sid)
     results["native_bad"] = run_deployment(client, pid, sandbox_id, native_artifact["id"], recipes["native-bad-check"]["id"], plan["id"], "native-bad-check")
     results["native_exit"] = run_deployment(client, pid, sandbox_id, native_artifact["id"], recipes["native-exit"]["id"], plan["id"], "native-exit")
 
-    # 清理沙箱（保留现场已写入日志与证据文件）
-    delete = client.delete(f"{API}/projects/{pid}/sandboxes/{sandbox_id}")
-    if delete.status_code < 400:
-        wait_job(client, delete.json()["job_id"], timeout=300)
+    for name, command in {
+        "dependency": "sudo dpkg-query -W vvp-offline-required-library",
+        "port-conflict": "python3 -c 'import socket;s=socket.socket();s.bind((\"127.0.0.1\",22))'",
+        "offline-missing": "sudo dpkg -i /opt/vvp-assets/required.deb",
+    }.items():
+        spec = {"steps": [{"name": name, "command": command}], "checks": native_spec_ok["checks"]}
+        recipe = create_recipe(client, pid, version["id"], name, "native", spec)
+        results[name] = run_deployment(client, pid, sandbox_id, native_artifact["id"], recipe["id"], plan["id"], name)
+    results["after_fix"] = run_deployment(client, pid, sandbox_id, native_artifact["id"],
+                                          recipes["native-ok"]["id"], plan["id"], "native-after-fix")
+    cleanup(sandbox_id)
 
     native_ok = results["native_ok"]
     native_bad = results["native_bad"]
@@ -292,6 +333,16 @@ def main() -> int:
     docker_ok = results["docker_ok"]
     docker_facts = (docker_ok["run"].get("result") or {}).get("facts") or {}
     checks = {
+        "new_attempt_after_failures": results["after_fix"]["run"]["state"] == "SUCCEEDED"
+        and results["after_fix"]["run"]["id"] > results["offline-missing"]["run"]["id"]
+        and len(results["after_fix"]["checks"]) == 5
+        and all(c["status"] == "PASS" for c in results["after_fix"]["checks"]),
+        "separate_overlays": docker_sid != sandbox_id,
+        "negative_failures": all(results[label]["run"]["state"] == "FAILED" and
+                                 results[label]["run"]["result"]["failed_step"] == label
+                                 for label in ("dependency", "port-conflict", "offline-missing")),
+        "preview": all(results[label+"_preview"]["http"] == 200 and results[label+"_preview"]["revoked"] == 403
+                       for label in ("native", "docker")) and results["native_preview"].get("stored") is True,
         "native_success": native_ok["run"]["state"] == "SUCCEEDED"
         and len(native_ok["checks"]) == 5
         and all(c["status"] == "PASS" for c in native_ok["checks"]),

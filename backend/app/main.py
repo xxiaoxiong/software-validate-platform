@@ -89,8 +89,13 @@ def create_app() -> FastAPI:
 
     @app.get("/readyz")
     def readyz() -> dict:
-        with SessionLocal() as session:
-            session.execute(text("SELECT 1"))
+        from fastapi import HTTPException
+        from sqlalchemy.exc import SQLAlchemyError
+        try:
+            with SessionLocal() as session:
+                session.execute(text("SELECT 1"))
+        except SQLAlchemyError as exc:
+            raise HTTPException(status_code=503, detail="database_unavailable") from exc
         return {"status": "ready"}
 
     @app.get("/metrics", response_class=PlainTextResponse)

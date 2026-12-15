@@ -113,16 +113,16 @@ class LibvirtBackend(ExecutionBackend):
         info = self.client.node_info()
         arch = agent_arch(str(info.get("arch", "amd64")))
         tcg_arches: list[str] = []
-        if info.get("arm64_emulator_available"):
+        allowed = self.client.capabilities()
+        if (allowed.get("tcg_isolated") is True and "tcg" in allowed.get("allowed_virt", [])
+                and "arm64" in allowed.get("allowed_arch", []) and info.get("arm64_emulator_available")):
             tcg_arches.append("arm64")
-        if info.get("arch") == "amd64":
-            tcg_arches.append("amd64")
         baselines = [name for name, ok in (info.get("cpu_baselines_supported") or {}).items() if ok]
         notes: list[str] = []
         if info.get("nested_kvm"):
             notes.append(f"嵌套虚拟化: {info.get('kvm_module')} {info.get('nested_kvm')}")
         if not info.get("kvm_available"):
-            notes.append("本节点无 /dev/kvm，只能使用 TCG")
+            notes.append("未检测到可用 KVM")
         return BackendCapabilities(
             backend=self.name,
             arch=arch,

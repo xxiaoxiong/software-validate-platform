@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import re
+import shlex
 import time
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,11 @@ from app.models import (
     Artifact,
     CheckItem,
     CheckRun,
+    DeploymentContractVersion,
     DeploymentRecipe,
+    EnvironmentSnapshot,
+    Job,
+    ProductVersion,
     DeploymentRun,
     DeploymentStep,
     LogFile,
@@ -27,7 +33,7 @@ from app.models import (
     SandboxTemplate,
     utcnow,
 )
-from app.sandbox.service import _collector_binary, _ssh_connector
+from app.sandbox.service import _collector_binary, _ssh_connector, collect_guest_facts, verify_environment_config
 from app.storage.local import storage
 
 
@@ -50,7 +56,37 @@ def verify_artifact_integrity(artifact: Artifact) -> str:
     return actual
 
 
-def execute_deployment(run_id: int) -> dict[str, Any]:
+def redact_log(value: str) -> str:
+    value = re.sub(r"(?is)-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)", "[REDACTED]", value)
+    value = re.sub(r"(?i)(\bBearer\s+)\S+", r"\1[REDACTED]", value)
+    value = re.sub(r"(?i)(://[^:\s/]+:)[^@\s]+@", r"\1[REDACTED]@", value)
+    return re.sub(
+        r"""(?i)([\w-]*(?:password|passwd|token|secret|api[_-]?key)["']?\s*(?:[:=]|\s)\s*)("[^"]*"|'[^']*'|[^\s,;]+)""",
+        r"\1[REDACTED]", value,
+    )
+
+
+def guard_job(session: Session, job: Job | None) -> None:
+    if not job:
+        return
+    current = session.get(Job, job.id, populate_existing=True, with_for_update=True)
+    if (not current or current.fencing_token != job.fencing_token or current.status not in {"RUNNING", "CANCEL_REQUESTED"}
+            or not current.lease_expires_at or current.lease_expires_at <= utcnow()):
+        raise ApiError("FENCED", "部署租约已失效，需对账", status_code=409)
+    if current.cancel_requested:
+        raise ApiError("CANCELLED", "收到取消请求，停止后续步骤", status_code=409)
+    if current.started_at and (utcnow() - current.started_at).total_seconds() >= current.timeout_seconds:
+        raise ApiError("TIMED_OUT", "部署超时，停止后续步骤", status_code=409)
+
+
+def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
+    from app.compatibility.engine import run_compatibility
+
+    def before_step():
+        with SessionLocal() as control:
+            guard_job(control, job)
+
+    before_step()
     with SessionLocal() as session:
         run = session.get(DeploymentRun, run_id)
         if run is None:
@@ -60,11 +96,33 @@ def execute_deployment(run_id: int) -> dict[str, Any]:
         recipe = session.get(DeploymentRecipe, run.recipe_id)
         if sandbox is None or artifact is None or recipe is None:
             raise ApiError("INVALID_RUN", "部署运行关联对象缺失", status_code=409)
+        if sandbox.backend == "tcg":
+            get_settings().require_tcg_trust(artifact.sha256)
         if sandbox.state != "RUNNING":
             raise ApiError("SANDBOX_NOT_RUNNING", f"沙箱状态 {sandbox.state} 不可部署", status_code=409)
         diagnostic_mode = bool((run.result or {}).get("diagnostic_mode"))
+        if run.state != "QUEUED":
+            raise ApiError("REPLAY_DENIED", "部署已经开始或结束，禁止重放", status_code=409)
+        if not diagnostic_mode:
+            measured = collect_guest_facts(sandbox.id)
+            verify_environment_config(sandbox.id)
+            session.refresh(sandbox)
+            snapshot = session.get(EnvironmentSnapshot, measured["snapshot_id"])
+            contract = session.get(DeploymentContractVersion, run.contract_version_id) if run.contract_version_id else None
+            version = session.get(ProductVersion, run.product_version_id)
+            if not contract or not version or not snapshot or snapshot.sandbox_id != sandbox.id:
+                raise ApiError("INVALID_RUN", "部署缺少绑定的契约、版本或 Guest 快照", status_code=409)
+            actual = run_compatibility(session, project_id=run.project_id, snapshot=snapshot, contract=contract,
+                                       artifact=artifact, product_version=version, created_by=run.created_by)
+            guard_job(session, job)
+            run.result = {**run.result, "guest_snapshot_id": snapshot.id, "guest_compatibility_id": actual.id,
+                          "guest_conclusion": actual.summary.get("conclusion"), "repro_status": sandbox.repro_status,
+                          "reproduction": (sandbox.detail or {}).get("reproduction", {})}
+            session.commit()
+            if actual.summary.get("conclusion") not in {"PASS", "PASS_WITH_RISK"}:
+                raise ApiError("GUEST_PRECHECK_FAILED", "部署前 Guest 契约复核被阻断或存在关键未知", status_code=409)
         env_config = (sandbox.detail or {}).get("environment_config") or {}
-        if env_config.get("status") == "FAILED" and not diagnostic_mode:
+        if env_config.get("status") in {"FAILED", "ERROR"} and not diagnostic_mode:
             raise ApiError(
                 "ENVIRONMENT_CONFIG_FAILED",
                 "目标环境配置（数据盘文件系统/运行库/安全策略）未在 Guest 内生效，禁止正式部署；"
@@ -79,6 +137,7 @@ def execute_deployment(run_id: int) -> dict[str, Any]:
                 status_code=409,
             )
         digest = verify_artifact_integrity(artifact)
+        guard_job(session, job)
         run.artifact_sha256 = digest
         run.state = "RUNNING"
         run.started_at = utcnow()
@@ -95,13 +154,15 @@ def execute_deployment(run_id: int) -> dict[str, Any]:
         connector.upload(local_collector, collector_path)
         before = collect_key_facts(connector, collector_path)
         remote_dir = "/opt/vvp-artifacts"
-        remote_path = f"{remote_dir}/{artifact.name}"
+        from app.storage.local import safe_filename
+
+        remote_path = f"{remote_dir}/{safe_filename(artifact.name)}"
         # vvp 用户对 /opt 无写权限：目录必须 sudo 创建后把属主交回连接用户，否则 SFTP 上传直接失败。
         connector.exec(
             f"sudo mkdir -p {remote_dir} && sudo chown $(id -u):$(id -g) {remote_dir}", timeout=60
         )
         connector.upload(storage.object_path(artifact.storage_path), remote_path)
-        hash_check = connector.exec(f"sha256sum {remote_path} | awk '{{print $1}}'", timeout=180)
+        hash_check = connector.exec(f"sha256sum {shlex.quote(remote_path)} | awk '{{print $1}}'", timeout=180)
         remote_sha = hash_check.stdout.strip().split()[0] if hash_check.stdout.strip() else ""
         if artifact.sha256 and remote_sha != artifact.sha256:
             raise ApiError(
@@ -118,8 +179,10 @@ def execute_deployment(run_id: int) -> dict[str, Any]:
         def persist_step(step: StepResult) -> None:
             seq_holder["seq"] += 1
             with SessionLocal() as s2:
+                guard_job(s2, job)
                 _save_step(s2, run_id, seq_holder["seq"], step)
 
+        executor.before_step = before_step
         executor.on_step = persist_step
 
         def upload_assets() -> None:
@@ -137,8 +200,9 @@ def execute_deployment(run_id: int) -> dict[str, Any]:
                 remote_asset = f"/opt/vvp-assets/{local.name}"
                 started = time.time()
                 connector.upload(str(local), remote_asset)
-                local_sha = hashlib.sha256(local.read_bytes()).hexdigest()
-                remote_sha = connector.exec(f"sha256sum {remote_asset} | awk '{{print $1}}'", timeout=300).stdout.strip()
+                with local.open("rb") as source:
+                    local_sha = hashlib.file_digest(source, "sha256").hexdigest()
+                remote_sha = connector.exec(f"sha256sum {shlex.quote(remote_asset)} | awk '{{print $1}}'", timeout=300).stdout.strip()
                 persist_step(
                     StepResult(
                         name=f"upload-asset-{local.name}",
@@ -166,6 +230,7 @@ def execute_deployment(run_id: int) -> dict[str, Any]:
             run = session.get(DeploymentRun, run_id)
             assert run is not None
             if not success:
+                guard_job(session, job)
                 # 失败保留现场；步骤已逐条落库
                 run.state = "FAILED"
                 run.finished_at = utcnow()
@@ -190,6 +255,7 @@ def execute_deployment(run_id: int) -> dict[str, Any]:
             )
             check_run = _persist_checks(session, run, check_results)
             after = collect_key_facts(connector, collector_path)
+            guard_job(session, job)
             drift = compare_drift(before, after, expected_changes)
             run.drift = drift
             run.result = {
@@ -220,7 +286,9 @@ def mark_deployment_failed(run_id: int, error: str) -> None:
         run = session.get(DeploymentRun, run_id)
         if run is None or run.state in {"SUCCEEDED", "CHECKS_FAILED", "FAILED", "CANCELLED"}:
             return
-        run.state = "FAILED"
+        if run.state == "UNKNOWN":
+            return
+        run.state = "UNKNOWN" if run.state == "RUNNING" else "FAILED"
         run.finished_at = utcnow()
         run.result = {**(run.result or {}), "error": error[-2000:]}
         session.commit()
@@ -261,7 +329,7 @@ def _save_step(session: Session, run_id: int, seq: int, step: StepResult) -> Non
         _project_of_run(session, run_id), "deployment", f"{run_id}-{seq}-{step.name}"
     )
     content = f"$ {step.command}\n--- stdout ---\n{step.stdout}\n--- stderr ---\n{step.stderr}\nexit={step.exit_code}\n"
-    _, sha = storage.write_text(relative, content)
+    _, sha = storage.write_text(relative, redact_log(content))
     session.add(
         DeploymentStep(
             run_id=run_id,
@@ -269,7 +337,7 @@ def _save_step(session: Session, run_id: int, seq: int, step: StepResult) -> Non
             name=step.name,
             kind=step.kind,
             status="SUCCEEDED" if step.exit_code == 0 else "FAILED",
-            command=step.command[:4000],
+            command=redact_log(step.command)[:4000],
             exit_code=step.exit_code,
             log_path=relative,
             detail={"duration_seconds": step.duration_seconds, "log_sha256": sha},
@@ -320,8 +388,8 @@ def _persist_checks(session: Session, run: DeploymentRun, checks: list[dict]) ->
                 name=str(check.get("name", ""))[:128],
                 status=status,
                 expected=check.get("expected"),
-                actual=check.get("actual"),
-                detail=str(check.get("detail", ""))[:2000],
+                actual=redact_log(check["actual"]) if isinstance(check.get("actual"), str) else check.get("actual"),
+                detail=redact_log(str(check.get("detail", "")))[:2000],
                 evidence={k: v for k, v in check.items() if k not in {"name", "status", "expected", "actual", "detail"}},
             )
         )
@@ -351,7 +419,7 @@ def _record_logs(session: Session, run: DeploymentRun, artifact: Artifact) -> No
 
 
 def _update_artifact_path(spec: dict, remote_path: str) -> None:
-    spec.setdefault("artifact_path", remote_path)
+    spec["artifact_path"] = remote_path
 
 
 def _arch_of(session: Session, sandbox: Sandbox) -> str:

@@ -38,7 +38,7 @@ class LocalStorage:
         if relative.startswith(("/", "\\")) or ".." in Path(relative).parts:
             raise ApiError("INVALID_PATH", f"非法存储路径: {relative}", status_code=400)
         path = (self.root / relative).resolve()
-        if not str(path).startswith(str(self.root)):
+        if not path.is_relative_to(self.root) or path == self.root:
             raise ApiError("INVALID_PATH", "路径越界", status_code=400)
         return path
 

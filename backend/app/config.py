@@ -38,7 +38,7 @@ class Settings(BaseSettings):
 
     # 预览网关
     preview_token_ttl_seconds: int = 3600
-    preview_public_base: str = "http://127.0.0.1:8088"
+    preview_public_base: str = "http://127.0.0.1:8089"
     # Admin API 访问沙箱 SSH relay 的地址（relay 由 Host Agent 暴露）
     sandbox_ssh_host: str = "127.0.0.1"
     preview_backend_host: str = "127.0.0.1"
@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     schemas_dir: str = ""
 
     # Host Agent 通信
+    tcg_trusted_sha256: str = ""
     agent_timeout_seconds: float = 30.0
     # 创建/启动/重置 Guest 属于长操作：TCG 下 arm64 首次 DHCP 约 90–300s，不能用 30s 默认超时。
     agent_create_timeout_seconds: float = 1800.0
@@ -59,7 +60,18 @@ class Settings(BaseSettings):
     # 密码策略
     min_password_length: int = 10
 
+    def require_tcg_trust(self, digest: str) -> None:
+        from app.errors import ApiError
+        import re
+        if not re.fullmatch("[a-f0-9]{64}", digest) or digest not in self.tcg_trusted_sha256.split(","):
+            raise ApiError("TCG_ARTIFACT_DENIED", "制品摘要未获隔离节点授权", status_code=403)
+
     def validated_secret(self) -> str:
+        if self.env not in {"dev", "test"}:
+            if len(self.jwt_secret.encode()) < 32:
+                raise RuntimeError("生产环境 VVP_JWT_SECRET 必须至少 32 字节")
+            if "://vvp:vvp@" in self.database_url:
+                raise RuntimeError("生产环境必须配置独立的数据库凭据")
         if self.jwt_secret:
             return self.jwt_secret
         if self.env in {"dev", "test"}:

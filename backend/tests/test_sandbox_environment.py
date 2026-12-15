@@ -143,12 +143,12 @@ def test_requested_environment_rejects_injected_package() -> None:
 
 def test_build_environment_spec_from_customer_facts() -> None:
     facts = [
-        EnvironmentFact(fact_key="storage.path./.fs", value="ext4", status="COLLECTED"),
-        EnvironmentFact(fact_key="storage.path./data.fs", value="xfs", status="COLLECTED"),
-        EnvironmentFact(fact_key="security.selinux", value="not-installed", status="COLLECTED"),
-        EnvironmentFact(fact_key="security.apparmor", value="enabled", status="COLLECTED"),
-        EnvironmentFact(fact_key="os.kernel_release", value="5.15.0-91-generic", status="COLLECTED"),
-        EnvironmentFact(fact_key="lib.glibc", value="2.35", status="COLLECTED"),
+        EnvironmentFact(scope="host", fact_key="storage.path./.fs", value="ext4", status="COLLECTED"),
+        EnvironmentFact(scope="host", fact_key="storage.path./data.fs", value="xfs", status="COLLECTED"),
+        EnvironmentFact(scope="host", fact_key="security.selinux", value="not-installed", status="COLLECTED"),
+        EnvironmentFact(scope="host", fact_key="security.apparmor", value="enabled", status="COLLECTED"),
+        EnvironmentFact(scope="host", fact_key="os.kernel_release", value="5.15.0-91-generic", status="COLLECTED"),
+        EnvironmentFact(scope="host", fact_key="lib.glibc", value="2.35", status="COLLECTED"),
     ]
     spec = build_environment_spec(facts)
     assert spec["filesystem"]["fs_type"] == "xfs"
@@ -161,7 +161,7 @@ def test_build_environment_spec_from_customer_facts() -> None:
 
 
 def test_build_environment_spec_without_evidence_does_not_invent_config() -> None:
-    spec = build_environment_spec([EnvironmentFact(fact_key="cpu.arch", value="x86_64", status="COLLECTED")])
+    spec = build_environment_spec([EnvironmentFact(scope="host", fact_key="cpu.arch", value="x86_64", status="COLLECTED")])
     assert spec["filesystem"] is None
     assert spec["security"]["selinux_mode"] == ""
     assert spec["security"]["apparmor"] == ""

@@ -11,7 +11,6 @@ from app.config import get_settings
 from app.db import SessionLocal
 from app.errors import ApiError
 from app.jobs.queue import (
-    append_event,
     claim_next,
     finish,
     heartbeat,
@@ -62,6 +61,8 @@ class Heartbeat(threading.Thread):
                     self.lost = True
                     return
                 ok = heartbeat(session, job, fencing_token=self.fencing_token, stage=self.stage)
+                if ok and job.lease_owner:
+                    touch_worker(job.lease_owner, job_id=job.id, stage=job.stage)
                 if not ok:
                     self.lost = True
                     return
@@ -95,16 +96,18 @@ def process_job(job: Job) -> None:
         result = handler(payload, job)
         if hb.lost:
             outcome = "FENCED"
-            with SessionLocal() as session:
-                append_event(session, session.get(Job, job.id), "fenced", "租约已被其他 Worker 接管，放弃写入")  # type: ignore[arg-type]
-                session.commit()
+            logger.warning("job.fenced", extra={"job_id": job.id})
             return
         with SessionLocal() as session:
             fresh = session.get(Job, job.id)
             if fresh is None:
                 outcome = "MISSING"
                 return
-            if fresh.cancel_requested:
+            if fresh.started_at and (utcnow() - fresh.started_at).total_seconds() >= fresh.timeout_seconds:
+                outcome = "TIMED_OUT"
+                finish(session, fresh, fencing_token=job.fencing_token, status=outcome, result=result or {},
+                       error={"error_code": outcome, "message": "超过执行时限，需复核实际副作用"})
+            elif fresh.cancel_requested:
                 outcome = "CANCELLED"
                 finish(
                     session,
@@ -135,7 +138,12 @@ def process_job(job: Job) -> None:
             )
             from app.jobs.queue import requeue_after_failure
 
-            requeue_after_failure(session, fresh, fencing_token=job.fencing_token, error=error)
+            if fresh.cancel_requested:
+                finish(session, fresh, fencing_token=job.fencing_token, status="CANCELLED", error=error)
+            elif getattr(exc, "error_code", "") == "TIMED_OUT":
+                finish(session, fresh, fencing_token=job.fencing_token, status="TIMED_OUT", error=error)
+            else:
+                requeue_after_failure(session, fresh, fencing_token=job.fencing_token, error=error)
     finally:
         hb.stop()
         logger.info(

@@ -54,9 +54,10 @@ def handle_deployment_execute(payload: dict, job: Job) -> dict[str, Any]:
 
     run_id = int(payload["deployment_run_id"])
     try:
-        return execute_deployment(run_id)
+        return execute_deployment(run_id, job)
     except Exception as exc:
-        mark_deployment_failed(run_id, f"{type(exc).__name__}: {exc}")
+        if getattr(exc, "error_code", "") != "FENCED":
+            mark_deployment_failed(run_id, f"{type(exc).__name__}: {exc}")
         raise
 
 

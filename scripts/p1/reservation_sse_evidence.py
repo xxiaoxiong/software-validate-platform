@@ -40,7 +40,7 @@ def save(name: str, data) -> None:
 
 
 def login(client: httpx.Client) -> tuple[str, int]:
-    resp = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"})
+    resp = client.post(f"{API}/auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]})
     resp.raise_for_status()
     token = resp.json()["access_token"]
     client.headers.update({"Authorization": f"Bearer {token}"})

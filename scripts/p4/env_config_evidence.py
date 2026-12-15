@@ -262,7 +262,7 @@ def verify_positive_case(
 def main() -> int:
     log(f"P4-05 环境配置证据开始，目录={EVID}")
     client = httpx.Client(timeout=240)
-    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"})
+    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]})
     login.raise_for_status()
     client.headers.update({"Authorization": f"Bearer {login.json()['access_token']}"})
 

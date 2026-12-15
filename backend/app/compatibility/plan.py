@@ -41,7 +41,7 @@ FIDELITY_BY_KIND = {
 
 def _key_fact(facts: list[EnvironmentFact], key: str) -> EnvironmentFact | None:
     for fact in facts:
-        if fact.fact_key == key:
+        if fact.fact_key == key and fact.scope == "host" and not fact.subject_id:
             return fact
     return None
 
@@ -107,6 +107,10 @@ def _pick_image(
         exact = [img for img in candidates if os_id in (img.os_version or "").lower() or os_id in (img.name or "").lower()]
         if exact:
             candidates = exact + [img for img in candidates if img not in exact]
+    candidates.sort(key=lambda img: (
+        not img.verified, not _image_matches_os(img, os_id),
+        bool(os_version) and not (img.os_version or "").startswith(os_version), img.id
+    ))
     if not candidates:
         return None, None
     if allowed_images:
@@ -332,6 +336,9 @@ def build_plan(
     # baseline 模式下由 Agent 生成 custom 特性模型，不发送具名 model；避免把字典里的示例 model 当成已选型号。
     cpu_config["dictionary_model"] = cpu_config.get("model", "")
     cpu_config["model"] = ""
+    if target_arch == "aarch64":
+        cpu_config.update(mode="model", model="cortex-a72" if backend == "tcg" else "",
+                          capability_source="cpu.hwcap + cpu.instruction_probe.*")
     cpu_config["baseline_required"] = baseline_info["required"]
     cpu_config["baseline_selected"] = baseline_info["selected"]
     cpu_config["baseline_exact"] = baseline_info["exact"]
@@ -339,6 +346,8 @@ def build_plan(
     cpu_config["allowed_baselines"] = caps["allowed_cpu_baselines"]
     cpu_config["allowed_named_models"] = caps["allowed_cpu_models"][:20]
     cpu_config["allowed_named_model_count"] = len(caps["allowed_cpu_models"])
+    if target_arch == "aarch64":
+        cpu_config.update(allowed_baselines=[], allowed_named_models=[], allowed_named_model_count=0)
 
     if baseline_info["exact"] is False and baseline_info["required"]:
         blocking.append(f"CPU_BASELINE_NOT_REPRODUCIBLE:{baseline_info['required']}")

@@ -64,7 +64,7 @@ def list_contracts(project_id: int, version_id: int, user: CurrentUser, session:
     ensure_project_access(session, user, project_id)
     rows = session.scalars(
         select(DeploymentContractVersion)
-        .where(DeploymentContractVersion.product_version_id == version_id)
+        .where(DeploymentContractVersion.project_id == project_id, DeploymentContractVersion.product_version_id == version_id)
         .order_by(DeploymentContractVersion.version)
     ).all()
     return [contract_to_dict(c) for c in rows]

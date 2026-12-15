@@ -12,7 +12,7 @@ from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.db import SessionLocal
 from app.errors import ApiError
-from app.models import Job, JobEvent, utcnow
+from app.models import DeploymentRun, Job, JobEvent, Sandbox, utcnow
 from app.security import decode_access_token
 from app.models import User
 
@@ -180,7 +180,7 @@ def _project_ids(session, user: User) -> set[int]:
 
 @router.post("/jobs/{job_id}/cancel")
 def cancel_job(job_id: int, user: CurrentUser, session: DbSession) -> dict[str, Any]:
-    job = session.get(Job, job_id)
+    job = session.get(Job, job_id, with_for_update=True)
     if job is None:
         raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
     ensure_project_access(session, user, job.project_id, "delivery")
@@ -190,6 +190,17 @@ def cancel_job(job_id: int, user: CurrentUser, session: DbSession) -> dict[str, 
     if job.status == "QUEUED":
         job.status = "CANCELLED"
         job.finished_at = utcnow()
+        if job.type == "sandbox.create" and job.payload.get("sandbox_id"):
+            sandbox = session.get(Sandbox, job.payload["sandbox_id"], with_for_update=True)
+            if (sandbox and sandbox.project_id == job.project_id and sandbox.state == "CREATING"
+                    and not sandbox.domain_name and not sandbox.node_id):
+                sandbox.state = "DELETED"
+                sandbox.cleanup_status = "DONE"
+        if job.type == "deployment.execute":
+            run = session.scalar(select(DeploymentRun).where(DeploymentRun.job_id == job.id).with_for_update())
+            if run and run.state == "QUEUED":
+                run.state = "CANCELLED"
+                run.finished_at = job.finished_at
     else:
         job.status = "CANCEL_REQUESTED"
     from app.jobs.queue import append_event

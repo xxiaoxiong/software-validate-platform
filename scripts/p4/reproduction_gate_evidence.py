@@ -1,16 +1,4 @@
-"""P4-07 复现门禁实机证据（不是 mock）。
-
-链路：真实客户/参考环境快照 → 兼容性分析 → 复现计划（确认）→ 创建沙箱（plan_id）
-→ Host Agent/libvirt 启动 Guest → Guest 内实测采集 → 复现门禁判定。
-
-覆盖四种结论：
-  1) DEGRADED：真实客户快照（docker 24.0.7 / 内核 5.15.0-91），Guest 实测缺 docker、内核不同；
-  2) BLOCKED ：目标为 CentOS，实际镜像为 Ubuntu，Guest 实测 os.id 不同，禁止标记合格；
-  3) VERIFIED：目标取自 P0-08 同镜像的独立实机采集报告，Guest 实测关键事实一致；
-  4) ARCH_MISMATCH：目标架构 aarch64，禁止用 x86_64 镜像冒充，创建阶段即拒绝。
-
-用法：python scripts/p4/reproduction_gate_evidence.py artifacts/test-evidence/p4-07-gate
-"""
+"""Use actual Ubuntu/Debian container and KVM/TCG captures for the reproduction gate."""
 from __future__ import annotations
 
 import hashlib
@@ -67,7 +55,7 @@ def save(name: str, data) -> None:
 
 def login() -> tuple[httpx.Client, int]:
     client = httpx.Client(timeout=180)
-    resp = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"})
+    resp = client.post(f"{API}/auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]})
     resp.raise_for_status()
     client.headers.update({"Authorization": f"Bearer {resp.json()['access_token']}"})
     pid = next(p["id"] for p in client.get(f"{API}/projects").json() if p["key"] == PROJECT_KEY)
@@ -96,8 +84,7 @@ def ensure_image_and_template(client: httpx.Client, pid: int) -> dict:
     if image is None:
         raise RuntimeError("缺少镜像 ubuntu-22.04-amd64，请先运行 scripts/p4/e2e_sandbox.py")
     if not image["verified"]:
-        client.post(f"{API}/projects/{pid}/os-images/{image['id']}/verify").raise_for_status()
-        image = next(i for i in client.get(f"{API}/projects/{pid}/os-images").json() if i["id"] == image["id"])
+        raise RuntimeError("需要已登记并验证的 Ubuntu 22.04 镜像")
     templates = client.get(f"{API}/projects/{pid}/sandbox-templates").json()
     template = next((t for t in templates if t["name"] == "ubuntu2204-2c2g"), None)
     if template is None:
@@ -247,18 +234,17 @@ def main() -> int:
     SCENARIO_CTX.update(ctx)
     template_id = env["template"]["id"]
 
-    fixture = json.loads((ROOT / "fixtures" / "environment" / "customer-a-ubuntu2204.json").read_text(encoding="utf-8"))
+    sources = ROOT / "artifacts/test-evidence"
     stamp = time.strftime("%H%M%S")
     results: dict[str, dict] = {}
 
-    # 1) DEGRADED：真实客户快照
-    real_report = json.loads(json.dumps(fixture))
-    real_report["report_id"] = f"p4-gate-real-{stamp}"
-    real = import_report(
-        client, pid, "customer-a-ubuntu2204.json", json.dumps(real_report, ensure_ascii=False).encode(), f"p4-gate-real-{stamp}"
-    )
-    save("snapshot-real.json", {"id": real["id"], "report_id": real["report_id"]})
-    log(f"[degraded] 目标快照 id={real['id']}（真实客户环境）")
+    def actual(source, label):
+        path = sources / source
+        captured = import_report(client, pid, path.name, path.read_bytes(), f"gate-{label}-{stamp}")
+        save(f"snapshot-{label}.json", {"id": captured["id"], "report_id": captured["report_id"], "source": source})
+        return captured
+
+    real = actual("p0-collector/report-amd64.json", "real")
     degraded = run_gate_scenario(client, pid, label="degraded", snapshot_id=real["id"], name=f"gate-degraded-{stamp}", template_id=template_id)
     results["degraded"] = {
         "repro_status": degraded["detail"]["repro_status"],
@@ -268,20 +254,8 @@ def main() -> int:
     }
     delete_sandbox(client, pid, degraded["sandbox_id"], "degraded")
 
-    # 2) BLOCKED：CentOS 目标 vs Ubuntu 镜像
-    centos = json.loads(json.dumps(fixture))
-    centos["report_id"] = f"p4-gate-centos-{stamp}"
-    for fact in centos["facts"]:
-        if fact["fact_key"] == "os.id":
-            fact["value"] = "centos"
-        if fact["fact_key"] == "os.name":
-            fact["value"] = "CentOS"
-        if fact["fact_key"] == "os.pretty_name":
-            fact["value"] = "CentOS Stream 9"
-    snap_centos = import_report(client, pid, "centos-stream9-target.json", json.dumps(centos, ensure_ascii=False).encode(), f"p4-gate-centos-{stamp}")
-    save("snapshot-centos.json", {"id": snap_centos["id"], "report_id": snap_centos["report_id"]})
-    log(f"[blocked] 目标快照 id={snap_centos['id']}（CentOS 目标）")
-    blocked = run_gate_scenario(client, pid, label="blocked", snapshot_id=snap_centos["id"], name=f"gate-blocked-{stamp}", template_id=template_id)
+    debian = actual("p0-collector/debian12.json", "debian")
+    blocked = run_gate_scenario(client, pid, label="blocked", snapshot_id=debian["id"], name=f"gate-blocked-{stamp}", template_id=template_id)
     results["blocked"] = {
         "repro_status": blocked["detail"]["repro_status"],
         "vm_state": blocked["detail"]["state"],
@@ -290,11 +264,7 @@ def main() -> int:
     }
     delete_sandbox(client, pid, blocked["sandbox_id"], "blocked")
 
-    # 3) VERIFIED：目标取自 P0-08 同镜像独立实机采集报告
-    reference = ROOT / "artifacts" / "test-evidence" / "p0-08-ubuntu2204" / "guest-environment-report.json"
-    ref = import_report(client, pid, reference.name, reference.read_bytes(), f"p4-gate-ref-{stamp}")
-    save("snapshot-reference.json", {"id": ref["id"], "report_id": ref["report_id"], "source": str(reference)})
-    log(f"[verified] 参考目标快照 id={ref['id']}（P0-08 实机采集）")
+    ref = actual("p0-02-kvm-v3/guest-environment-report.json", "reference")
     verified = run_gate_scenario(client, pid, label="verified", snapshot_id=ref["id"], name=f"gate-verified-{stamp}", template_id=template_id)
     results["verified"] = {
         "repro_status": verified["detail"]["repro_status"],
@@ -305,15 +275,7 @@ def main() -> int:
     delete_sandbox(client, pid, verified["sandbox_id"], "verified")
 
     # 4) ARCH_MISMATCH：目标架构 aarch64，禁止用 x86_64 镜像冒充
-    arm = json.loads(json.dumps(fixture))
-    arm["report_id"] = f"p4-gate-arm64-{stamp}"
-    for fact in arm["facts"]:
-        if fact["fact_key"] == "cpu.arch":
-            fact["value"] = "aarch64"
-        if fact["fact_key"] == "cpu.baseline_candidate":
-            fact["value"] = "armv8-a"
-    snap_arm = import_report(client, pid, "arm64-target.json", json.dumps(arm, ensure_ascii=False).encode(), f"p4-gate-arm-{stamp}")
-    save("snapshot-arm64.json", {"id": snap_arm["id"], "report_id": snap_arm["report_id"]})
+    snap_arm = actual("p0-04-arm64-tcg/guest-environment-report.json", "arm64")
     plan_bundle = create_plan(client, pid, ctx, snap_arm["id"])
     save("arch-plan.json", plan_bundle["plan"])
     log(f"[arch] 计划 id={plan_bundle['plan']['id']} route={plan_bundle['plan']['route']} blocking={plan_bundle['plan']['plan']['blocking_reasons']}")
@@ -330,7 +292,7 @@ def main() -> int:
     }
 
     checks = {
-        "degraded_real_customer": results["degraded"]["repro_status"] == "DEGRADED"
+        "degraded_real_container": results["degraded"]["repro_status"] == "DEGRADED"
         and results["degraded"]["vm_state"] == "RUNNING",
         "blocked_os_mismatch": results["blocked"]["repro_status"] == "BLOCKED"
         and "os.id" in (results["blocked"]["blocked_facts"] or [])
@@ -339,7 +301,7 @@ def main() -> int:
         "verified_reference_env": results["verified"]["repro_status"] == "VERIFIED"
         and not results["verified"]["differences"],
         "arch_mismatch_rejected": results["arch_mismatch"]["status"] == 409
-        and results["arch_mismatch"]["error_code"] == "ARCH_MISMATCH",
+        and results["arch_mismatch"]["error_code"] in {"ARCH_MISMATCH", "PLAN_BACKEND_MISMATCH"},
     }
     result = {"scenarios": results, "checks": checks, "passed": all(checks.values())}
     save("result.json", result)

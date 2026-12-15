@@ -63,7 +63,7 @@ def node_state(tag: str) -> str:
 
 
 def dispatch(client: httpx.Client) -> tuple[httpx.Client, int]:
-    resp = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"})
+    resp = client.post(f"{API}/auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]})
     resp.raise_for_status()
     client.headers.update({"Authorization": f"Bearer {resp.json()['access_token']}"})
     pid = next(p["id"] for p in client.get(f"{API}/projects").json() if p["key"] == PROJECT_KEY)

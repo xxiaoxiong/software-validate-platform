@@ -205,7 +205,7 @@ async def upload_chunk(
     session: DbSession,
 ) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    upload = session.get(UploadSession, session_id)
+    upload = session.get(UploadSession, session_id, with_for_update=True)
     if upload is None or upload.project_id != project_id:
         raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
     if upload.state != "UPLOADING":
@@ -213,8 +213,12 @@ async def upload_chunk(
     max_index = (upload.size_bytes + upload.chunk_size - 1) // upload.chunk_size - 1
     if index < 0 or index > max_index:
         raise ApiError("INVALID_CHUNK", f"分片序号越界（0..{max_index}）", status_code=400)
-    data = await request.body()
     expected = min(upload.chunk_size, upload.size_bytes - index * upload.chunk_size)
+    data = bytearray()
+    async for block in request.stream():
+        if len(data) + len(block) > expected:
+            raise ApiError("INVALID_CHUNK", "分片长度超过声明大小", status_code=400)
+        data.extend(block)
     if len(data) != expected:
         raise ApiError(
             "INVALID_CHUNK",
@@ -234,7 +238,7 @@ async def upload_chunk(
 @router.get("/projects/{project_id}/artifacts/upload-sessions/{session_id}")
 def get_upload_session(project_id: int, session_id: str, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id)
-    upload = session.get(UploadSession, session_id)
+    upload = session.get(UploadSession, session_id, with_for_update=True)
     if upload is None or upload.project_id != project_id:
         raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
     return {
@@ -252,7 +256,7 @@ def get_upload_session(project_id: int, session_id: str, user: CurrentUser, sess
 @router.delete("/projects/{project_id}/artifacts/upload-sessions/{session_id}", status_code=204)
 def abort_upload_session(project_id: int, session_id: str, user: CurrentUser, session: DbSession) -> Response:
     ensure_project_access(session, user, project_id, "engineer")
-    upload = session.get(UploadSession, session_id)
+    upload = session.get(UploadSession, session_id, with_for_update=True)
     if upload is None or upload.project_id != project_id:
         raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
     upload.state = "ABORTED"
@@ -266,7 +270,7 @@ def complete_upload(
     project_id: int, session_id: str, payload: UploadComplete, user: CurrentUser, session: DbSession
 ) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    upload = session.get(UploadSession, session_id)
+    upload = session.get(UploadSession, session_id, with_for_update=True)
     if upload is None or upload.project_id != project_id:
         raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
     if upload.state == "COMPLETED" and upload.artifact_id:
@@ -291,8 +295,6 @@ def complete_upload(
     kind = payload.kind or _infer_kind(upload.filename)
     if kind not in KINDS:
         raise ApiError("INVALID_FIELD", f"未知制品类型: {kind}", status_code=400)
-    target_rel = storage.artifact_relative(project_id, upload.filename)
-    path, size, sha = storage.publish(upload.temp_path, target_rel)
 
     version = None
     if payload.product_version_id is not None:
@@ -303,6 +305,8 @@ def complete_upload(
         if product is None or product.project_id != project_id:
             raise ApiError("NOT_FOUND", "产品版本不属于当前项目", status_code=404)
 
+    target_rel = storage.artifact_relative(project_id, upload.filename)
+    path, size, sha = storage.publish(upload.temp_path, target_rel)
     artifact = Artifact(
         project_id=project_id,
         product_version_id=payload.product_version_id,
@@ -438,7 +442,7 @@ def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
 def list_recipes(project_id: int, version_id: int, user: CurrentUser, session: DbSession) -> list[dict]:
     ensure_project_access(session, user, project_id)
     rows = session.scalars(
-        select(DeploymentRecipe).where(DeploymentRecipe.product_version_id == version_id).order_by(DeploymentRecipe.id)
+        select(DeploymentRecipe).where(DeploymentRecipe.project_id == project_id, DeploymentRecipe.product_version_id == version_id).order_by(DeploymentRecipe.id)
     ).all()
     return [
         {
@@ -506,9 +510,14 @@ def update_recipe(project_id: int, recipe_id: int, payload: RecipeCreate, user: 
     if recipe.mode != payload.mode:
         raise ApiError("INVALID_RECIPE", "不允许修改部署模式，请新建配方", status_code=400)
     validate_recipe_spec(payload.spec, payload.mode)
-    recipe.name = payload.name
-    recipe.spec = payload.spec
-    recipe.version += 1
+    # 已发布版本永久保留，现有部署、报告继续引用原始配方。
+    recipe = DeploymentRecipe(
+        project_id=project_id, product_version_id=recipe.product_version_id,
+        name=payload.name, mode=recipe.mode, version=recipe.version + 1,
+        spec=payload.spec, state="published", created_by=user.id,
+    )
+    session.add(recipe)
+    session.flush()
     record_audit(session, action="recipe.update", user=user, project_id=project_id, object_type="deployment_recipe", object_id=recipe.id, detail={"version": recipe.version})
     session.commit()
     return {"id": recipe.id, "name": recipe.name, "mode": recipe.mode, "version": recipe.version, "state": recipe.state, "spec": recipe.spec}

@@ -28,6 +28,7 @@ from app.models import (
     Sandbox,
     SandboxOperation,
     SandboxTemplate,
+    TerminalSession,
     utcnow,
 )
 from app.sandbox.agent_client import HostAgentClient
@@ -46,11 +47,13 @@ def _settings():
 
 
 def allocate_relay_port(session: Session, *, exclude_sandbox_id: int | None = None) -> int:
+    session.execute(select(func.pg_advisory_xact_lock(2200022199)))
     used = set(
         session.scalars(
             select(Sandbox.ssh_port).where(Sandbox.state.notin_(("DELETED",)))
         ).all()
     )
+    used.update(session.scalars(select(PreviewSession.relay_port).where(PreviewSession.state == "ACTIVE")))
     if exclude_sandbox_id is not None:
         used.discard(
             session.scalar(select(Sandbox.ssh_port).where(Sandbox.id == exclude_sandbox_id)) or 0
@@ -63,6 +66,7 @@ def allocate_relay_port(session: Session, *, exclude_sandbox_id: int | None = No
 
 def allocate_preview_relay_port(session: Session, *, exclude_preview_id: str | None = None) -> int:
     """预览中继端口分配：必须避开同名宿主机端口上已占用的 SSH relay 与其它预览，否则网关会转发到错误的服务。"""
+    session.execute(select(func.pg_advisory_xact_lock(2200022199)))
     used = set(
         session.scalars(select(Sandbox.ssh_port).where(Sandbox.state.notin_(("DELETED",)))).all()
     )
@@ -253,14 +257,41 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None) -> dict[str, A
                     details={"target_arch": target_arch, "image_arch": image.arch},
                 )
         nodes = session.scalars(
-            select(ExecutionNode).where(ExecutionNode.enabled.is_(True), ExecutionNode.status == "ONLINE")
+            select(ExecutionNode).where(ExecutionNode.enabled.is_(True), ExecutionNode.status == "ONLINE").order_by(ExecutionNode.id)
         ).all()
         if not nodes:
             raise ApiError("NO_NODE", "没有 ONLINE 的执行节点", status_code=409)
-        node = nodes[0]
         accel = "kvm" if template.backend == "kvm" else "tcg"
-        backend = backend_for(node, accel)
-        caps = backend.capabilities()
+        rejected: list[str] = []
+        for node in nodes:
+            recorded = node.capabilities or {}
+            if os.path.basename(image.path) not in (recorded.get("allowed_images") or []):
+                continue
+            if accel == "kvm" and normalize_arch(node.arch) != normalize_arch(image.arch):
+                continue
+            if accel == "tcg" and recorded.get("tcg_isolated") is not True:
+                continue
+            try:
+                caps = backend_for(node, accel).capabilities()
+                if accel == "kvm" and (not caps.kvm or normalize_arch(caps.arch) != normalize_arch(image.arch)):
+                    continue
+                if accel == "tcg" and normalize_arch(image.arch) not in {normalize_arch(a) for a in caps.tcg_arches}:
+                    continue
+                config = sandbox.cpu_config or {}
+                if accel == "kvm" and config.get("mode", "baseline") == "baseline":
+                    if not caps.cpu_baselines or (config.get("baseline") and config["baseline"] not in caps.cpu_baselines):
+                        continue
+                if accel == "kvm" and config.get("mode") == "model" and config.get("model") not in caps.cpu_models:
+                    continue
+                _reserve_resources(session, sandbox, node, template)
+                break
+            except ApiError as exc:
+                if len(nodes) == 1:
+                    raise
+                rejected.append(f"{node.id}: {exc}")
+        else:
+            raise ApiError("NO_COMPATIBLE_NODE", "无同一节点可满足后端、架构、镜像和资源要求",
+                           status_code=409, details={"rejected": rejected})
         if accel == "kvm" and not caps.kvm:
             raise ApiError("KVM_UNAVAILABLE", "执行节点无可用 KVM，同架构验证被阻断", status_code=409)
         if accel == "tcg" and normalize_arch(image.arch) not in {normalize_arch(a) for a in caps.tcg_arches}:
@@ -284,7 +315,7 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None) -> dict[str, A
                 )
             if not requested_baseline:
                 # 计划未解析出基线（如目标基线不可识别）：用节点已上报的最高可用基线，并记录来源。
-                requested_baseline = caps.cpu_baselines[-1] if caps.cpu_baselines else "x86-64-v3"
+                requested_baseline = sorted(caps.cpu_baselines)[-1]
                 requested_cpu = {**requested_cpu, "baseline": requested_baseline, "baseline_source": "node_default"}
                 sandbox.cpu_config = requested_cpu
         if accel == "kvm" and cpu_mode == "model":
@@ -297,7 +328,6 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None) -> dict[str, A
                     details={"cpu_models": caps.cpu_models[:20]},
                 )
 
-        _reserve_resources(session, sandbox, node, template)
         ssh_port = sandbox.ssh_port or allocate_relay_port(session, exclude_sandbox_id=sandbox.id)
         sandbox.ssh_port = ssh_port
         sandbox.node_id = node.id
@@ -347,7 +377,8 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None) -> dict[str, A
                 security=env_request["security"],
                 packages=env_request["packages"],
                 relays=[{"guest_port": 22, "host_port": ssh_port}],
-                metadata={"sandbox_id": str(sandbox.id), "project_id": str(sandbox.project_id)},
+                metadata={"sandbox_id": str(sandbox.id), "project_id": str(sandbox.project_id),
+                          "base_sha256": image.sha256},
             )
             result = backend.create(spec)
         _update_sandbox(
@@ -355,7 +386,12 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None) -> dict[str, A
             state="RUNNING",
             cleanup_status="NONE",
             ip_address=str(result.get("ip") or ""),
-            gateway_config={"ssh_host": _settings().sandbox_ssh_host, "network": result.get("network", "")},
+            gateway_config={
+                "ssh_host": recorded.get("relay_host") or _settings().sandbox_ssh_host,
+                "preview_host": recorded.get("relay_host") or _settings().preview_backend_host,
+                "ssh_host_key": result.get("ssh_host_key", ""),
+                "network": result.get("network", ""),
+            },
         )
         _merge_detail(
             sandbox_id_local,
@@ -604,10 +640,21 @@ def _reserve_resources(session: Session, sandbox: Sandbox, node: ExecutionNode, 
         select(
             func.coalesce(func.sum(Reservation.vcpu), 0),
             func.coalesce(func.sum(Reservation.memory_mb), 0),
+            func.coalesce(func.sum(Reservation.disk_gb), 0),
+            func.count(Reservation.id),
         ).where(Reservation.state == "RESERVED", Reservation.node_id == node.id)
     ).one()
     vcpu = template.vcpu
     memory = template.memory_mb
+    disk = template.disk_gb + int(((template.init or {}).get("data_disk") or {}).get("gib") or 0)
+    disk_limit = int(limits.get("max_disk_gb") or node_caps.get("disk_free_gib") or 0)
+    per_guest_limit = int(node_caps.get("max_disk_gib") or 0)
+    if per_guest_limit and disk > per_guest_limit:
+        raise ApiError("CAPACITY_EXCEEDED", f"磁盘申请 {disk}GiB 超过单实例上限 {per_guest_limit}GiB", status_code=409)
+    if disk_limit and used[2] + disk > disk_limit:
+        raise ApiError("CAPACITY_EXCEEDED", f"磁盘预留超限（已用 {used[2]}GiB，上限 {disk_limit}GiB）", status_code=409)
+    if used[3] >= int(limits.get("max_domains", 6)):
+        raise ApiError("CAPACITY_EXCEEDED", "沙箱数量达到节点上限", status_code=409)
     if used[0] + vcpu > max_vcpu:
         raise ApiError(
             "CAPACITY_EXCEEDED",
@@ -631,7 +678,7 @@ def _reserve_resources(session: Session, sandbox: Sandbox, node: ExecutionNode, 
             sandbox_id=sandbox.id,
             vcpu=vcpu,
             memory_mb=memory,
-            disk_gb=template.disk_gb,
+            disk_gb=disk,
             backend=template.backend,
             arch=(template.cpu_features or {}).get("arch", ""),
             state="RESERVED",
@@ -676,6 +723,7 @@ def _ssh_connector(session: Session, sandbox: Sandbox) -> GuestConnector:
         host=host,
         port=sandbox.ssh_port,
         username=sandbox.ssh_user,
+        host_public_key=str((sandbox.gateway_config or {}).get("ssh_host_key", "")),
         key_path=private_key_path(sandbox.id, sandbox.ssh_credential_ref),
     )
 
@@ -861,7 +909,11 @@ def _collector_binary(arch: str) -> Path:
     # 因此必须同时看 settings 与 os.environ。
     env_path = os.environ.get("VVP_COLLECTOR_BIN") or settings.collector_bin
     if env_path:
-        candidates.insert(0, Path(env_path))
+        configured = Path(env_path)
+        if configured.name in names or (alias == "amd64" and not configured.name.endswith("-arm64")):
+            candidates.insert(0, configured)
+        elif alias:
+            candidates.insert(0, configured.with_name(f"vvp-collector-linux-{alias}"))
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
@@ -881,6 +933,8 @@ KEY_FACT_SPECS = [
     ("container.docker.version", "EXACT", False),
     ("os.cgroup_mode", "EXACT", False),
     ("security.selinux", "CONTROLLED", False),
+    ("security.apparmor", "CONTROLLED", False),
+    ("storage.path./.fs", "EXACT", False),
 ]
 
 # 已实测的状态：COLLECTED 有值；NOT_PRESENT/NOT_APPLICABLE 是“实测确认不存在/不适用”，
@@ -913,21 +967,42 @@ def evaluate_reproduction(
         return {"status": "UNVERIFIED", "reason": "目标快照不存在", "differences": []}
     target_facts = {
         f.fact_key: f
-        for f in session.scalars(select(EnvironmentFact).where(EnvironmentFact.snapshot_id == target.id))
+        for f in target.facts if f.scope == "host" and not f.subject_id
     }
     guest_facts = {
         f.fact_key: f
-        for f in session.scalars(select(EnvironmentFact).where(EnvironmentFact.snapshot_id == guest_snapshot.id))
+        for f in guest_snapshot.facts if f.scope == "host" and not f.subject_id
     }
     differences: list[dict[str, Any]] = []
     blocked: list[str] = []
     degraded: list[str] = []
     unverified: list[str] = []
-    for key, fidelity, critical in KEY_FACT_SPECS:
+    # Compare every filesystem the target collected. Older collectors used different path lists.
+    filesystems = [
+        (key, "EXACT", False) for key in sorted(target_facts)
+        if key.startswith("storage.path.") and key.endswith(".fs") and key != "storage.path./.fs"
+    ]
+    arm = (target_facts.get("cpu.arch") is not None and
+           normalize_arch(str(target_facts["cpu.arch"].value)) == "aarch64")
+    arm_keys = {"cpu.hwcap", "cpu.model", "cpu.instruction_probe.asimd", "cpu.instruction_probe.aes"}
+    arm_keys.update(k for k in target_facts if k.startswith("cpu.instruction_probe."))
+    required_arm = [(k, "EXACT", True) for k in sorted(arm_keys)] if arm else []
+    for key, fidelity, critical in [*KEY_FACT_SPECS, *filesystems, *required_arm]:
         t = target_facts.get(key)
         g = guest_facts.get(key)
         t_measured = t is not None and t.status in MEASURED_STATUSES
         g_measured = g is not None and g.status in MEASURED_STATUSES
+        if arm and key in arm_keys:
+            def valid(fact):
+                if not fact or fact.status != "COLLECTED" or not fact.value:
+                    return False
+                if key.startswith("cpu.instruction_probe."):
+                    return isinstance(fact.value, dict) and all(
+                        isinstance(fact.value.get(k), bool) for k in ("advertised", "executed"))
+                if key == "cpu.hwcap":
+                    return isinstance(fact.value, list) and all(isinstance(x, str) for x in fact.value)
+                return True
+            t_measured, g_measured = valid(t), valid(g)
         if not (t_measured and g_measured):
             unverified.append(key)
             differences.append(
@@ -945,7 +1020,9 @@ def evaluate_reproduction(
             continue
         t_value = _fact_value(t)  # type: ignore[arg-type]
         g_value = _fact_value(g)  # type: ignore[arg-type]
-        if t_value == g_value:
+        if key == "cpu.hwcap":
+            t_value, g_value = sorted(t_value), sorted(g_value)
+        if t_value == g_value and t.status == g.status:
             continue
         entry = {
             "fact_key": key,
@@ -973,7 +1050,11 @@ def evaluate_reproduction(
         differences.append(entry)
 
     # 计划已声明的偏离必须反映到门禁结论：CPU 基线无法精确复现时，即使关键事实一致也不能给 VERIFIED。
-    if plan_payload:
+    if arm and plan_payload and plan_payload.get("backend") == "tcg":
+        degraded.append("cpu.emulation")
+        differences.append({"fact_key": "cpu.emulation", "status": "DIFFERENT", "fidelity": "CONTROLLED",
+                            "target": "aarch64", "guest": "tcg", "reason": "仅限系统模拟功能复核，需实机认证"})
+    if plan_payload and not arm:
         cpu = plan_payload.get("cpu") or {}
         baseline_exact = cpu.get("baseline_exact")
         if baseline_exact is False:
@@ -1053,10 +1134,24 @@ def start_sandbox(sandbox_id: int) -> dict[str, Any]:
                 s2.commit()
             raise
         sandbox.state = "RUNNING"
+        sandbox.ip_address = result.get("ip") or sandbox.ip_address
         _finish_operation(session, op, result=result)
         session.commit()
     _wait_ssh(sandbox_id, timeout=180)
     return {"state": "RUNNING"}
+
+
+def _revoke_sessions(session: Session, sandbox_id: int) -> None:
+    for preview in session.scalars(
+        select(PreviewSession).where(PreviewSession.sandbox_id == sandbox_id, PreviewSession.state == "ACTIVE")
+    ):
+        preview.state = "REVOKED"
+        preview.revoked_at = utcnow()
+    for term in session.scalars(select(TerminalSession).where(
+        TerminalSession.sandbox_id == sandbox_id, TerminalSession.state == "ACTIVE"
+    )):
+        term.state = "CLOSED"
+        term.closed_at = utcnow()
 
 
 def stop_sandbox(sandbox_id: int, *, force: bool = False) -> dict[str, Any]:
@@ -1067,6 +1162,7 @@ def stop_sandbox(sandbox_id: int, *, force: bool = False) -> dict[str, Any]:
         node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
         if node is None:
             raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
+        _revoke_sessions(session, sandbox_id)
         op = _record_operation(session, sandbox.id, "stop", {"force": force})
         session.commit()
         backend = backend_for(node, sandbox.backend)
@@ -1104,9 +1200,11 @@ def reset_sandbox(sandbox_id: int) -> dict[str, Any]:
         if node is None:
             raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
         backend = backend_for(node, sandbox.backend)
+        _revoke_sessions(session, sandbox_id)
         op = _record_operation(session, sandbox.id, "reset", {})
         session.commit()
         result = backend.reset(sandbox.domain_name)
+        sandbox.ip_address = result.get("ip") or sandbox.ip_address
         sandbox.state = "RUNNING"
         sandbox.repro_status = "UNVERIFIED"
         _finish_operation(session, op, result=result)
@@ -1122,15 +1220,12 @@ def delete_sandbox(sandbox_id: int) -> dict[str, Any]:
         if sandbox is None:
             raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
         sandbox.state = "DELETING"
-        for preview in session.scalars(
-            select(PreviewSession).where(PreviewSession.sandbox_id == sandbox_id, PreviewSession.state == "ACTIVE")
-        ):
-            preview.state = "REVOKED"
-            preview.revoked_at = utcnow()
+        _revoke_sessions(session, sandbox_id)
         _record_operation(session, sandbox.id, "delete", {})
         node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
         session.commit()
 
+    storage.delete(f"keys/sandbox-{sandbox_id}/id_ed25519")
     error = ""
     if node is not None and sandbox.domain_name:
         try:
@@ -1146,10 +1241,6 @@ def delete_sandbox(sandbox_id: int) -> dict[str, Any]:
     with SessionLocal() as session:
         sandbox = session.get(Sandbox, sandbox_id)
         assert sandbox is not None
-        for reservation in session.scalars(
-            select(Reservation).where(Reservation.sandbox_id == sandbox_id, Reservation.state == "RESERVED")
-        ):
-            reservation.state = "RELEASED"
         if error:
             sandbox.state = "ERROR"
             sandbox.cleanup_status = "FAILED"
@@ -1158,6 +1249,10 @@ def delete_sandbox(sandbox_id: int) -> dict[str, Any]:
             detail["cleanup_error"] = error[:1000]
             sandbox.detail = detail
         else:
+            for reservation in session.scalars(
+                select(Reservation).where(Reservation.sandbox_id == sandbox_id, Reservation.state == "RESERVED")
+            ):
+                reservation.state = "RELEASED"
             sandbox.state = "DELETED"
             sandbox.cleanup_status = "DONE"
             sandbox.ip_address = ""
@@ -1170,7 +1265,6 @@ def delete_sandbox(sandbox_id: int) -> dict[str, Any]:
         session.commit()
     if error:
         raise ApiError("CLEANUP_FAILED", f"沙箱清理失败: {error}", status_code=502)
-    storage.delete(f"keys/sandbox-{sandbox_id}/id_ed25519")
     return {"state": "DELETED"}
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import secrets
 from typing import Any
 
+from fastapi import Header
 from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -26,6 +27,7 @@ from app.models import (
     PreviewSession,
     Product,
     Report,
+    ReproductionPlan,
     Reservation,
     Sandbox,
     utcnow,
@@ -39,6 +41,7 @@ class NodeCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     endpoint: str = Field(min_length=1, max_length=256, description="unix:///run/vvp/agent.sock 或 tcp://host:port")
     kind: str = "host-agent"
+    relay_host: str = Field(default="", max_length=253, pattern=r"^([a-zA-Z0-9][a-zA-Z0-9.-]*)?$")
     agent_token: str = Field(default="", max_length=256, description="节点侧 Agent Bearer token（tcp:// 必填）")
     notes: str = ""
 
@@ -138,6 +141,8 @@ def create_node(payload: NodeCreate, user: CurrentUser, session: DbSession) -> d
         raise ApiError("AGENT_TOKEN_REQUIRED", "tcp:// 节点必须提供至少 16 字符的 Agent Bearer token", status_code=400)
     token = secrets.token_urlsafe(32)
     capabilities: dict[str, Any] = {"arch": "", "kvm": False, "tcg_arches": []}
+    if payload.relay_host:
+        capabilities["relay_host"] = payload.relay_host
     if payload.agent_token:
         capabilities["agent_token_sealed"] = seal_secret(payload.agent_token)
     node = ExecutionNode(
@@ -190,8 +195,11 @@ def sync_node(node_id: int, user: CurrentUser, session: DbSession) -> dict:
     caps["relay_port_range"] = [int(p) for p in report.get("relay_port_range", [])]
     caps["max_relays_per_domain"] = int(report.get("max_relays_per_domain") or 0)
     caps["guest_ssh_port"] = int(report.get("guest_ssh_port") or 22)
-    tcg_arches = caps["allowed_arch"] if "tcg" in caps["allowed_virt"] else []
-    caps["tcg_arches"] = tcg_arches
+    caps["tcg_isolated"] = report.get("tcg_isolated") is True
+    caps["tcg_arches"] = ["arm64"] if (
+        caps["tcg_isolated"] and "tcg" in caps["allowed_virt"] and "arm64" in caps["allowed_arch"]
+        and info.get("arm64_emulator_available")
+    ) else []
     caps["limits"] = {
         "max_vcpu": caps["max_vcpu"],
         "max_memory_mb": caps["max_memory_mib"],
@@ -246,7 +254,7 @@ def project_resources(project_id: int, user: CurrentUser, session: DbSession) ->
                 "name": n.name,
                 "status": n.status,
                 "arch": n.arch,
-                "capabilities": {k: v for k, v in (n.capabilities or {}).items() if k != "agent_token"},
+                "capabilities": {k: v for k, v in (n.capabilities or {}).items() if k not in {"agent_token", "agent_token_sealed"}},
             }
             for n in nodes
         ],
@@ -312,10 +320,10 @@ def trigger_reap(user: CurrentUser, session: DbSession) -> dict:
 
 
 @router.get("/preview/authorize")
-def preview_authorize(token: str, session: DbSession) -> Response:
+def preview_authorize(session: DbSession, token: str = "", x_preview_token: str = Header(default="")) -> Response:
     """Nginx auth_request 子请求：校验预览令牌并返回上游 relay 地址。"""
     settings = get_settings()
-    preview = session.scalar(select(PreviewSession).where(PreviewSession.token_hash == token_hash(token)))
+    preview = session.scalar(select(PreviewSession).where(PreviewSession.token_hash == token_hash(x_preview_token or token)))
     if preview is None or preview.state != "ACTIVE":
         raise ApiError("PREVIEW_DENIED", "预览链接无效或已撤销", status_code=403)
     if preview.expires_at and preview.expires_at < utcnow():
@@ -327,7 +335,8 @@ def preview_authorize(token: str, session: DbSession) -> Response:
         raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，预览已关闭", status_code=403)
     preview.last_access_at = utcnow()
     session.commit()
-    upstream = f"{settings.preview_backend_host}:{preview.relay_port}"
+    host = (sandbox.gateway_config or {}).get("preview_host") or settings.preview_backend_host
+    upstream = f"{host}:{preview.relay_port}"
     return Response(
         status_code=200,
         headers={
@@ -348,12 +357,31 @@ def compatibility_matrix(project_id: int, user: CurrentUser, session: DbSession)
         .where(CompatibilityRun.project_id == project_id)
         .order_by(CompatibilityRun.id.desc())
     ).all()
+    history = session.execute(
+        select(ReproductionPlan.run_id, DeploymentRun, Sandbox.backend, Report)
+        .join(DeploymentRun, DeploymentRun.plan_id == ReproductionPlan.id)
+        .join(Sandbox, DeploymentRun.sandbox_id == Sandbox.id)
+        .outerjoin(Report, Report.deployment_run_id == DeploymentRun.id)
+        .where(ReproductionPlan.project_id == project_id, DeploymentRun.project_id == project_id,
+               Sandbox.project_id == project_id)
+        .order_by(DeploymentRun.id.desc(), Report.version.desc())
+    ).all()
+    deployments = {}
+    for run_id, deploy, backend, report in history:
+        deployments.setdefault(run_id, {
+            "backend": backend, "deployment_id": deploy.id, "deployment_state": deploy.state,
+            "report_id": report.id if report else None,
+            "verdict": report.verdict if report else ("FAILED" if deploy.state in {"FAILED", "CHECKS_FAILED"} else "INCOMPLETE"),
+        })
     entries = []
     for run, snapshot, artifact in rows:
         summary = run.summary or {}
         entries.append(
             {
                 "compatibility_run_id": run.id,
+                "snapshot_id": snapshot.id,
+                "artifact_sha256": artifact.sha256 if artifact else "",
+                **deployments.get(run.id, {"backend": "", "verdict": "UNVERIFIED"}),
                 "product_version_id": run.product_version_id,
                 "artifact": artifact.name if artifact else "",
                 "artifact_arch": artifact.arch if artifact else "",
@@ -364,4 +392,4 @@ def compatibility_matrix(project_id: int, user: CurrentUser, session: DbSession)
                 "created_at": run.created_at.isoformat(),
             }
         )
-    return {"entries": entries, "note": "矩阵仅反映已执行的静态预检；真实部署与人工验收结论见报告"}
+    return {"entries": entries, "note": "预检和最新部署报告分别列示。未归档的成功部署仍为 INCOMPLETE。"}

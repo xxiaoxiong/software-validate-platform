@@ -10,7 +10,7 @@ import pytest
 from app.compatibility.engine import validate_rules
 
 ROOT = Path(__file__).resolve().parents[2]
-EVID = ROOT / "artifacts/test-evidence/p3-05-plan"
+EVID = ROOT / "artifacts/test-evidence/p5-deployment"
 
 
 def _load(path: Path) -> dict:
@@ -26,7 +26,7 @@ def test_contract_schema_accepts_real_published_contract() -> None:
 
 
 def test_plan_schema_accepts_real_generated_plan() -> None:
-    plan = _load(EVID / "plan-v4.json")
+    plan = _load(EVID / "native-plan.json")
     schema = _load(ROOT / "schemas/reproduction-plan.schema.json")
     jsonschema.Draft7Validator(schema).validate(plan["plan"])
 

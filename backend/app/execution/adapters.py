@@ -45,6 +45,7 @@ class DeploymentExecutor:
         self.sandbox = sandbox
         self.recipe = recipe
         self.spec = recipe.spec or {}
+        self.before_step = None
         self.on_step = None  # 由编排层注入，用于逐步持久化
 
     def run(self, context: dict[str, Any]) -> ExecutionResult:
@@ -52,6 +53,8 @@ class DeploymentExecutor:
 
     # --- 公共步骤 ---------------------------------------------------------
     def _run_step(self, name: str, command: str, *, timeout: int = 600, required: bool = True) -> StepResult:
+        if self.before_step:
+            self.before_step()
         result = self.connector.exec(command, timeout=timeout)
         step = StepResult(
             name=name,
@@ -93,6 +96,9 @@ class DockerAdapter(DeploymentExecutor):
         docker = str(self.spec.get("docker_cmd") or "sudo docker")
 
         steps.append(self.preflight())
+        for step in self.spec.get("steps", []):
+            steps.append(self._run_step(step["name"], step["command"], timeout=int(step.get("timeout_seconds", 600)),
+                                        required=bool(step.get("required", True))))
         steps.append(
             self._run_step(
                 "docker-presence",
@@ -131,6 +137,16 @@ class DockerAdapter(DeploymentExecutor):
                 timeout=180,
             )
         )
+        # 在 up 前核对实际载入的每个镜像与 Guest ISA，禁止靠透明架构翻译通过。
+        cfg = f"sudo docker compose -f {shlex.quote(compose_file)}"
+        inspect = self._run_step(
+            "image-architecture",
+            f"set -e; cd {shlex.quote(remote_dir)}; images=$({cfg} config --images); test -n \"$images\"; "
+            'arch=$(uname -m); case $arch in x86_64) arch=amd64;; aarch64) arch=arm64;; esac; '
+            'for image in $images; do sudo docker image inspect --format "{{.Id}} {{.Os}}/{{.Architecture}}" "$image"; '
+            'test "$(sudo docker image inspect --format "{{.Os}}/{{.Architecture}}" "$image")" = "linux/$arch"; done',
+        )
+        steps.append(inspect)
         up = self._run_step(
             "compose-up",
             f"cd {shlex.quote(remote_dir)} && sudo docker compose -f {shlex.quote(compose_file)} up -d --remove-orphans",
@@ -159,6 +175,7 @@ class DockerAdapter(DeploymentExecutor):
                 docker_version = _extract(step.stdout, r"\d+\.\d+\.\d+") or docker_version
         facts = {
             "docker_version": docker_version,
+            "verified_images": inspect.stdout.strip().splitlines(),
             "containers": steps[-2].stdout.strip().splitlines(),
             "images": steps[-1].stdout.strip().splitlines(),
         }
@@ -201,9 +218,9 @@ class NativeAdapter(DeploymentExecutor):
         if self.spec.get("service"):
             service = str(self.spec["service"])
             steps.append(self._run_step("systemctl-start", f"sudo systemctl daemon-reload && sudo systemctl enable --now {shlex.quote(service)}", timeout=300))
-            steps.append(self._run_step("systemctl-status", f"systemctl is-active {shlex.quote(service)}; systemctl status --no-pager -l {shlex.quote(service)} | head -30", timeout=120))
+            steps.append(self._run_step("systemctl-status", f"systemctl is-active {shlex.quote(service)} && systemctl status --no-pager -l {shlex.quote(service)} | head -30", timeout=120))
         facts = {
-            "processes": self.connector.exec("ps -eo pid,comm,args --sort=-%cpu | head -15", timeout=60).stdout.strip().splitlines(),
+            "processes": self.connector.exec("ps -eo pid,comm --sort=-%cpu | head -15", timeout=60).stdout.strip().splitlines(),
             "listening": self.connector.exec("ss -lntp 2>/dev/null | head -30 || netstat -lntp 2>/dev/null | head -30", timeout=60).stdout.strip().splitlines(),
         }
         return ExecutionResult(success=True, steps=steps, facts=facts)

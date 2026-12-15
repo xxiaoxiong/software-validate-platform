@@ -1,6 +1,7 @@
 """自动检查器（P5-05）与部署后漂移复核（P5-06）。"""
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -15,7 +16,7 @@ def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds
         kind = check.get("type")
         name = check.get("name") or f"{kind}-{len(results)}"
         if kind not in CHECK_TYPES:
-            results.append({"name": name, "type": kind, "status": "SKIP", "detail": f"未知检查类型 {kind}"})
+            results.append({"name": name, "type": kind, "status": "ERROR", "detail": f"未知检查类型 {kind}"})
             continue
         try:
             result = _run_single(connector, check)
@@ -28,9 +29,13 @@ def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds
         time.sleep(observe_seconds)
         # 观察窗口后再验证关键存活（避免“启动后立即退出”被误判为通过）
         for check, result in zip(checks, results):
-            if check.get("type") in {"process", "systemd", "port"} and result.get("status") == "PASS":
-                recheck = _run_single(connector, check)
+            if check.get("type") in {"process", "systemd", "port", "container", "http"} and result.get("status") == "PASS":
+                try:
+                    recheck = _run_single(connector, check)
+                except Exception as exc:
+                    recheck = {"status": "ERROR", "detail": str(exc)[:500]}
                 if recheck.get("status") != "PASS":
+                    result.update(recheck)
                     result["status"] = "FAIL"
                     result["detail"] = f"观察窗口后复查失败: {recheck.get('detail', '')}"[:500]
     return results
@@ -59,12 +64,14 @@ def _run_single(connector: GuestConnector, check: dict) -> dict[str, Any]:
     if kind == "http":
         url = str(check.get("url", ""))
         expect = int(check.get("status", 200))
+        if not url.startswith(("http://", "https://")):
+            return {"status": "ERROR", "detail": "仅支持 HTTP(S) 检查"}
         res = connector.exec(
             f"curl -s -o /dev/null -w '%{{http_code}}' --max-time {int(check.get('timeout_seconds', 10))} {_q(url)}",
             timeout=60,
         )
         code = res.stdout.strip()[-3:]
-        ok = code.isdigit() and int(code) == expect
+        ok = res.exit_code == 0 and code.isdigit() and int(code) == expect
         return {"status": "PASS" if ok else "FAIL", "actual": code, "expected": expect}
     if kind == "file":
         path = str(check.get("path", ""))
@@ -117,6 +124,8 @@ def _run_single(connector: GuestConnector, check: dict) -> dict[str, Any]:
     if kind == "external":
         host = str(check.get("host", ""))
         port = int(check.get("port", 0))
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", host) or not 1 <= port <= 65535:
+            return {"status": "ERROR", "detail": "无效外部检查目标"}
         res = connector.exec(f"timeout 5 bash -c '</dev/tcp/{host}/{port}' && echo OPEN || echo CLOSED", timeout=15)
         ok = "OPEN" in res.stdout
         return {"status": "PASS" if ok else "FAIL", "actual": res.stdout.strip(), "expected": f"{host}:{port} reachable"}
@@ -142,10 +151,13 @@ def collect_key_facts(connector: GuestConnector, collector_path: str = "/tmp/vvp
     import json
 
     report = json.loads(connector.download_bytes("/tmp/drift-report.json").decode("utf-8"))
-    return {fact["fact_key"]: fact for fact in report.get("facts", [])}
+    return {fact["fact_key"]: fact for fact in report.get("facts", [])
+            if fact.get("scope", "host") == "host" and not fact.get("subject_id")}
 
 
 def compare_drift(before: dict[str, Any], after: dict[str, Any], expected_changes: list[str]) -> dict[str, Any]:
+    if not before or not after or "error" in before or "error" in after:
+        return {"status": "UNKNOWN", "changes": [], "unexpected": [], "reason": "部署前后至少一次采集失败"}
     changes: list[dict[str, Any]] = []
     unexpected: list[dict[str, Any]] = []
     for key in KEY_DRIFT_FACTS:
@@ -155,7 +167,7 @@ def compare_drift(before: dict[str, Any], after: dict[str, Any], expected_change
             continue
         bv = (b or {}).get("value")
         av = (a or {}).get("value")
-        if bv == av:
+        if bv == av and (b or {}).get("status") == (a or {}).get("status"):
             continue
         entry = {"fact_key": key, "before": bv, "after": av, "expected": key in expected_changes}
         changes.append(entry)

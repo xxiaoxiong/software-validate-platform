@@ -21,7 +21,7 @@ import httpx
 API = os.environ.get("VVP_API_BASE", "http://127.0.0.1:8000/api/v1")
 AGENT_TOKEN = os.environ.get("VVP_AGENT_TOKEN", "")
 AGENT_ENDPOINT = os.environ.get("VVP_AGENT_ENDPOINT", "tcp://127.0.0.1:22200")
-IMAGE_NAME = "ubuntu-22.04-server-cloudimg-amd64.img"
+IMAGE_NAME = os.environ.get("VVP_IMAGE_NAME", "jammy-server-cloudimg-amd64.img")
 PROJECT_KEY = os.environ.get("VVP_PROJECT_KEY", "demo")
 EVID = Path(sys.argv[1] if len(sys.argv) > 1 else "artifacts/test-evidence/p4-e2e")
 EVID.mkdir(parents=True, exist_ok=True)
@@ -45,7 +45,7 @@ def save(name: str, data) -> None:
 def main() -> int:
     log(f"API={API} agent={AGENT_ENDPOINT}")
     client = httpx.Client(timeout=120)
-    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"})
+    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]})
     login.raise_for_status()
     token = login.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
@@ -77,7 +77,7 @@ def main() -> int:
             return 1
         body = created.json()
         node_id = body["id"]
-        save("node-create.json", body)
+        save("node-create.json", {k: v for k, v in body.items() if "token" not in k})
         log(f"注册节点 id={node_id}，平台签发 node_token 仅返回一次（长度 {len(body.get('node_token',''))}）")
 
     sync = client.post(f"{API}/execution-nodes/{node_id}/sync")
@@ -108,7 +108,7 @@ def main() -> int:
                 "license": "Ubuntu cloud image",
                 "path": IMAGE_NAME,
                 "format": "qcow2",
-                "sha256": "",
+                "sha256": os.environ["VVP_IMAGE_SHA256"],
                 "boot_mode": "bios",
                 "machine": "q35",
                 "init_method": "cloud-init",
@@ -152,7 +152,15 @@ def main() -> int:
         if bad.status_code != 409:
             log("预期 409，实际不是，失败")
             return 1
-        verify = client.post(f"{API}/projects/{pid}/os-images/{image['id']}/verify")
+        evidence = Path(os.environ["VVP_IMAGE_EVIDENCE"])
+        report = json.loads((evidence / "guest-environment-report.json").read_text(encoding="utf-8"))
+        response = json.loads((evidence / "create-response.json").read_text(encoding="utf-8"))
+        if not report.get("facts") or not response.get("ssh_host_key") or response["state"] != "running":
+            raise RuntimeError("缺少启动、SSH 与采集记录")
+        verify = client.post(f"{API}/projects/{pid}/os-images/{image['id']}/verify", json={
+            "evidence_ref": str(evidence.resolve().relative_to(Path(__file__).resolve().parents[2])),
+            "checks": {"boot": True, "ssh": True, "collector": True},
+        })
         verify.raise_for_status()
         log("镜像已在节点实测（P0-02/P0-05），标记 verified")
 
