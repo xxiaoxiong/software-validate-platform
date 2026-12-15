@@ -20,7 +20,7 @@ const auditLogs = ref([])
 const auditTotal = ref(0)
 const users = ref([])
 
-const imageForm = ref({ name: '', arch: 'x86_64', os_version: '', source: '', license: '', path: '', backend: 'kvm' })
+const imageForm = ref({ name: '', arch: 'x86_64', os_version: '', source: '', license: '', sha256: '', path: '', backend: 'kvm' })
 const templateForm = ref({ name: '', os_image_id: '', backend: 'kvm', vcpu: 2, memory_mb: 2048, disk_gb: 20, cpu_model: '' })
 
 const ARCHES = ['x86_64', 'aarch64', 'loongarch64', 'sw64', 'mips64', 'ppc64le', 's390x']
@@ -89,7 +89,7 @@ async function createImage() {
   try {
     const created = await api.createImage(props.projectId, { ...imageForm.value })
     notice.value = `镜像 #${created.id} ${created.name} 已登记（未实测验证）`
-    imageForm.value = { name: '', arch: 'x86_64', os_version: '', source: '', license: '', path: '', backend: 'kvm' }
+    imageForm.value = { name: '', arch: 'x86_64', os_version: '', source: '', license: '', sha256: '', path: '', backend: 'kvm' }
     await loadImages()
   } catch (e) {
     error.value = e.message
@@ -106,7 +106,11 @@ async function verifyImage(image) {
   error.value = ''
   notice.value = ''
   try {
-    const data = await api.verifyImage(props.projectId, image.id)
+    const evidence_ref = prompt('填写本次实测的证据路径或归档编号（必填）')?.trim()
+    if (!evidence_ref) return
+    const data = await api.verifyImage(props.projectId, image.id, {
+      evidence_ref, checks: { boot: true, ssh: true, collector: true }
+    })
     notice.value = `镜像 #${data.id} 已标记为实测验证（${(data.verification || {}).verified_by || ''}）`
     await loadImages()
   } catch (e) {
@@ -307,8 +311,9 @@ onMounted(loadAll)
           <button class="primary" :disabled="!!busy" @click="createImage">登记</button>
         </div>
         <div class="row" style="margin-top: 8px">
-          <input v-model="imageForm.source" placeholder="来源（可选）" />
-          <input v-model="imageForm.license" placeholder="许可证（可选）" />
+          <input v-model="imageForm.source" placeholder="镜像来源（验证必填）" />
+          <input v-model="imageForm.license" placeholder="许可证（验证必填）" />
+          <input v-model.trim="imageForm.sha256" placeholder="镜像 SHA-256（验证必填）" />
         </div>
       </div>
 

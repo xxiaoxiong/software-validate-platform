@@ -132,7 +132,7 @@ def main() -> int:
     log(f"SPA index={spa.status_code} asset={asset} {asset_resp.status_code if asset_resp else None} deeplink={deep.status_code}")
 
     # 2) API 经网关
-    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": "Admin@Vvp2026"})
+    login = client.post(f"{API}/auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]})
     checks["api_login_via_gateway"] = login.status_code == 200 and "access_token" in login.text
     if not checks["api_login_via_gateway"]:
         raise RuntimeError(f"经网关登录失败 {login.status_code}: {login.text[:300]}")

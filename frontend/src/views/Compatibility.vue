@@ -84,8 +84,7 @@ const planByRun = computed(() => {
 })
 
 function matrixBackend(entry) {
-  const plan = planByRun.value[entry.compatibility_run_id]
-  return ((plan || {}).plan || {}).backend || '—'
+  return entry.backend || '—'
 }
 
 function formatList(value) {
@@ -199,23 +198,24 @@ onMounted(loadAll)
       <h3>矩阵</h3>
       <p class="muted">
         状态含义：已验证（VERIFIED）、条件通过（CONDITIONAL）、失败（FAILED）、未验证（UNVERIFIED）。
-        结论来自已执行的静态预检，原始字段值随附。
+        按制品、环境和实际后端查看预检与验收结果。
       </p>
       <div style="overflow-x: auto">
         <table>
           <tr>
             <th>运行</th><th>产品版本</th><th>制品</th><th>制品架构</th><th>环境</th>
-            <th>目标架构</th><th>结论</th><th>分类</th><th>计数</th><th>后端</th><th>时间</th><th>操作</th>
+            <th>目标架构</th><th>预检</th><th>最新报告</th><th>计数</th><th>后端</th><th>时间</th><th>操作</th>
           </tr>
           <tr v-for="entry in (matrix || {}).entries || []" :key="entry.compatibility_run_id">
             <td>#{{ entry.compatibility_run_id }}</td>
             <td>{{ entry.product_version_id }}</td>
-            <td>{{ entry.artifact || '未关联' }}</td>
+            <td :title="entry.artifact_sha256">{{ entry.artifact || '未关联' }}</td>
             <td class="muted">{{ entry.artifact_arch || '—' }}</td>
             <td>{{ entry.environment || '—' }}</td>
             <td>{{ entry.target_arch || '—' }}</td>
             <td><span class="badge" :style="categoryStyle(entry.conclusion)">{{ entry.conclusion }}</span></td>
-            <td>{{ categoryText(entry.conclusion) }}</td>
+            <td><span class="badge" :class="entry.verdict">{{ entry.verdict }}</span>
+              <small v-if="entry.report_id"> #{{ entry.report_id }}</small></td>
             <td class="muted">{{ countText(entry.counts) }}</td>
             <td>{{ matrixBackend(entry) }}</td>
             <td class="muted">{{ entry.created_at }}</td>

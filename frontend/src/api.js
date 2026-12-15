@@ -132,7 +132,7 @@ export const api = {
 
   images: (projectId) => get(`/projects/${projectId}/os-images`),
   createImage: (projectId, body) => post(`/projects/${projectId}/os-images`, body),
-  verifyImage: (projectId, id) => post(`/projects/${projectId}/os-images/${id}/verify`),
+  verifyImage: (projectId, id, body) => post(`/projects/${projectId}/os-images/${id}/verify`, body),
   templates: (projectId) => get(`/projects/${projectId}/sandbox-templates`),
   createTemplate: (projectId, body) => post(`/projects/${projectId}/sandbox-templates`, body),
   duplicateTemplate: (projectId, id, name) =>
