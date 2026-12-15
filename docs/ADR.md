@@ -1,52 +1,21 @@
-# 架构决策记录（ADR）
+# 架构决策与验证范围
 
-> 每条决策记录：背景、候选方案、决策、后果与验证证据。证据路径相对 `artifacts/test-evidence/`。
+2026-12-15 本机复核。证据目录见 [测试记录](TEST_EVIDENCE.md)。
 
-## ADR-001 执行节点采用“容器内真实 Linux 内核 + /dev/kvm”作为受限实验节点
+## 01 采集器与离线契约
 
-- 状态：已采纳（2026-12-14）
-- 背景：任务书要求真实 Linux 节点 + libvirt + KVM/TCG。当前开发机为 Windows 11，无可用的独立 Linux 服务器；WSL2 发行版直连报 `Wsl/Service/HCS_E_CONNECTION_TIMEOUT`。
-- 候选：
-  1. 仅在 Windows 上做静态分析并标 BLOCKED；
-  2. 用 QEMU 用户态模拟（TCG）冒充 KVM；
-  3. 特权 Linux 容器（Ubuntu 22.04 + libvirt + QEMU + `/dev/kvm`）承载执行节点。
-- 决策：选择 3。容器内是真实 Linux 内核（WSL2 `6.6.87.2-microsoft-standard-WSL2`）、真实 libvirt 8.0.0/QEMU 6.2.0，通过 `--privileged --device /dev/kvm` 使用硬件虚拟化；显式拒绝方案 2。
-- 后果：功能链路可完整验证（见 POC 的 KVM/TCG 实测）；但 CPU 性能与嵌套虚拟化行为不代表物理服务器，报告中必须标注“WSL2 嵌套虚拟化”，不出具性能/硬件认证结论；`avx512f` 在本节点物理不可用，v4 基线标记不可配置。
+查阅 [Troubleshoot 仓库与许可证](https://github.com/replicatedhq/troubleshoot) 及 [Host collectors 与 analyzers](https://www.troubleshoot.sh/docs/host-collect-analyze/overview/)。仓库标注 Apache-2.0。host preflight 可按 spec 调用主机采集和分析，适合复用检查思想，host 模式不要求 Kubernetes 集群。离线场景还须随包准备本地 spec、可执行文件及所需依赖，逐条排除需联网的检查。未锁定或分发其源码与发行版。若引入代码，先固定版本，复查依赖、许可、NOTICE 与修改声明。
 
-## ADR-002 Host Agent 通过 `virsh` 调用 libvirt，领域 XML 由 Agent 生成
+平台需要逐事实的 scope、subject、缺失原因和来源、可比较的版本化快照以及架构相关行为探针。直接集成需转换其 bundle 和 analyzer 结果，审查每个 collector 的权限及 redactor 对原始内容的覆盖。选择独立 Go 单文件，借鉴声明式检查模式，采集端白名单加服务端再校验，规则引擎与采集解耦。代价是自行维护不同发行版解析器、字典与回归环境。amd64、arm64 在本轮 Linux 实跑，不能据上游构建清单推定麒麟、统信或其他 ISA 已验证。
 
-- 状态：已采纳
-- 背景：任务书 P4-02 要求 Agent 提供类型化操作，禁止接收任意 shell / 绝对路径 / libvirt XML / QEMU 参数 / 设备直通；Web/API/Worker 不持有 libvirt 权限。
-- 候选：
-  1. 使用 `go-libvirt`（纯 Go RPC）直连 libvirtd；
-  2. 使用 cgo libvirt 绑定；
-  3. 调用 `virsh`（libvirt 官方 CLI）+ 参数完全由 Agent 生成。
-- 决策：选择 3。理由：不引入 cgo/额外 RPC 生成的巨大接口面；`virsh` 仍是 libvirt 的唯一入口，语义等价；关键是**XML 与命令全部由 Agent 依据登记参数生成**，调用方无法注入。
-- 后果：Agent 二进制为静态单文件（无 cgo 依赖），便于离线交付；需要自行保证 XML 正确性（已通过 6 次真实启停验证）；执行超时与退出码需显式映射为错误码（已实现）。
+## 02 执行节点与信任
 
-## ADR-003 x86-64-vN 基线用 custom feature 配置实现
+开发机用授权的专用容器承载真实 libvirt，必须检查 KVM ioctl 并启动 Guest，设备文件存在不足以判定可用。Linux 正式部署优先独立节点、本地 Unix socket 和受控系统服务。实验节点仅在项目网络使用有令牌的 TCP，未发布至宿主。生产跨机须增加可信隧道或双向认证、网络隔离与密钥托管。特权容器不能作为租户安全边界。
 
-- 状态：已采纳
-- 背景：P0-03 要求同一 Host 至少两种可支持的 CPU 能力配置；P3-05 要求生成 libvirt CPU 配置。
-- 事实：本节点 libvirt 8.0 / QEMU 6.2 的 `virsh cpu-models x86_64` 与 `qemu-system-x86_64 -cpu help` **均不提供** `x86-64-v2/v3/v4` 具名 model。
-- 决策：基线以 `<cpu mode='custom' match='exact'>` + `kvm64` 基础模型 + 显式 `require` 目标基线特性 + 显式 `disable` 更高阶特性生成；feature 命名使用 QEMU 侧命名（`pni`、`sse4.1`、`sse4.2`）。
-- 后果：Guest 可见能力可精确控制（实测 v2 无 AVX2/FMA，v3 有）；`qemu64` 因内含 `svm` 在 Intel 宿主上不可用，已改用 `kvm64`；TCG 跨架构时必须 `check='none'`，否则 libvirt 报 `unknown host CPU`。
+按 [QEMU 安全模型](https://www.qemu.org/docs/master/system/security.html) 单独限制 TCG。仅在无外部路由的独立 KVM 外层内执行，使用登记摘要的可信制品、限额和独立 overlay，结果限诊断。未知来源包不得走该路径。平台与 Guest 使用不同信任域，按实例固定 SSH Host Key。预览与工作台分源，受控端口映射，撤销后须失效。
 
-## ADR-004 不 fork `replicatedhq/troubleshoot`，复用其设计思想并自研采集器（P0-07）
+## 03 一致性与结论
 
-- 状态：已采纳（2026-12-14）
-- 调研结论：
-  - 许可证：Apache-2.0（`github.com/replicatedhq/troubleshoot`，v0.134.5，2026-12-02 发布）。允许商业使用与修改，但需保留声明与变更说明。
-  - 能力：提供 support-bundle（采集）+ preflight/analyzer（检查）模型；具备 host 级采集（`hostCollector`：CPU/内存/磁盘/网络/TCP/HTTP/自定义命令）与 host bundle 生成能力，可在无 Kubernetes 时以 CLI 方式产出主机包；自带 redactor 机制用于脱敏。
-  - 离线运行：以单二进制 + YAML spec 运行，理论上可离线；但 spec 语义、默认 collector 集合围绕 Kubernetes/Replicated 生态，host-only 场景需要裁剪 spec。
-  - 发行版/架构覆盖：官方发布以 Linux amd64/arm64 为主，未见对麒麟、统信 UOS 等国产发行版的官方验证覆盖；需要平台自行回归。
-  - 二次集成成本：若直接依赖，需要引入其 Go 模块或分发其二进制 + 维护 YAML spec；其结论模型（analyzer）与平台要求的“客户事实/契约/实测证据”分层不一致，需要额外映射；其 `runCommand` 类 collector 与“禁止任意 shell”的安全约束冲突，需要白名单化改造。
-- 决策：不 fork 整个平台，也不把它作为运行时依赖；复用其“采集项 + analyzer + redactor”分层思想，自研 Go 采集器（`collector/`，单文件静态二进制、离线、只读为主、不自动提权、无网络依赖除授权探测），并在平台内实现脱敏与缺失状态语义。
-- 后果：完全掌控脱敏与事实字典；避免引入 Kubernetes 语境与额外二进制分发；代价是需要自行维护采集项（已实现九域 97 条事实）。保留后续以“外部 collector 适配器”方式接入其 host spec 的扩展点，但不作为首期交付依赖。
+PostgreSQL 短事务认领、幂等键、租约和尝试记录支持多 Worker。外部变更无法随数据库事务回滚，过期变更任务需先核对域、磁盘、端口再人工恢复，禁止自动重复安装。上传按摘要校验并锁定会话。镜像、模板、已发布契约和报告需保留版本及摘要。报告下载保持原始字节，避免跨系统换行导致摘要失配。
 
-## ADR-005 预览通路：每沙箱独立 libvirt NAT 网络 + iptables DNAT relay
-
-- 状态：已采纳
-- 背景：P0-06/P4-08 要求 Guest 与宿主管理网隔离、默认拒绝出站，同时允许授权预览访问。
-- 决策：每沙箱创建独立 libvirt 网络（独立桥 + 独立 /24 子网 + 独立 DHCP），FORWARD 上挂 `VVP-ISO` 链按桥做默认 DROP；仅放行同子网与显式 allowlist；宿主管理地址、其他 Guest 子网、link-local、组播一律 DROP。预览通过登记端口（22000–22199 池）在 nat/PREROUTING 做 DNAT 到 Guest IP:端口，不开放 Guest 出站。
-- 后果：跨沙箱与宿主机默认不可达（待 P0-06 实测数据确认）；预览仅暴露登记的单个端口；端口池与每沙箱 relay 数量有上限。
+CPU 可见能力和指令实测分别存证。预检、复现、部署、自动检查、人工验收及报告分别判定。同镜像可验证，关键差异阻断，信息不足保持 UNVERIFIED。TCG 诊断及人工未签不能提升为最终兼容。详见 [PoC](POC.md)。
