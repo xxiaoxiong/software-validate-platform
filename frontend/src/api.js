@@ -1,3 +1,6 @@
+import { hashFile } from './app/hash-file'
+import { combineSignals, delay, requestScope } from './app/request-scope'
+
 const BASE = '/api/v1'
 
 export function getToken() {
@@ -9,75 +12,141 @@ export function setToken(token) {
   else localStorage.removeItem('vvp_token')
 }
 
-async function request(path, options = {}) {
-  const headers = { ...(options.headers || {}) }
-  if (getToken()) headers.Authorization = `Bearer ${getToken()}`
-  if (options.body && !(options.body instanceof FormData) && typeof options.body !== 'string') {
-    headers['Content-Type'] = 'application/json'
-    options.body = JSON.stringify(options.body)
+export class ApiError extends Error {
+  constructor(message, { status, requestId, code, cause } = {}) {
+    super(message, { cause })
+    this.name = 'ApiError'
+    this.status = status
+    this.requestId = requestId
+    this.code = code
   }
-  const resp = await fetch(`${BASE}${path}`, { ...options, headers })
-  if (resp.status === 204) return null
-  const text = await resp.text()
-  const data = text ? JSON.parse(text) : null
-  if (!resp.ok) {
-    const detail = (data && (data.message || data.detail)) || resp.statusText
-    const err = new Error(`${resp.status} ${detail}`)
-    err.status = resp.status
-    throw err
-  }
-  return data
 }
 
-const get = (path) => request(path)
+async function request(path, options = {}) {
+  const headers = new Headers(options.headers)
+  const token = getToken()
+  if (token && path !== '/auth/login') headers.set('Authorization', `Bearer ${token}`)
+  const method = options.method || 'GET'
+  let body = options.body
+  if (body && !(body instanceof FormData || body instanceof Blob) && typeof body !== 'string') {
+    headers.set('Content-Type', 'application/json')
+    body = JSON.stringify(body)
+  }
+  const signal = combineSignals(options.signal, method === 'GET' ? requestScope() : undefined)
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const requestSignal = combineSignals(signal, AbortSignal.timeout(options.timeoutMs ?? 45000))
+      const resp = await fetch(`${BASE}${path}`, { method, body, headers, signal: requestSignal, cache: 'no-store' })
+      if (resp.status === 204) return null
+      const text = await resp.text()
+      let data = null
+      if (text) {
+        try { data = JSON.parse(text) } catch {
+          if (resp.ok) throw new ApiError('服务返回了无法读取的响应。', { status: resp.status, code: 'INVALID_RESPONSE' })
+        }
+      }
+      if (resp.ok) return data
+      if (resp.status === 401 && path !== '/auth/login' && token && token === getToken()) {
+        window.dispatchEvent(new Event('vvp:unauthorized'))
+      }
+      const detail = data?.message || data?.detail
+      const message = typeof detail === 'string' ? detail : ({
+        401: '请重新登录。', 403: '当前账号没有权限。', 404: '资源不存在或不可访问。',
+        409: '资源状态已变化，请刷新后重试。', 422: '请检查提交的字段。',
+        502: '网关暂时无法连接服务。', 503: '服务暂不可用。',
+      })[resp.status] || '请求失败。'
+      const requestId = data?.request_id || resp.headers.get('x-request-id')
+      throw new ApiError(`${resp.status} ${message}${requestId ? `（请求 ${requestId}）` : ''}`, {
+        status: resp.status, requestId, code: data?.error_code,
+      })
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason
+      const transient = error instanceof TypeError || error.name === 'TimeoutError' || [502, 503, 504].includes(error.status)
+      if (method === 'GET' && attempt === 0 && transient) {
+        await delay(300, signal)
+        continue
+      }
+      if (error instanceof ApiError) throw error
+      throw new ApiError(error.name === 'TimeoutError' ? '等待服务响应超时。' : '无法连接服务，请检查网络后重试。', { cause: error })
+    }
+  }
+}
+
+const get = (path, signal) => request(path, { signal })
 const post = (path, body) => request(path, { method: 'POST', body })
 const put = (path, body) => request(path, { method: 'PUT', body })
 const del = (path) => request(path, { method: 'DELETE' })
 
-// 分片上传：浏览器端按服务端返回的 chunk_size 切分，逐块 PUT，最后 complete。
-async function uploadArtifact(projectId, file, { kind, productVersionId, deploymentMode, onProgress }) {
-  const digest = await sha256Hex(file)
-  const session = await post(`/projects/${projectId}/artifacts/upload-sessions`, {
-    filename: file.name,
-    size_bytes: file.size,
-    sha256: digest
-  })
-  const chunk = session.chunk_size
-  const total = Math.max(1, Math.ceil(file.size / chunk))
-  for (let index = 0; index < total; index += 1) {
-    const blob = file.slice(index * chunk, (index + 1) * chunk)
-    await fetch(`${BASE}/projects/${projectId}/artifacts/upload-sessions/${session.id}/chunks/${index}`, {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/octet-stream' },
-      body: blob
-    }).then((resp) => {
-      if (!resp.ok) throw new Error(`分片 ${index} 上传失败 ${resp.status}`)
-    })
-    if (onProgress) onProgress(Math.round(((index + 1) / total) * 100))
+// A resume key only holds an opaque session ID. The server's received-chunk list is authoritative.
+async function uploadArtifact(projectId, file, { kind, productVersionId, deploymentMode, userId, onProgress, signal }) {
+  if (!file.size) throw new Error('请选择非空制品文件。')
+  const report = (phase, bytes, extra = {}) => onProgress?.({ phase, bytes, total: file.size, ...extra })
+  report('hash', 0)
+  const digest = await hashFile(file, { signal, onProgress: bytes => report('hash', bytes) })
+  const root = '/projects/' + projectId + '/artifacts/upload-sessions'
+  const key = ['vvp-upload-v2', userId, projectId, productVersionId, kind, deploymentMode, digest].join(':')
+  const remembered = localStorage.getItem(key)
+  let session
+  if (remembered) {
+    try {
+      const current = await get(root + '/' + remembered, signal)
+      if (current.state === 'COMPLETED' && current.artifact_id) {
+        const result = await get('/projects/' + projectId + '/artifacts/' + current.artifact_id, signal)
+        localStorage.removeItem(key)
+        report('done', file.size, { digest, resumed: true })
+        return result
+      }
+      if (current.state === 'UPLOADING' && current.size_bytes === file.size && current.sha256 === digest) session = current
+    } catch (failure) {
+      if (failure.status !== 404) throw failure
+    }
   }
-  return post(`/projects/${projectId}/artifacts/upload-sessions/${session.id}/complete`, {
-    kind,
-    product_version_id: productVersionId,
-    deployment_mode: deploymentMode
+  const resumed = Boolean(session)
+  if (!session) {
+    session = await request(root, { method: 'POST', body: { filename: file.name, size_bytes: file.size, sha256: digest } })
+    localStorage.setItem(key, session.id)
+    signal?.throwIfAborted()
+  }
+  const received = new Set(session.received_chunks)
+  const total = Math.ceil(file.size / session.chunk_size)
+  let bytes = session.received_bytes || 0
+  report('upload', bytes, { digest, resumed })
+  for (let index = 0; index < total; index += 1) {
+    if (received.has(index)) continue
+    const start = index * session.chunk_size
+    const blob = file.slice(start, start + session.chunk_size)
+    const ack = await request(root + '/' + session.id + '/chunks/' + index, {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: blob, signal,
+    })
+    bytes = ack.received_bytes
+    report('upload', bytes, { digest, resumed })
+  }
+  signal?.throwIfAborted()
+  report('verify', file.size, { digest, resumed })
+  // Completing a session is idempotent. An interrupted response is recovered by reading session status first.
+  const complete = await request(root + '/' + session.id + '/complete', {
+    method: 'POST', body: { kind, product_version_id: productVersionId, deployment_mode: deploymentMode },
+    timeoutMs: 900000,
   })
-}
-
-async function sha256Hex(file) {
-  const buffer = await file.arrayBuffer()
-  const hash = await crypto.subtle.digest('SHA-256', buffer)
-  return Array.from(new Uint8Array(hash))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
+  localStorage.removeItem(key)
+  report('done', file.size, { digest, resumed })
+  return complete
 }
 
 export const api = {
   login: (username, password) => post('/auth/login', { username, password }),
-  me: () => get('/me'),
+  me: (signal) => get('/me', signal),
   changePassword: (body) => post('/auth/password', body),
   users: () => get('/users'),
   createUser: (body) => post('/users', body),
 
-  projects: () => get('/projects'),
+  projects: (signal) => get('/projects', signal),
+  createProject: (body) => post('/projects', body),
+  validationTasks: (projectId, { page = 1, q = '' } = {}) =>
+    get(`/projects/${projectId}/validation-tasks?${new URLSearchParams({ page, q })}`),
+  validationTask: (projectId, id) => get(`/projects/${projectId}/validation-tasks/${id}`),
+  createValidationTask: (projectId, body) => post(`/projects/${projectId}/validation-tasks`, body),
+  createValidationAttempt: (projectId, id, body) => post(`/projects/${projectId}/validation-tasks/${id}/attempts`, body),
   members: (projectId) => get(`/projects/${projectId}/members`),
   addMember: (projectId, body) => post(`/projects/${projectId}/members`, body),
 
@@ -120,6 +189,9 @@ export const api = {
   publishContract: (projectId, id) => post(`/projects/${projectId}/contracts/${id}/publish`),
   recipes: (projectId, versionId) => get(`/projects/${projectId}/product-versions/${versionId}/recipes`),
   createRecipe: (projectId, versionId, body) => post(`/projects/${projectId}/product-versions/${versionId}/recipes`, body),
+  saveRecipe: (projectId, recipeId, body) => put(`/projects/${projectId}/recipes/${recipeId}`, body),
+  checklists: (projectId, versionId) => get(`/projects/${projectId}/product-versions/${versionId}/acceptance-checklists`),
+  publishChecklist: (projectId, versionId, body) => post(`/projects/${projectId}/product-versions/${versionId}/acceptance-checklists`, body),
   recipe: (projectId, id) => get(`/projects/${projectId}/recipes/${id}`),
 
   compatRuns: (projectId) => get(`/projects/${projectId}/compatibility-runs`),
@@ -128,11 +200,14 @@ export const api = {
   plans: (projectId) => get(`/projects/${projectId}/reproduction-plans`),
   plan: (projectId, id) => get(`/projects/${projectId}/reproduction-plans/${id}`),
   createPlan: (projectId, body) => post(`/projects/${projectId}/reproduction-plans`, body),
-  confirmPlan: (projectId, id, note) => post(`/projects/${projectId}/reproduction-plans/${id}/confirm`, { note: note || '' }),
+  confirmPlan: (projectId, id, note, attemptId) => post(`/projects/${projectId}/reproduction-plans/${id}/confirm`, {
+    note: note || '', validation_attempt_id: attemptId,
+  }),
 
   images: (projectId) => get(`/projects/${projectId}/os-images`),
   createImage: (projectId, body) => post(`/projects/${projectId}/os-images`, body),
   verifyImage: (projectId, id, body) => post(`/projects/${projectId}/os-images/${id}/verify`, body),
+  probeImage: (projectId, id, body) => post(`/projects/${projectId}/os-images/${id}/probe`, body),
   templates: (projectId) => get(`/projects/${projectId}/sandbox-templates`),
   createTemplate: (projectId, body) => post(`/projects/${projectId}/sandbox-templates`, body),
   duplicateTemplate: (projectId, id, name) =>
@@ -149,6 +224,15 @@ export const api = {
   listFiles: (projectId, id, path) => get(`/projects/${projectId}/sandboxes/${id}/files?path=${encodeURIComponent(path || '/home/vvp')}`),
   readFile: (projectId, id, path) => get(`/projects/${projectId}/sandboxes/${id}/files/content?path=${encodeURIComponent(path)}`),
   writeFile: (projectId, id, body) => put(`/projects/${projectId}/sandboxes/${id}/files/content`, body),
+  uploadGuestFile: (projectId, id, file, path, signal) => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('path', path)
+    return request(`/projects/${projectId}/sandboxes/${id}/files/upload`, { method: 'POST', body: form, signal, timeoutMs: 120000 })
+  },
+  copyGuestArtifact: (projectId, id, body) => request(`/projects/${projectId}/sandboxes/${id}/files/from-artifact`, {
+    method: 'POST', body, timeoutMs: 1800000,
+  }),
   terminal: (projectId, sandboxId) => post(`/projects/${projectId}/sandboxes/${sandboxId}/terminal-sessions`),
   closeTerminal: (projectId, sessionId) => post(`/projects/${projectId}/terminal-sessions/${sessionId}/close`),
   previews: (projectId) => get(`/projects/${projectId}/preview-sessions`),
@@ -162,7 +246,7 @@ export const api = {
   submitAcceptance: (projectId, id, body) => post(`/projects/${projectId}/deployment-runs/${id}/acceptance`, body),
   createReport: (projectId, id) => post(`/projects/${projectId}/deployment-runs/${id}/reports`),
 
-  reports: (projectId) => get(`/projects/${projectId}/reports`),
+  reports: (projectId, page = 1) => get(`/projects/${projectId}/reports?page=${page}&page_size=20`),
   report: (projectId, id) => get(`/projects/${projectId}/reports/${id}`),
   reportDownloadUrl: (projectId, id) => `${BASE}/projects/${projectId}/reports/${id}/download`,
 
@@ -180,33 +264,77 @@ export const api = {
   deleteKnowledgeNote: (projectId, id) => del(`/projects/${projectId}/knowledge-notes/${id}`),
 
   nodes: () => get('/execution-nodes'),
+  createNode: (body) => post('/execution-nodes', body),
   syncNode: (id) => post(`/execution-nodes/${id}/sync`),
   reconcileNode: (id) => post(`/execution-nodes/${id}/reconcile`),
   reap: () => post('/system/reap'),
 
-  job: (id) => get(`/jobs/${id}`),
-  jobEvents: (id) => get(`/jobs/${id}/events`),
+  jobs: (projectId, { page = 1, status = '', pageSize = 20, signal } = {}) =>
+    get(`/projects/${projectId}/jobs?${new URLSearchParams({ page, page_size: pageSize, ...(status ? { status } : {}) })}`, signal),
+  job: (id, signal) => get(`/jobs/${id}`, signal),
+  jobEvents: (id, { lastSeq = 0, signal } = {}) => get(`/jobs/${id}/events?last_seq=${lastSeq}`, signal),
   cancelJob: (id) => post(`/jobs/${id}/cancel`)
 }
 
-export function wsUrl(path) {
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  return `${proto}://${location.host}/api/v1${path}?token=${encodeURIComponent(getToken())}`
+export async function downloadReport(projectId, reportId, version) {
+  const response = await fetch(api.reportDownloadUrl(projectId, reportId), {
+    headers: { Authorization: `Bearer ${getToken()}` },
+    signal: combineSignals(requestScope(), AbortSignal.timeout(45000)),
+    cache: 'no-store',
+  })
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    throw new ApiError(data?.message || `报告下载失败（${response.status}）`, { status: response.status })
+  }
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `report-${reportId}-v${version}.html`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function sseUrl(path) {
-  return `${BASE}${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(getToken())}`
+export async function downloadGuestFile(projectId, sandboxId, row, signal) {
+  let destination
+  const large = row.size > 64 * 1024 * 1024
+  if (large) {
+    if (!window.showSaveFilePicker) throw new Error('此浏览器无法流式保存大文件，请用 Chromium 的本机或 HTTPS 工作台。')
+    destination = await window.showSaveFilePicker({ suggestedName: row.name })
+  }
+  const path = `/projects/${projectId}/sandboxes/${sandboxId}/files/download?path=${encodeURIComponent(row.path)}`
+  const response = await fetch(BASE + path, {
+    headers: { Authorization: `Bearer ${getToken()}` }, signal: combineSignals(signal, requestScope()),
+  })
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    throw new ApiError(data?.message || `文件下载失败（${response.status}）`, { status: response.status })
+  }
+  if (destination) {
+    const file = await destination.createWritable()
+    await response.body.pipeTo(file, { signal })
+    return
+  }
+  if (Number(response.headers.get('Content-Length')) > 64 * 1024 * 1024) {
+    await response.body.cancel()
+    throw new Error('文件大小已变化，请刷新目录后重试。')
+  }
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = row.name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 // 统一长任务等待：轮询 Job 状态，供向导/沙箱详情复用。
-export async function waitJob(jobId, { timeoutMs = 900000, intervalMs = 2000, onTick } = {}) {
+export async function waitJob(jobId, { timeoutMs = 900000, intervalMs = 2000, onTick, signal = requestScope() } = {}) {
   const deadline = Date.now() + timeoutMs
   let job = null
   while (Date.now() < deadline) {
-    job = await api.job(jobId)
+    job = await api.job(jobId, signal)
     if (onTick) onTick(job)
     if (['SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED', 'NEEDS_MANUAL_RECOVERY'].includes(job.status)) return job
-    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+    await delay(intervalMs, signal)
   }
   return job
 }

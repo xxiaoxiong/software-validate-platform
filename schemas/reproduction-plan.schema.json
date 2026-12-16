@@ -72,6 +72,25 @@
     },
     "capacity": {"type": "object", "additionalProperties": true},
     "node_capabilities": {"type": "object", "additionalProperties": true},
+    "selected_node_id": {"type": ["integer", "null"]},
+    "compatible_node_ids": {"type": "array", "items": {"type": "integer"}, "uniqueItems": true},
+    "environment_spec": {
+      "type": "object",
+      "properties": {
+        "system_profile": {
+          "type": "object",
+          "properties": {
+            "version": {"const": 1},
+            "timezone": {"type": "string", "maxLength": 100, "pattern": "^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$"},
+            "vm_swappiness": {"type": "integer", "minimum": 0, "maximum": 100}
+          },
+          "additionalProperties": false,
+          "if": {"minProperties": 1},
+          "then": {"required": ["version"]}
+        }
+      },
+      "additionalProperties": true
+    },
     "deviations": {
       "type": "array",
       "items": {

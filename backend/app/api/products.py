@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
@@ -11,11 +12,13 @@ from app.audit import record_audit
 from app.config import get_settings
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
+from app.execution.checks import CHECK_TYPES
 from app.models import Artifact, DeploymentRecipe, Product, ProductVersion, UploadSession
 from app.product.analysis import analyze_file, normalize_arch
 from app.storage.local import safe_filename, storage
 
 router = APIRouter(tags=["products"])
+logger = logging.getLogger(__name__)
 
 KINDS = {
     "docker-archive",
@@ -237,8 +240,8 @@ async def upload_chunk(
 
 @router.get("/projects/{project_id}/artifacts/upload-sessions/{session_id}")
 def get_upload_session(project_id: int, session_id: str, user: CurrentUser, session: DbSession) -> dict:
-    ensure_project_access(session, user, project_id)
-    upload = session.get(UploadSession, session_id, with_for_update=True)
+    ensure_project_access(session, user, project_id, "engineer")
+    upload = session.get(UploadSession, session_id)
     if upload is None or upload.project_id != project_id:
         raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
     return {
@@ -246,9 +249,10 @@ def get_upload_session(project_id: int, session_id: str, user: CurrentUser, sess
         "filename": upload.filename,
         "size_bytes": upload.size_bytes,
         "chunk_size": upload.chunk_size,
+        "sha256": upload.sha256_declared,
         "received_chunks": upload.received_chunks or [],
         "received_bytes": upload.received_bytes,
-        "state": upload.state,
+        "state": "MISSING" if upload.state == "UPLOADING" and not storage.object_path(upload.temp_path).is_file() else upload.state,
         "artifact_id": upload.artifact_id,
     }
 
@@ -284,8 +288,13 @@ def complete_upload(
     if missing:
         raise ApiError("INCOMPLETE_UPLOAD", "分片未全部上传", status_code=409, details={"missing": missing[:50]})
 
-    actual_sha = storage.hash_file(upload.temp_path)
-    declared = payload.sha256 or upload.sha256_declared
+    if payload.sha256 and upload.sha256_declared and payload.sha256.lower() != upload.sha256_declared:
+        raise ApiError("CHECKSUM_MISMATCH", "完成请求中的 SHA-256 与创建会话时声明不同", status_code=422)
+    try:
+        actual_sha = storage.hash_file(upload.temp_path)
+    except FileNotFoundError as exc:
+        raise ApiError("UPLOAD_DATA_LOST", "上传暂存文件缺失，请重新上传", status_code=409) from exc
+    declared = upload.sha256_declared or payload.sha256
     if declared and declared.lower() != actual_sha:
         storage.delete(upload.temp_path)
         upload.state = "ABORTED"
@@ -305,8 +314,9 @@ def complete_upload(
         if product is None or product.project_id != project_id:
             raise ApiError("NOT_FOUND", "产品版本不属于当前项目", status_code=404)
 
-    target_rel = storage.artifact_relative(project_id, upload.filename)
-    path, size, sha = storage.publish(upload.temp_path, target_rel)
+    target_rel = storage.artifact_relative(project_id, upload.filename, upload_id=upload.id)
+    analysis = analyze_file(str(storage.object_path(upload.temp_path)), kind, upload.filename)
+    storage.link_upload(upload.temp_path, target_rel)
     artifact = Artifact(
         project_id=project_id,
         product_version_id=payload.product_version_id,
@@ -315,15 +325,14 @@ def complete_upload(
         arch=normalize_arch(payload.arch),
         os_family=payload.os_family,
         deployment_mode=payload.deployment_mode,
-        size_bytes=size,
-        sha256=sha,
+        size_bytes=upload.size_bytes,
+        sha256=actual_sha,
         storage_path=target_rel,
         state="ANALYZING",
         uploaded_by=user.id,
     )
     session.add(artifact)
     session.flush()
-    analysis = analyze_file(str(path), kind, upload.filename)
     artifact.analysis = analysis
     artifact.state = "READY" if analysis["status"] == "OK" else "ANALYZED_WITH_WARNINGS"
     if not artifact.arch:
@@ -339,9 +348,13 @@ def complete_upload(
         project_id=project_id,
         object_type="artifact",
         object_id=artifact.id,
-        detail={"sha256": sha, "size": size, "kind": kind},
+        detail={"sha256": actual_sha, "size": upload.size_bytes, "kind": kind},
     )
     session.commit()
+    try:
+        storage.delete(upload.temp_path)
+    except OSError:
+        logger.warning("Completed upload %s staging link not removed", upload.id)
     return artifact_to_dict(artifact)
 
 
@@ -430,10 +443,34 @@ def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
     if len(steps) > 200:
         raise ApiError("INVALID_RECIPE", "步骤过多", status_code=422)
     for i, step in enumerate(steps):
-        if not isinstance(step, dict) or not step.get("name") or not step.get("command"):
+        if not isinstance(step, dict) or any(
+            not isinstance(step.get(key), str) or not step[key].strip() for key in ("name", "command")
+        ):
             raise ApiError("INVALID_RECIPE", f"steps[{i}] 需要 name 与 command", status_code=422)
-        if step.get("timeout_seconds", 600) > 7200:
-            raise ApiError("INVALID_RECIPE", f"steps[{i}].timeout_seconds 过大", status_code=422)
+        timeout = step.get("timeout_seconds", 600)
+        if type(timeout) is not int or not 1 <= timeout <= 7200:
+            raise ApiError("INVALID_RECIPE", f"steps[{i}].timeout_seconds 需要 1–7200 的整数", status_code=422)
+        if not isinstance(step.get("required", True), bool):
+            raise ApiError("INVALID_RECIPE", f"steps[{i}].required 需要布尔值", status_code=422)
+    checks = spec.get("checks", [])
+    if not isinstance(checks, list) or len(checks) > 200:
+        raise ApiError("INVALID_RECIPE", "checks 必须是最多 200 项的数组", status_code=422)
+    check_names: set[str] = set()
+    for index, check in enumerate(checks):
+        if not isinstance(check, dict) or not isinstance(check.get("type"), str) or check["type"] not in CHECK_TYPES:
+            raise ApiError("INVALID_RECIPE", f"checks[{index}].type 不受支持", status_code=422)
+        name = check.get("name", f"check-{index}")
+        if not isinstance(name, str) or not name.strip() or name.strip() in check_names:
+            raise ApiError("INVALID_RECIPE", f"checks[{index}].name 为空或重复", status_code=422)
+        check_names.add(name.strip())
+        if not isinstance(check.get("required", True), bool):
+            raise ApiError("INVALID_RECIPE", f"checks[{index}].required 需要布尔值", status_code=422)
+    for key in ("remote_dir", "artifact_path"):
+        if key not in spec:
+            continue
+        path = spec[key]
+        if not isinstance(path, str) or not path.startswith("/") or ".." in path.split("/") or "\x00" in path:
+            raise ApiError("INVALID_RECIPE", f"{key} 必须是绝对 Guest 路径", status_code=422)
     if mode == "docker" and not spec.get("artifact_path"):
         raise ApiError("INVALID_RECIPE", "docker recipe 需要 artifact_path（制品在 Guest 内的落盘路径）", status_code=422)
 

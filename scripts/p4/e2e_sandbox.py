@@ -222,7 +222,7 @@ def main() -> int:
     log(f"负向用例：读 /etc/shadow -> {denied.status_code}")
 
     terminal = client.post(f"{API}/projects/{pid}/sandboxes/{sandbox_id}/terminal-sessions")
-    save("terminal-create.json", terminal.json() if terminal.status_code < 400 else terminal.text)
+    save("terminal-create.json", {k: v for k, v in terminal.json().items() if k != "ticket"} if terminal.status_code < 400 else terminal.text)
     log(f"终端会话创建 -> {terminal.status_code}")
 
     # 6) 快照 / 停机 / 启动

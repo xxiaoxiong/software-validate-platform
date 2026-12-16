@@ -134,6 +134,34 @@ def _image_matches_os(image: OSImage, os_id: str) -> bool:
     return probe in (image.name or "").lower() or probe in (image.os_version or "").lower()
 
 
+def _node_backend(node: ExecutionNode, arch: str) -> str:
+    capabilities = node.capabilities or {}
+    if node.status != "ONLINE" or not arch:
+        return ""
+    if capabilities.get("kvm") and normalize_arch(str(capabilities.get("arch") or node.arch)) == arch:
+        return "kvm"
+    if capabilities.get("tcg_isolated") is True and arch in {
+        normalize_arch(str(value)) for value in capabilities.get("tcg_arches", [])
+    }:
+        return "tcg"
+    return ""
+
+
+def _node_routes(session, nodes, project_id, arch, os_id, os_version, required_baseline):
+    """Pair each node with a bootable image and CPU capability reported by that same node."""
+    routes = []
+    for node in nodes:
+        backend = _node_backend(node, arch)
+        if not backend:
+            continue
+        capabilities = node.capabilities or {}
+        image, registered = _pick_image(session, project_id, arch, os_id, os_version, capabilities.get("allowed_images"))
+        baseline = resolve_cpu_baseline(arch, required_baseline, capabilities.get("allowed_cpu_baselines", []))
+        feasible = bool(image and image.verified and registered and _image_matches_os(image, os_id) and baseline["exact"] is not False)
+        routes.append((node, backend, image, registered, baseline, feasible))
+    return sorted(routes, key=lambda row: (not row[5], row[1] != "kvm", row[0].id))
+
+
 def resolve_cpu_baseline(arch: str, required: str | None, allowed: list[str]) -> dict[str, Any]:
     """按节点真实允许基线解析目标基线。
 
@@ -249,12 +277,20 @@ def build_environment_spec(facts: list[EnvironmentFact]) -> dict[str, Any]:
         "fidelity": "EXACT",
         "note": "内核由镜像选择决定；不一致时门禁标记差异，不修改客户目标结论",
     }
+    system_profile = {}
+    timezone = _measured(_key_fact(facts, "param.timezone"))
+    if timezone and re.fullmatch(r"[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*", str(timezone)) and len(str(timezone)) <= 100:
+        system_profile["timezone"] = str(timezone)
+    swappiness = _measured(_key_fact(facts, "param.sysctl.vm.swappiness"))
+    if re.fullmatch(r"[0-9]{1,3}", str(swappiness)) and int(swappiness) <= 100:
+        system_profile["vm_swappiness"] = int(swappiness)
     return {
         "filesystem": data_disk,
         "security": security,
         "runtime": runtime,
         "kernel": kernel,
         "storage": storage,
+        "system_profile": {"version": 1, **system_profile} if system_profile else {},
     }
 
 
@@ -280,6 +316,22 @@ def build_plan(
     image, image_on_node = _pick_image(
         session, project_id, target_arch, os_id, os_version, caps["allowed_images"]
     )
+    flags = _key_fact(facts, "cpu.flags")
+    visible_flags = flags.value if flags and isinstance(flags.value, list) else []
+    required_baseline = detect_baseline(target_arch, visible_flags) if target_arch else None
+    candidates = _node_routes(session, nodes, project_id, target_arch, os_id, os_version, required_baseline)
+    selected = candidates[0] if candidates else None
+    if selected:
+        node, backend, image, image_on_node, baseline_info, feasible = selected
+        route = "L2" if backend == "kvm" else "L3"
+        route_reason = "同架构 KVM 运行真实内核" if route == "L2" else "授权隔离节点可进行跨架构 TCG 诊断"
+        node_caps = node.capabilities or {}
+    else:
+        route, backend = "L4", ""
+        route_reason = "缺少满足架构及隔离条件的执行节点，需人工补充真实资源"
+        baseline_info = resolve_cpu_baseline(target_arch, required_baseline, [])
+        node_caps = {}
+        feasible = False
 
     items: list[dict[str, Any]] = []
     blocking: list[str] = []
@@ -309,27 +361,8 @@ def build_plan(
             entry["not_reproducible"] = "经论证不适用的硬件特性，记录为不适用/未验证"
         items.append(entry)
 
-    if caps["kvm"] and caps["arch"] and normalize_arch(caps["arch"]) == target_arch:
-        route = "L2"
-        backend = "kvm"
-        route_reason = "同架构 KVM 可验证真实内核与运行时"
-    elif target_arch and target_arch in [normalize_arch(a) for a in caps["tcg_arches"]]:
-        route = "L3"
-        backend = "tcg"
-        route_reason = "跨架构只能用 QEMU System Emulation + TCG 做功能性验证"
-    elif target_arch and caps["tcg_arches"]:
-        route = "L4"
-        backend = ""
-        route_reason = "执行节点未声明该目标架构的 TCG 能力，需真实硬件或补充后端"
-    else:
-        route = "L4"
-        backend = ""
-        route_reason = "缺少可用执行节点能力信息，需人工登记真实硬件证据"
-
-    flags = _key_fact(facts, "cpu.flags")
-    visible_flags = flags.value if flags and isinstance(flags.value, list) else []
-    required_baseline = detect_baseline(target_arch, visible_flags) if target_arch else None
-    baseline_info = resolve_cpu_baseline(target_arch, required_baseline, caps["allowed_cpu_baselines"])
+    if selected and not feasible:
+        blocking.append("NO_SINGLE_COMPATIBLE_NODE")
     selected_baseline = baseline_info["selected"] or None
     cpu_config = qemu_cpu_config(target_arch or "x86_64", baseline=selected_baseline)
     cpu_config["mode"] = "baseline"
@@ -343,9 +376,10 @@ def build_plan(
     cpu_config["baseline_selected"] = baseline_info["selected"]
     cpu_config["baseline_exact"] = baseline_info["exact"]
     cpu_config["baseline_reason"] = baseline_info["reason"]
-    cpu_config["allowed_baselines"] = caps["allowed_cpu_baselines"]
-    cpu_config["allowed_named_models"] = caps["allowed_cpu_models"][:20]
-    cpu_config["allowed_named_model_count"] = len(caps["allowed_cpu_models"])
+    cpu_config["allowed_baselines"] = node_caps.get("allowed_cpu_baselines", [])
+    named_models = node_caps.get("allowed_cpu_models", [])
+    cpu_config["allowed_named_models"] = named_models[:20]
+    cpu_config["allowed_named_model_count"] = len(named_models)
     if target_arch == "aarch64":
         cpu_config.update(allowed_baselines=[], allowed_named_models=[], allowed_named_model_count=0)
 
@@ -395,6 +429,7 @@ def build_plan(
                 "arch": image.arch,
                 "verified": image.verified,
                 "source": image.source,
+                "sha256": image.sha256,
                 "registered_on_node": image_on_node,
                 "os_match": image_os_match,
             }
@@ -407,6 +442,11 @@ def build_plan(
             "capabilities_synced_at": caps["capabilities_synced_at"],
         },
         "node_capabilities": caps,
+        "selected_node_id": selected[0].id if selected else None,
+        "compatible_node_ids": [
+            candidate.id for candidate, mode, node_image, _, _, fits in candidates
+            if fits and mode == backend and node_image is not None and image is not None and node_image.id == image.id
+        ],
         "environment_spec": build_environment_spec(facts),
         "deviations": deviations,
         "items": items,

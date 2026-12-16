@@ -26,6 +26,8 @@ from app.models import (
     Job,
     PreviewSession,
     Product,
+    Project,
+    ProjectMember,
     Report,
     ReproductionPlan,
     Reservation,
@@ -50,28 +52,40 @@ class NodeCreate(BaseModel):
 def dashboard(user: CurrentUser, session: DbSession, project_id: int | None = None) -> dict[str, Any]:
     if project_id is not None:
         ensure_project_access(session, user, project_id)
-        project_filter = project_id
+        visible_projects = [project_id]
     else:
-        project_filter = None
+        visible_projects = select(Project.id).where(Project.archived.is_(False))
+        if user.role != "admin":
+            visible_projects = visible_projects.join(ProjectMember).where(ProjectMember.user_id == user.id)
 
     def count(model, **filters):
-        stmt = select(func.count()).select_from(model)
+        stmt = select(func.count()).select_from(model).where(model.project_id.in_(visible_projects))
         for key, value in filters.items():
             stmt = stmt.where(getattr(model, key) == value)
-        if project_filter is not None and hasattr(model, "project_id"):
-            stmt = stmt.where(model.project_id == project_filter)
         return session.scalar(stmt) or 0
 
     recent_reports = session.scalars(
-        select(Report).where(*( [Report.project_id == project_filter] if project_filter else [] )).order_by(Report.id.desc()).limit(5)
+        select(Report).where(Report.project_id.in_(visible_projects)).order_by(Report.id.desc()).limit(5)
     ).all()
+    failed_states = ("FAILED", "TIMED_OUT", "NEEDS_MANUAL_RECOVERY")
     failed_jobs = session.scalars(
         select(Job)
-        .where(Job.status.in_(("FAILED", "TIMED_OUT", "NEEDS_MANUAL_RECOVERY")))
+        .where(Job.project_id.in_(visible_projects), Job.status.in_(failed_states))
         .order_by(Job.id.desc())
         .limit(5)
     ).all()
-    queue_depth = session.scalar(select(func.count(Job.id)).where(Job.status.in_(("QUEUED", "CLAIMED", "RUNNING")))) or 0
+    job_counts = dict(session.execute(
+        select(Job.status, func.count(Job.id)).where(Job.project_id.in_(visible_projects)).group_by(Job.status)
+    ).all())
+    active_states = ("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED")
+    reservations = session.execute(
+        select(
+            func.coalesce(func.sum(Reservation.vcpu), 0),
+            func.coalesce(func.sum(Reservation.memory_mb), 0),
+            func.coalesce(func.sum(Reservation.disk_gb), 0),
+        )
+        .where(Reservation.state == "RESERVED", Reservation.project_id.in_(visible_projects))
+    ).one()
     return {
         "counts": {
             "customers": count(Customer),
@@ -84,27 +98,28 @@ def dashboard(user: CurrentUser, session: DbSession, project_id: int | None = No
             "reports": count(Report),
         },
         "sandbox_states": {
-            state: session.scalar(
-                select(func.count(Sandbox.id)).where(
-                    *( [Sandbox.project_id == project_filter] if project_filter else [] ),
-                    Sandbox.state == state,
-                )
-            )
-            or 0
+            state: count(Sandbox, state=state)
             for state in ("CREATING", "RUNNING", "STOPPED", "ERROR", "DELETED")
         },
         "reservations": {
-            "vcpu": session.scalar(select(func.coalesce(func.sum(Reservation.vcpu), 0)).where(Reservation.state == "RESERVED")) or 0,
-            "memory_mb": session.scalar(select(func.coalesce(func.sum(Reservation.memory_mb), 0)).where(Reservation.state == "RESERVED")) or 0,
-            "disk_gb": session.scalar(select(func.coalesce(func.sum(Reservation.disk_gb), 0)).where(Reservation.state == "RESERVED")) or 0,
+            "vcpu": reservations[0],
+            "memory_mb": reservations[1],
+            "disk_gb": reservations[2],
         },
-        "queue_depth": queue_depth,
+        "queue_depth": sum(job_counts.get(status, 0) for status in active_states),
+        "job_counts": job_counts,
         "recent_reports": [
             {"id": r.id, "title": r.title, "verdict": r.verdict, "created_at": r.created_at.isoformat()}
             for r in recent_reports
         ],
         "recent_failures": [
-            {"id": j.id, "type": j.type, "status": j.status, "error": j.error} for j in failed_jobs
+            {
+                "id": j.id, "type": j.type, "status": j.status, "stage": j.stage,
+                "created_at": j.created_at.isoformat(), "error": {
+                    key: j.error[key] for key in ("message", "error_code") if key in (j.error or {})
+                },
+            }
+            for j in failed_jobs
         ],
     }
 

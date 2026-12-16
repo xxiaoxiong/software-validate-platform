@@ -237,13 +237,18 @@ def _analyze_executable(path: str, result: dict[str, Any]) -> None:
         else:
             fh.seek(0)
             text = fh.read(4096)
+            if b"\x00" in text:
+                result["status"] = "UNVERIFIED"
+                result["details"] = {"looks_text": False}
+                result["warnings"].append("未知二进制格式，未记录内容预览")
+                return
             try:
                 first_line = text.decode("utf-8", "replace").splitlines()[0]
             except IndexError:
                 first_line = ""
             result["details"] = {
                 "shebang": first_line if first_line.startswith("#!") else "",
-                "looks_text": b"\x00" not in text,
+                "looks_text": True,
                 "preview_lines": [line for line in text.decode("utf-8", "replace").splitlines()[:20] if not line.startswith("#!")][:10],
             }
             result["warnings"].append("非 ELF 文件：仅记录脚本头部，不执行")

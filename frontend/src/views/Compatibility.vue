@@ -1,4 +1,5 @@
 <script setup>
+import PageHeader from "../components/ui/PageHeader.vue"
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 
@@ -187,11 +188,10 @@ onMounted(loadAll)
 
 <template>
   <div>
-    <div class="row" style="justify-content: space-between">
-      <h2>兼容性矩阵</h2>
-      <button @click="loadAll">刷新</button>
-    </div>
-    <p v-if="error" style="color: var(--fail)">{{ error }}</p>
+    <PageHeader title="兼容性矩阵" description="按软件制品与实际环境查看预检、执行和验收证据。">
+      <template #actions><button @click="loadAll">刷新</button></template>
+    </PageHeader>
+    <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
     <p v-if="message" class="muted">{{ message }}</p>
 
     <div class="card">

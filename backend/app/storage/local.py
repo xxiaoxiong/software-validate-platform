@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import shutil
 import uuid
 from pathlib import Path
 from typing import BinaryIO
@@ -71,20 +70,19 @@ class LocalStorage:
         return h.hexdigest()
 
     # --- 制品发布 ---------------------------------------------------------
-    def publish(self, temp_relative: str, target_relative: str) -> tuple[Path, int, str]:
+    def link_upload(self, temp_relative: str, target_relative: str) -> None:
+        """Keep staged bytes until the caller commits the published artifact row."""
         src = self._resolve(temp_relative)
         dst = self._resolve(target_relative)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dst))
-        size = dst.stat().st_size
-        digest = hashlib.sha256()
-        with open(dst, "rb") as fh:
-            for block in iter(lambda: fh.read(1024 * 1024), b""):
-                digest.update(block)
-        return dst, size, digest.hexdigest()
+        try:
+            os.link(src, dst)
+        except FileExistsError:
+            if not dst.samefile(src):
+                raise
 
-    def artifact_relative(self, project_id: int, filename: str) -> str:
-        return f"artifacts/p{project_id}/{uuid.uuid4().hex[:12]}-{safe_filename(filename)}"
+    def artifact_relative(self, project_id: int, filename: str, *, upload_id: str) -> str:
+        return f"artifacts/p{project_id}/{uuid.UUID(upload_id).hex}-{safe_filename(filename)}"
 
     def log_relative(self, project_id: int, kind: str, name: str) -> str:
         return f"logs/p{project_id}/{kind}/{uuid.uuid4().hex[:10]}-{safe_filename(name)}.log"

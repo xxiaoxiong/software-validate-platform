@@ -1,8 +1,34 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import PageHeader from "../components/ui/PageHeader.vue"
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, getToken } from '../api'
+import { RouterLink, useRoute } from 'vue-router'
+import { Plus, RefreshCw } from '@lucide/vue'
+import ContractEditor from '../components/domain/ContractEditor.vue'
+import { confirmAction } from '../app/confirm'
+import ChecklistEditor from '../components/domain/ChecklistEditor.vue'
+import RecipeEditor from '../components/domain/RecipeEditor.vue'
+import StatusBadge from '../components/ui/StatusBadge.vue'
+import { formatTime } from '../app/presentation'
 
-const props = defineProps({ projectId: Number })
+const props = defineProps({ projectId: Number, projectRole: String, user: Object })
+const route = useRoute()
+const canEdit = computed(() => ['admin', 'engineer'].includes(props.user?.role) && ['admin', 'engineer'].includes(props.projectRole))
+const tab = ref('versions')
+const productFilter = ref('')
+const productDialog = ref(null)
+const versionDialog = ref(null)
+const recipeEditor = ref(null)
+const contractEditor = ref(null)
+async function onContractSaved(contract) {
+  message.value = '契约 v' + contract.version + ' 已保存为草稿'
+  await loadContracts()
+}
+async function onRecipeSaved(recipe) {
+  message.value = '已发布配方 #' + recipe.id + ' · v' + recipe.version
+  await loadRecipes()
+}
+const tabs = [{ id: 'versions', label: '产品版本' }, { id: 'artifacts', label: '制品' }, { id: 'contracts', label: '部署契约' }, { id: 'recipes', label: '部署配方' }, { id: 'acceptance', label: '人工验收清单' }]
 
 const KINDS = [
   'docker-archive',
@@ -20,11 +46,19 @@ const KINDS = [
 const products = ref([])
 const productsLoading = ref(false)
 const selectedProductId = ref('')
+const filteredProducts = computed(() => {
+  const query = productFilter.value.trim().toLowerCase()
+  return products.value.filter(product => !query || [product.name, product.description, product.id]
+    .some(value => String(value || '').toLowerCase().includes(query)))
+})
 const productDetail = ref(null)
 const productLoading = ref(false)
 
 const artifacts = ref([])
 const artifactsLoading = ref(false)
+const displayedArtifacts = computed(() => route.params.productId
+  ? (versionArtifacts.value[activeVersionId.value] || [])
+  : artifacts.value)
 
 const activeVersionId = ref('')
 const contracts = ref([])
@@ -36,17 +70,16 @@ const productForm = ref({ name: '', description: '' })
 const versionForm = ref({ version: '', notes: '' })
 
 const upload = ref({ file: null, kind: '', deploymentMode: '', productVersionId: '' })
-const uploadProgress = ref(0)
+const uploadProgress = ref(null)
+const uploadPaused = ref(false)
+let uploadController
+const transferPhases = { hash: '计算文件 SHA-256', upload: '发送缺失分片', verify: '服务端校验与分析', done: '已归档' }
 const uploading = ref(false)
 const uploadResult = ref(null)
 
 const analyzingId = ref(null)
 const analysisArtifact = ref(null)
 
-const newRules = ref('')
-const editContractId = ref(null)
-const editContractVersion = ref('')
-const editRules = ref('')
 const contractBusy = ref(false)
 const contractError = ref('')
 
@@ -205,7 +238,6 @@ async function loadAll() {
 async function selectProduct(product) {
   selectedProductId.value = String(product.id)
   activeVersionId.value = ''
-  editContractId.value = null
   await loadProductDetail()
 }
 
@@ -260,17 +292,20 @@ async function createVersion() {
 
 async function chooseVersion(versionId) {
   activeVersionId.value = String(versionId)
-  editContractId.value = null
   await Promise.all([loadContracts(), loadRecipes()])
 }
 
 function onFileChange(event) {
   upload.value.file = event.target.files && event.target.files[0] ? event.target.files[0] : null
-  uploadProgress.value = 0
+  uploadProgress.value = null
   uploadResult.value = null
 }
 
 async function submitUpload() {
+  if (uploading.value) return
+  uploadPaused.value = false
+  const controller = new AbortController()
+  uploadController = controller
   error.value = ''
   message.value = ''
   permissionDenied.value = false
@@ -280,27 +315,31 @@ async function submitUpload() {
     return
   }
   uploading.value = true
-  uploadProgress.value = 0
+  uploadProgress.value = null
   try {
     const result = await api.uploadArtifact(props.projectId, upload.value.file, {
       kind: upload.value.kind,
+      userId: props.user?.id,
+      signal: controller.signal,
       productVersionId: upload.value.productVersionId ? Number(upload.value.productVersionId) : null,
       deploymentMode: upload.value.deploymentMode,
-      onProgress: (percent) => {
-        uploadProgress.value = percent
+      onProgress: (progress) => {
+        uploadProgress.value = progress
       }
     })
-    uploadProgress.value = 100
     uploadResult.value = result
     message.value = `上传完成：${result.name}（状态 ${result.state}）`
     upload.value.file = null
     await Promise.all([loadArtifacts(), loadProductDetail()])
   } catch (e) {
-    handleError(e)
+    if (controller.signal.aborted) uploadPaused.value = true
+    else handleError(e)
   } finally {
     uploading.value = false
   }
 }
+
+onBeforeUnmount(() => uploadController?.abort())
 
 async function analyze(artifact) {
   error.value = ''
@@ -341,75 +380,10 @@ async function download(artifact) {
   }
 }
 
-function parseRules(text, label) {
-  if (!text.trim()) throw new Error(`${label}：请填写规则 JSON 数组`)
-  let parsed
-  try {
-    parsed = JSON.parse(text)
-  } catch (e) {
-    throw new Error(`${label}：JSON 解析失败 - ${e.message}`)
-  }
-  if (!Array.isArray(parsed) || !parsed.length) throw new Error(`${label}：规则必须是非空数组`)
-  return parsed
-}
-
-async function createContract() {
-  contractError.value = ''
-  error.value = ''
-  message.value = ''
-  if (!activeVersionId.value) {
-    contractError.value = '请先选择产品版本'
-    return
-  }
-  contractBusy.value = true
-  try {
-    const rules = parseRules(newRules.value, '创建契约')
-    const data = await api.createContract(props.projectId, Number(activeVersionId.value), { rules })
-    message.value = `已创建契约 v${data.version}（${data.state}）`
-    newRules.value = ''
-    await loadContracts()
-  } catch (e) {
-    contractError.value = describeError(e)
-  } finally {
-    contractBusy.value = false
-  }
-}
-
-function startEdit(contract) {
-  contractError.value = ''
-  editContractId.value = contract.id
-  editContractVersion.value = contract.version
-  editRules.value = JSON.stringify(contract.rules || [], null, 2)
-}
-
-function cancelEdit() {
-  editContractId.value = null
-  editContractVersion.value = ''
-  editRules.value = ''
-}
-
-async function saveContract() {
-  contractError.value = ''
-  error.value = ''
-  message.value = ''
-  if (!editContractId.value) return
-  contractBusy.value = true
-  try {
-    const rules = parseRules(editRules.value, '保存契约')
-    await api.saveContract(props.projectId, editContractId.value, { rules })
-    message.value = `契约 v${editContractVersion.value} 已保存`
-    editContractId.value = null
-    editContractVersion.value = ''
-    editRules.value = ''
-    await loadContracts()
-  } catch (e) {
-    contractError.value = describeError(e)
-  } finally {
-    contractBusy.value = false
-  }
-}
-
 async function publishContract(contract) {
+  if (contractBusy.value || !await confirmAction('已发布规则用于静态预检和任务绑定。修改规则时需要新草稿。', {
+    title: '发布契约 v' + contract.version, confirmLabel: '发布契约',
+  })) return
   contractError.value = ''
   error.value = ''
   message.value = ''
@@ -441,40 +415,64 @@ function checkExpectation(check) {
   return Object.keys(rest).length ? JSON.stringify(rest) : '（无附加参数）'
 }
 
-onMounted(loadAll)
+onMounted(async () => {
+  await loadAll()
+  const productId = Number(route.params.productId)
+  if (productId) await selectProduct({ id: productId })
+})
 </script>
 
 <template>
   <div>
-    <div class="row" style="justify-content: space-between">
-      <h2>产品与制品</h2>
-      <button @click="loadAll">刷新</button>
-    </div>
-    <p v-if="error" style="color: var(--fail)">{{ error }}</p>
+    <PageHeader :title="route.params.productId ? (productDetail?.name || '产品详情') : '产品与制品'"
+      description="为产品版本维护制品、部署契约、配方与分析证据。">
+      <template #actions>
+        <RouterLink v-if="route.params.productId" class="button" :to="{ name: 'products', params: { projectId } }">返回产品列表</RouterLink>
+        <button type="button" @click="loadAll"><RefreshCw :size="15" />刷新</button>
+        <button v-if="!route.params.productId && canEdit" class="primary" @click="productDialog.showModal()"><Plus :size="16" />新建产品</button>
+        <button v-if="route.params.productId && productDetail && canEdit" class="primary" @click="versionDialog.showModal()"><Plus :size="16" />新增版本</button>
+      </template>
+    </PageHeader>
+    <dialog v-if="canEdit" ref="productDialog" class="confirm-dialog" aria-labelledby="product-dialog-title">
+      <form class="dialog-form" @submit.prevent="async () => { await createProduct(); if (!error) productDialog.close() }">
+        <h2 id="product-dialog-title">新建产品</h2>
+        <label for="product-name">产品名称</label><input id="product-name" v-model.trim="productForm.name" required maxlength="160" autofocus />
+        <label for="product-description">描述（可选）</label><textarea id="product-description" v-model.trim="productForm.description" rows="3" />
+        <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+        <div class="dialog-actions"><button type="button" @click="productDialog.close()">取消</button><button class="primary">新建产品</button></div>
+      </form>
+    </dialog>
+    <dialog v-if="canEdit" ref="versionDialog" class="confirm-dialog" aria-labelledby="version-dialog-title">
+      <form class="dialog-form" @submit.prevent="async () => { await createVersion(); if (!error) versionDialog.close() }">
+        <h2 id="version-dialog-title">新增版本</h2>
+        <label for="version-name">版本号</label><input id="version-name" v-model.trim="versionForm.version" required maxlength="100" autofocus />
+        <label for="version-note">备注（可选）</label><textarea id="version-note" v-model.trim="versionForm.notes" rows="3" />
+        <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+        <div class="dialog-actions"><button type="button" @click="versionDialog.close()">取消</button><button class="primary">新增版本</button></div>
+      </form>
+    </dialog>
+    <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
     <p v-if="message" class="muted">{{ message }}</p>
     <p v-if="permissionDenied" class="muted">
       仅 engineer 及以上角色可创建产品/版本、上传与重新分析制品、维护契约；请切换账号或联系管理员授权。
     </p>
 
-    <div class="card">
-      <h3>产品</h3>
-      <div class="row" style="margin-bottom: 8px">
-        <input v-model="productForm.name" placeholder="产品名称（必填）" />
-        <input v-model="productForm.description" placeholder="描述（可选）" style="min-width: 240px" />
-        <button class="primary" @click="createProduct">新建产品</button>
-      </div>
+    <nav v-if="!route.params.productId" class="section-nav" aria-label="产品资产分类">
+      <button :aria-pressed="tab === 'versions'" @click="tab = 'versions'">产品列表</button>
+      <button :aria-pressed="tab === 'artifacts'" @click="tab = 'artifacts'">项目制品</button>
+    </nav>
+    <div v-if="!route.params.productId && tab === 'versions'" class="card">
+      <div class="toolbar"><label for="product-filter">查找产品</label><input id="product-filter" v-model="productFilter" placeholder="名称、描述或 ID" /></div>
       <div style="overflow-x: auto">
         <table>
           <tr><th>ID</th><th>名称</th><th>描述</th><th>创建时间</th><th>操作</th></tr>
-          <tr v-for="p in products" :key="p.id">
+          <tr v-for="p in filteredProducts" :key="p.id">
             <td>{{ p.id }}</td>
             <td>{{ p.name }}</td>
             <td class="muted">{{ p.description || '—' }}</td>
-            <td class="muted">{{ p.created_at }}</td>
+            <td class="muted"><time :datetime="p.created_at">{{ formatTime(p.created_at) }}</time></td>
             <td>
-              <button :disabled="String(p.id) === String(selectedProductId)" @click="selectProduct(p)">
-                {{ String(p.id) === String(selectedProductId) ? '已选中' : '选中' }}
-              </button>
+              <RouterLink :to="{ name: 'product-detail', params: { projectId, productId: p.id } }">管理产品</RouterLink>
             </td>
           </tr>
         </table>
@@ -483,14 +481,17 @@ onMounted(loadAll)
       <p v-else-if="!products.length" class="muted">暂无产品</p>
     </div>
 
-    <div v-if="productLoading" class="card"><p class="muted">产品详情加载中…</p></div>
-    <div v-else-if="productDetail" class="card">
-      <h3>版本 · {{ productDetail.name }}</h3>
-      <div class="row" style="margin-bottom: 8px">
-        <input v-model="versionForm.version" placeholder="版本号（必填）" />
-        <input v-model="versionForm.notes" placeholder="备注（可选）" style="min-width: 240px" />
-        <button class="primary" @click="createVersion">新增版本</button>
-      </div>
+    <div v-if="route.params.productId && productLoading" class="card"><p class="muted">产品详情加载中…</p></div>
+    <nav v-if="route.params.productId && productDetail" class="section-nav" aria-label="产品版本资产">
+      <button v-for="item in tabs" :key="item.id" :aria-pressed="tab === item.id" :disabled="item.id !== 'versions' && !activeVersionId" @click="tab = item.id">{{ item.label }}</button>
+      <label for="active-version" class="muted">当前版本</label>
+      <select id="active-version" :value="activeVersionId" @change="chooseVersion(Number($event.target.value))">
+        <option v-if="!productDetail.versions.length" value="">暂无版本</option>
+        <option v-for="item in productDetail.versions" :key="item.id" :value="item.id">{{ item.version }}</option>
+      </select>
+    </nav>
+    <div v-if="route.params.productId && productDetail && tab === 'versions'" class="card">
+      <h3>产品版本</h3>
       <div style="overflow-x: auto">
         <table>
           <tr><th>ID</th><th>版本</th><th>备注</th><th>制品数</th><th>制品架构</th><th>部署模式</th><th>操作</th></tr>
@@ -503,7 +504,7 @@ onMounted(loadAll)
             <td class="muted">{{ versionModes(v.id) }}</td>
             <td>
               <button @click="chooseVersion(v.id)">
-                {{ String(v.id) === String(activeVersionId) ? '管理契约/配方' : '选择' }}
+                {{ String(v.id) === String(activeVersionId) ? '已选中' : '选择' }}
               </button>
             </td>
           </tr>
@@ -513,10 +514,10 @@ onMounted(loadAll)
       <p class="muted">产品版本本身不存储架构/部署模式，二者随制品记录并按版本汇总展示。</p>
     </div>
 
-    <div class="card">
+    <div v-if="tab === 'artifacts' && canEdit" class="card">
       <h3>上传制品</h3>
       <div class="row" style="margin-bottom: 8px">
-        <input type="file" @change="onFileChange" />
+        <input type="file" aria-label="选择制品文件" :disabled="uploading" @change="onFileChange" />
         <select v-model="upload.kind">
           <option value="">类型（自动推断）</option>
           <option v-for="k in KINDS" :key="k" :value="k">{{ k }}</option>
@@ -534,15 +535,16 @@ onMounted(loadAll)
           {{ uploading ? '上传中…' : '上传' }}
         </button>
       </div>
-      <div v-if="uploading || uploadProgress" class="row">
-        <div style="flex: 1; height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden">
-          <div
-            :style="{ width: `${uploadProgress}%`, height: '100%', background: 'var(--brand)', transition: 'width .2s' }"
-          ></div>
-        </div>
-        <span class="muted">{{ uploadProgress }}%</span>
+      <div v-if="uploadProgress" class="transfer-progress" role="status">
+        <strong>{{ transferPhases[uploadProgress.phase] }}</strong>
+        <span v-if="uploadProgress.resumed" class="muted">从服务端已收分片继续</span>
+        <progress v-if="uploadProgress.phase !== 'verify'" :value="uploadProgress.bytes" :max="uploadProgress.total" aria-label="当前阶段进度"></progress>
+        <progress v-else aria-label="等待服务端检验"></progress>
+        <span v-if="uploadProgress.phase !== 'verify'" class="muted">{{ fmtSize(uploadProgress.bytes) }} / {{ fmtSize(uploadProgress.total) }}</span>
+        <button v-if="uploading && uploadProgress.phase !== 'verify'" type="button" @click="uploadController.abort()">暂停</button>
       </div>
-      <p class="muted">上传采用分片会话（按服务端 chunk_size 切分），完成后服务端校验 SHA-256 并做静态分析。</p>
+      <p class="muted" v-if="uploadPaused">上传已暂停，可用同一文件及相同绑定继续。</p>
+      <p class="muted">刷新后重新选择同一文件和相同绑定。平台核对摘要后，仅发送服务端未收到的分片。</p>
       <div v-if="uploadResult" style="margin-top: 8px">
         <p>
           制品 #{{ uploadResult.id }} · {{ uploadResult.name }}
@@ -557,7 +559,7 @@ onMounted(loadAll)
       </div>
     </div>
 
-    <div class="card">
+    <div v-if="tab === 'artifacts'" class="card">
       <h3>制品列表</h3>
       <div style="overflow-x: auto">
         <table>
@@ -565,7 +567,7 @@ onMounted(loadAll)
             <th>ID</th><th>名称</th><th>类型</th><th>架构</th><th>部署模式</th><th>大小</th>
             <th>SHA-256</th><th>状态</th><th>产品版本</th><th>创建时间</th><th>操作</th>
           </tr>
-          <tr v-for="a in artifacts" :key="a.id">
+          <tr v-for="a in displayedArtifacts" :key="a.id">
             <td>{{ a.id }}</td>
             <td>{{ a.name }}</td>
             <td>{{ a.kind }}</td>
@@ -587,10 +589,10 @@ onMounted(loadAll)
         </table>
       </div>
       <p v-if="artifactsLoading" class="muted">加载中…</p>
-      <p v-else-if="!artifacts.length" class="muted">暂无制品</p>
+      <p v-else-if="!displayedArtifacts.length" class="muted">暂无制品</p>
     </div>
 
-    <div v-if="analysisArtifact" class="card">
+    <div v-if="tab === 'artifacts' && analysisArtifact" class="card">
       <div class="row" style="justify-content: space-between">
         <h3>制品分析 · #{{ analysisArtifact.id }} {{ analysisArtifact.name }}</h3>
         <button @click="analysisArtifact = null">关闭</button>
@@ -625,8 +627,11 @@ onMounted(loadAll)
       <pre>{{ JSON.stringify((analysisArtifact.analysis || {}).details || {}, null, 2) }}</pre>
     </div>
 
-    <div class="card">
-      <h3>契约规则</h3>
+    <div v-if="route.params.productId && tab === 'contracts'" class="card">
+      <div class="row"><h3>契约规则</h3>
+        <button v-if="canEdit" type="button" class="primary" @click="contractEditor.open()"><Plus :size="15" />新建草稿</button>
+      </div>
+      <ContractEditor v-if="canEdit" ref="contractEditor" :project-id="projectId" :version-id="Number(activeVersionId)" @saved="onContractSaved" />
       <div class="row" style="margin-bottom: 8px">
         <select v-model="activeVersionId" @change="chooseVersion(activeVersionId)">
           <option value="">选择产品版本</option>
@@ -646,8 +651,9 @@ onMounted(loadAll)
             <td class="muted" style="word-break: break-all; max-width: 220px">{{ c.content_sha256 || '—' }}</td>
             <td class="muted">{{ c.published_at || '—' }}</td>
             <td>
-              <button v-if="c.state === 'draft'" :disabled="contractBusy" @click="startEdit(c)">编辑</button>
-              <button style="margin-left: 6px" :disabled="contractBusy || c.state === 'published'" @click="publishContract(c)">
+              <button v-if="canEdit && c.state === 'draft'" :disabled="contractBusy" @click="contractEditor.open(c)">编辑草稿</button>
+              <button v-if="canEdit && c.state === 'published'" :disabled="contractBusy" @click="contractEditor.open(c, true)">复制为草稿</button>
+              <button v-if="canEdit && c.state !== 'published'" style="margin-left: 6px" :disabled="contractBusy" @click="publishContract(c)">
                 {{ c.state === 'published' ? '已发布' : '发布' }}
               </button>
             </td>
@@ -657,45 +663,29 @@ onMounted(loadAll)
       <p v-if="contractsLoading" class="muted">加载中…</p>
       <p v-else-if="!contracts.length" class="muted">该版本暂无契约</p>
 
-      <div v-if="editContractId" style="margin-top: 12px">
-        <h4>编辑契约 #{{ editContractId }}（仅草稿可编辑）</h4>
-        <textarea v-model="editRules" rows="8" style="width: 100%; font-family: Consolas, monospace; font-size: 12px"></textarea>
-        <div class="row" style="margin-top: 6px">
-          <button class="primary" :disabled="contractBusy" @click="saveContract">保存</button>
-          <button @click="cancelEdit">取消</button>
-        </div>
-      </div>
-
-      <div style="margin-top: 12px">
-        <h4>创建契约草稿</h4>
-        <textarea
-          v-model="newRules"
-          rows="8"
-          style="width: 100%; font-family: Consolas, monospace; font-size: 12px"
-          placeholder='[{"id":"GLIBC-MIN","title":"glibc 最低版本","fact_key":"lib.glibc","operator":"gte_version","expected":"2.28","severity":"blocker"}]'
-        ></textarea>
-        <div class="row" style="margin-top: 6px">
-          <button class="primary" :disabled="contractBusy || !activeVersionId" @click="createContract">创建草稿</button>
-          <span class="muted">规则字段：id / fact_key 或 builtin / operator / severity / expected。</span>
-        </div>
-      </div>
     </div>
 
-    <div class="card">
-      <h3>部署配方与检查清单</h3>
+    <ChecklistEditor v-if="route.params.productId && tab === 'acceptance'" :project-id="projectId" :version-id="Number(activeVersionId)" :editable="canEdit" />
+    <RecipeEditor v-if="canEdit" ref="recipeEditor" :project-id="projectId" :version-id="Number(activeVersionId)" @saved="onRecipeSaved" />
+    <div v-if="route.params.productId && tab === 'recipes'" class="card">
+      <div class="row"><h3>部署配方与自动检查</h3>
+        <button v-if="canEdit" type="button" class="primary" :disabled="!activeVersionId" @click="recipeEditor.open()"><Plus :size="15" />新建配方</button>
+      </div>
       <p class="muted">当前版本：{{ versionName(activeVersionId) }}</p>
       <p v-if="recipesLoading" class="muted">加载中…</p>
       <p v-else-if="!recipes.length" class="muted">该版本暂无配方</p>
       <div v-for="recipe in recipes" :key="recipe.id" style="margin-bottom: 14px">
         <h4>
           配方 #{{ recipe.id }} · {{ recipe.name }}
-          <span class="badge" :class="recipe.state === 'published' ? 'VERIFIED' : 'PENDING'" style="margin-left: 6px">
-            {{ recipe.state }}
-          </span>
+          <StatusBadge :status="recipe.state" :label="recipe.state === 'published' ? '已发布' : recipe.state" />
         </h4>
         <p class="muted">
           模式 {{ recipe.mode }} · 版本 v{{ recipe.version }} · 步骤 {{ ((recipe.spec || {}).steps || []).length }}
         </p>
+        <div v-if="canEdit" class="toolbar">
+          <button type="button" @click="recipeEditor.open(recipe)">编辑为新版本</button>
+          <button type="button" @click="recipeEditor.open(recipe, true)">复制配方</button>
+        </div>
         <div v-if="((recipe.spec || {}).checks || []).length" style="overflow-x: auto">
           <table>
             <tr><th>名称</th><th>类型</th><th>期望</th></tr>

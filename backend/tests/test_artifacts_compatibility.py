@@ -105,6 +105,15 @@ def test_chunk_upload_checksum_and_download(client, auth, project_id):
     assert hashlib.sha256(download.content).hexdigest() == artifact["sha256"]
 
 
+def test_binary_with_nul_is_published_without_text_preview(client, auth, project_id):
+    versions = _setup_product(client, auth, project_id)
+    content = b"unrecognized binary\x00\x01\x02"
+    artifact = _upload(client, auth, project_id, versions["version"]["id"], content, "opaque.bin", "binary")
+    assert artifact["analysis"]["details"] == {"looks_text": False}
+    download = client.get(f"/api/v1/projects/{project_id}/artifacts/{artifact['id']}/download", headers=auth)
+    assert download.status_code == 200 and download.content == content
+
+
 def test_checksum_mismatch_rejected(client, auth, project_id):
     content = b"hello artifact"
     session = client.post(

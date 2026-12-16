@@ -7,11 +7,14 @@ from __future__ import annotations
 import base64
 import io
 import os
+import posixpath
+import shlex
 import stat
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import paramiko
 from cryptography.hazmat.primitives import serialization
@@ -218,6 +221,70 @@ class GuestConnector:
         finally:
             sftp.close()
         return buf.getvalue()
+
+    def publish_file(self, source: BinaryIO, remote_path: str, size: int, digest: str, *, overwrite: bool) -> str:
+        """Stage a file in the Guest and rename it after independent size and digest checks."""
+        parent = posixpath.dirname(remote_path)
+        self.mkdir_p(parent)
+        free = self.exec(f"df -Pk -- {shlex.quote(parent)}", timeout=30)
+        try:
+            free_bytes = int(free.stdout.strip().splitlines()[-1].split()[3]) * 1024
+        except (ValueError, IndexError):
+            free_bytes = -1
+        if free.exit_code != 0 or free_bytes < size:
+            raise ApiError("INSUFFICIENT_GUEST_SPACE", "Guest 文件系统空间不足或无法确认", status_code=409)
+        temporary = posixpath.join(parent, ".vvp-transfer-" + uuid.uuid4().hex)
+        client = self._client or self._connect()
+        sftp = client.open_sftp()
+        try:
+            _check_remote_file(sftp, remote_path)
+            if not overwrite:
+                try:
+                    sftp.lstat(remote_path)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise ApiError("FILE_EXISTS", "目标文件已存在，须先确认覆盖", status_code=409)
+            sftp.get_channel().settimeout(45)
+            with sftp.open(temporary, "wx", bufsize=256 * 1024) as target:
+                target.set_pipelined()
+                while block := source.read(256 * 1024):
+                    target.write(block)
+            if sftp.lstat(temporary).st_size != size:
+                raise ApiError("GUEST_TRANSFER_MISMATCH", "Guest 文件长度与登记值不一致", status_code=502)
+            check = self.exec(f"sha256sum -- {shlex.quote(temporary)}", timeout=600)
+            actual = check.stdout.split()[0] if check.exit_code == 0 and check.stdout.strip() else ""
+            if actual != digest:
+                raise ApiError("GUEST_TRANSFER_MISMATCH", "Guest 文件摘要与登记值不一致", status_code=502)
+            sftp.chmod(temporary, 0o640)
+            _check_remote_file(sftp, remote_path)
+            if overwrite:
+                sftp.posix_rename(temporary, remote_path)
+            else:
+                sftp.rename(temporary, remote_path)
+            return actual
+        finally:
+            try:
+                sftp.remove(temporary)
+            except OSError:
+                pass
+            sftp.close()
+
+    def open_file_stream(self, remote_path: str):
+        client = self._client or self._connect()
+        sftp = client.open_sftp()
+        try:
+            sftp.get_channel().settimeout(45)
+            _check_remote_file(sftp, remote_path)
+            handle = sftp.open(remote_path, "rb", bufsize=256 * 1024)
+            info = handle.stat()
+            if not stat.S_ISREG(info.st_mode or 0):
+                handle.close()
+                raise ApiError("FORBIDDEN_PATH", "文件接口禁止特殊设备", status_code=403)
+            return sftp, handle, info.st_size
+        except Exception:
+            sftp.close()
+            raise
 
     def listdir(self, path: str) -> list[dict[str, Any]]:
         client = self._client or self._connect()

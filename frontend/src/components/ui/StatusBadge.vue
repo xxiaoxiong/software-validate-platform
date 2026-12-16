@@ -1,0 +1,27 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { CircleAlert, CircleCheck, CircleDashed, CircleHelp, CirclePause, Loader } from '@lucide/vue'
+
+const props = defineProps<{ status?: string | null; label?: string }>()
+type Kind = 'good' | 'active' | 'bad' | 'warn' | 'neutral' | 'pending'
+const states: Record<string, [string, Kind]> = {
+  RUNNING: ['运行中', 'active'], CLAIMED: ['已认领', 'active'], CREATING: ['创建中', 'active'],
+  QUEUED: ['等待执行', 'pending'], CANCEL_REQUESTED: ['等待取消', 'pending'], WAITING_USER: ['等待操作', 'warn'],
+  SUCCEEDED: ['执行成功', 'good'], PASS: ['通过', 'good'], COLLECTED: ['已采集', 'good'], VERIFIED: ['复现已验证', 'good'],
+  PASS_IN_SCOPE: ['范围内通过', 'good'], ONLINE: ['在线', 'active'], FAILED: ['失败', 'bad'],
+  FAIL: ['失败', 'bad'], ERROR: ['错误', 'bad'], BLOCKED: ['阻断', 'bad'], CHECKS_FAILED: ['检查失败', 'bad'],
+  TIMED_OUT: ['已超时', 'bad'], NEEDS_MANUAL_RECOVERY: ['需人工恢复', 'warn'], INCOMPLETE: ['未完成', 'warn'],
+  CONDITIONAL: ['有条件通过', 'warn'], DEGRADED: ['存在复现差异', 'warn'], RISK: ['有风险', 'warn'],
+  UNVERIFIED: ['未验证', 'neutral'], CANCELLED: ['已取消', 'neutral'], STOPPED: ['已停止', 'neutral'],
+  DELETED: ['已删除', 'neutral'], OFFLINE: ['离线', 'neutral'], DIAGNOSTIC: ['诊断运行', 'warn'],
+}
+const icons = { good: CircleCheck, active: Loader, bad: CircleAlert, warn: CircleAlert, neutral: CircleHelp, pending: CirclePause }
+const state = computed<[string, Kind]>(() => states[props.status || ''] || [props.status || '未知', 'neutral'])
+</script>
+
+<template>
+  <span class="status-badge" :data-tone="state[1]" :title="status || undefined">
+    <component :is="status ? icons[state[1]] : CircleDashed" :size="13" aria-hidden="true" />
+    <span>{{ label || state[0] }}</span>
+  </span>
+</template>

@@ -6,15 +6,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from typing import Any
 
 from jinja2 import Environment, select_autoescape
 from sqlalchemy import select
 
+from app.acceptance import acceptance_coverage, checklist_out, latest_acceptance
 from app.db import SessionLocal
 from app.errors import ApiError
 from app.models import (
-    AcceptanceRecord,
+    AcceptanceChecklist,
     Artifact,
     CheckRun,
     DeploymentContractVersion,
@@ -94,6 +96,11 @@ TEMPLATE = """<!DOCTYPE html>
 </table>
 
 <h2>9. 人工验收</h2>
+{% if report.checklist %}
+<p>清单 v{{ report.checklist.version }} · SHA-256 {{ report.checklist.content_sha256 }} ·
+必测覆盖 {{ report.acceptance_coverage.completed_count }}/{{ report.acceptance_coverage.required_count }} ·
+签验时间 {{ report.acceptance_signed_at or '尚未签验' }}</p>
+{% else %}<p>历史部署未绑定固定验收清单。</p>{% endif %}
 {% if report.acceptance %}
 <table><tr><th>检查项</th><th>结果</th><th>验收人</th><th>备注</th></tr>
 {% for a in report.acceptance %}<tr><td>{{ a.item }}</td><td>{{ a.status }}</td><td>{{ a.reviewer }}</td><td>{{ a.note }} · {{ a.at }} · {{ a.attachment }}</td></tr>{% endfor %}
@@ -131,9 +138,9 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
         select(CheckRun).where(CheckRun.deployment_run_id == run.id).order_by(CheckRun.id.desc())
     ).all()
     latest_checks = check_runs[0] if check_runs else None
-    acceptance = session.scalars(
-        select(AcceptanceRecord).where(AcceptanceRecord.deployment_run_id == run.id).order_by(AcceptanceRecord.id)
-    ).all()
+    records = latest_acceptance(session, run)
+    acceptance = list(records.values())
+    checklist = session.get(AcceptanceChecklist, run.checklist_id) if run.checklist_id else None
     steps = session.scalars(
         select(DeploymentStep).where(DeploymentStep.run_id == run.id).order_by(DeploymentStep.seq)
     ).all()
@@ -142,13 +149,18 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
     checks_summary = (latest_checks.summary if latest_checks else {}) or {}
     drift = run.drift or {"status": "UNKNOWN", "changes": [], "unexpected": []}
 
-    acceptance_all_pass = bool(acceptance) and all(a.status == "PASS" for a in acceptance)
-    acceptance_done = bool(acceptance) and all(a.status in {"PASS", "FAIL"} for a in acceptance)
+    coverage = acceptance_coverage(checklist, records)
+    acceptance_done = bool(checklist and run.acceptance_signed_at and not coverage["missing"] and not coverage["blocked"])
+    acceptance_all_pass = acceptance_done and not coverage["failed"]
     manual_failed = any(a.status == "FAIL" for a in acceptance)
     checks_failed = any(i.status in {"FAIL", "ERROR"} for i in latest_checks.items) if latest_checks else False
-    checks_ok = bool(latest_checks and latest_checks.items and latest_checks.state == "SUCCEEDED"
-                     and len(latest_checks.items) == len((recipe.spec or {}).get("checks", []))
-                     and all(i.status == "PASS" for i in latest_checks.items)) if recipe else False
+    expected_checks = Counter(
+        check.get("name") or f"{check.get('type')}-{index}"
+        for index, check in enumerate((recipe.spec or {}).get("checks", []) if recipe else [])
+    )
+    checks_ok = bool(latest_checks and expected_checks and latest_checks.state == "SUCCEEDED"
+                     and len(latest_checks.items) == sum(expected_checks.values())
+                     and Counter(item.name for item in latest_checks.items if item.status == "PASS") == expected_checks)
     precheck = "UNKNOWN"
     if plan and plan.run_id:
         from app.models import CompatibilityRun
@@ -161,7 +173,9 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
         {"stage": "环境复现", "result": repro_status, "note": "Guest 实测与客户目标比对结果"},
         {"stage": "部署执行", "result": run.state, "note": "真实步骤与退出码见部署步骤"},
         {"stage": "自动检查", "result": "PASS" if checks_ok else ("FAIL" if checks_failed else "INCOMPLETE"), "note": str(checks_summary)},
-        {"stage": "人工验收", "result": "FAIL" if manual_failed else ("PASS" if acceptance_all_pass else "INCOMPLETE"), "note": f"{len(acceptance)} 条记录"},
+        {"stage": "人工验收", "result": "FAIL" if manual_failed else ("PASS" if acceptance_all_pass else "INCOMPLETE"),
+         "note": f"完成 {coverage['completed_count']}/{coverage['required_count']} 项必测；"
+                 + ("已签验" if run.acceptance_signed_at else "未签验")},
     ]
 
     if run.state not in {"SUCCEEDED"}:
@@ -178,10 +192,12 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
         reason = "复现门禁被关键差异阻断"
     elif manual_failed:
         verdict, reason = "FAILED", "人工验收失败"
-    elif bound.get("diagnostic_mode"):
+    elif bound.get("diagnostic_mode") or (sandbox and sandbox.backend == "tcg"):
         verdict, reason = "INCOMPLETE", "诊断任务不得签发目标合格结论"
     elif not checks_ok or not customer_snapshot or not guest_snapshot or not contract or not plan:
         verdict, reason = "INCOMPLETE", "客户、Guest、契约、计划或自动检查证据不完整"
+    elif (bound.get("image_verification") or {}).get("method") != "agent_boot":
+        verdict, reason = "INCOMPLETE", "缺少创建本次 Guest 所绑定的镜像系统实测证据"
     elif (precheck not in {"PASS", "PASS_WITH_RISK"} or bound.get("guest_conclusion") not in {"PASS", "PASS_WITH_RISK"}
           or repro_status not in {"VERIFIED", "DEGRADED"} or drift["status"] == "UNKNOWN"
           or (plan.plan or {}).get("blocking_reasons")):
@@ -216,6 +232,10 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
         "verdict": verdict,
         "verdict_reason": reason,
         "conclusions": conclusions,
+        "checklist": checklist_out(checklist) if checklist else None,
+        "acceptance_coverage": coverage,
+        "acceptance_signed_at": run.acceptance_signed_at.isoformat() if run.acceptance_signed_at else None,
+        "acceptance_signed_by": run.acceptance_signed_by,
         "environment": {
             "客户快照": f"{customer_snapshot.anonymous_host_alias} @ {customer_snapshot.collected_at.isoformat()}" if customer_snapshot else "未绑定",
             "复现计划": run.plan_id,

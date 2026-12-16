@@ -77,18 +77,18 @@ async def _recv_text(ws) -> str:
     return chunk
 
 
-async def run_command(token: str, session_id: str, command: str, marker: str, timeout: float = 40.0) -> str:
+async def run_command(ticket: str, session_id: str, command: str, marker: str, timeout: float = 40.0) -> str:
     """经平台终端 WebSocket 在 Guest 内执行命令，返回输出（真实 SSH，不是模拟）。"""
-    url = f"{WS_BASE}/ws/terminal/{session_id}?token={token}"
+    url = f"{WS_BASE}/ws/terminal/{session_id}"
     buffer = ""
-    async with connect(url, open_timeout=20, close_timeout=5) as ws:
+    async with connect(url, subprotocols=["vvp.terminal.v2", "ticket." + ticket], open_timeout=20, close_timeout=5) as ws:
         deadline = time.time() + timeout
         while time.time() < deadline and "$" not in buffer:
             try:
                 buffer += await asyncio.wait_for(_recv_text(ws), timeout=max(1.0, deadline - time.time()))
             except asyncio.TimeoutError:
                 break
-        await ws.send(f"{command}; echo {marker}\n")
+        await ws.send(f"{command}; echo {marker}\n".encode())
         deadline = time.time() + timeout
         while time.time() < deadline:
             if marker in buffer:
@@ -261,13 +261,13 @@ def main() -> int:
     # 7) Guest 内实测（终端 WebSocket → SSH）
     sessions = client.post(f"{API}/projects/{pid}/sandboxes/{sandbox_id}/terminal-sessions")
     sessions.raise_for_status()
-    save("terminal-session.json", sessions.json())
+    save("terminal-session.json", {key: value for key, value in sessions.json().items() if key != "ticket"})
 
     def term(cmd: str, marker: str, timeout: float = 45.0) -> str:
         # 终端会话是一次性的：每次命令重新申请会话，避免复用被关闭的 WS 会话（403）。
         created_session = client.post(f"{API}/projects/{pid}/sandboxes/{sandbox_id}/terminal-sessions")
         created_session.raise_for_status()
-        return asyncio.run(run_command(token, created_session.json()["id"], cmd, marker, timeout))
+        return asyncio.run(run_command(created_session.json()["ticket"], created_session.json()["id"], cmd, marker, timeout))
 
     uname = term("uname -m", "TCG-UNAME-DONE")
     save("guest-uname.txt", uname)

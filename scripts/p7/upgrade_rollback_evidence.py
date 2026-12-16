@@ -5,9 +5,8 @@ P7-07 只覆盖了 `pg_dump/pg_restore` 与 alembic downgrade/upgrade 往返，�
 （暂停 Worker、替换镜像、迁移前置、回滚后数据一致）。本脚本在**独立 project/端口/卷**上跑一遍，
 不影响本机开发栈，结束后 `down -v` 清理。
 
-诚实边界：本演练使用同一镜像内容的不同 tag（1.0.1 由 1.0.0 `docker tag` 生成），
-数据库 head 不变，因此验证的是**升级编排与回滚机制**（暂停、迁移幂等、镜像切换、备份恢复、数据一致），
-不是新版本业务代码/新迁移的兼容性。真实新版本升级须在目标环境用新镜像重跑本脚本。
+默认从基线创建临时镜像标签，验证升级编排与回滚机制。提供 VVP_DRILL_EXPECTED_HEAD 时，
+使用已构建的新镜像并要求镜像摘要与迁移版本均发生变化。
 
 用法（仓库根目录）：
   ..\\.venv\\Scripts\\python.exe scripts\\p7\\upgrade_rollback_evidence.py
@@ -42,7 +41,8 @@ API = API_BASE + "/api/v1"
 OLD_IMAGE = os.environ.get("VVP_DRILL_OLD_IMAGE", "vvp/platform-backend:1.0.0")
 NEW_IMAGE = os.environ.get("VVP_DRILL_NEW_IMAGE", "vvp/platform-backend:1.0.1")
 ADMIN_USER = "admin"
-ADMIN_PASS = os.environ["VVP_ADMIN_PASSWORD"]
+ADMIN_PASS = secrets.token_urlsafe(24)
+EXPECTED_HEAD = os.environ.get("VVP_DRILL_EXPECTED_HEAD")
 
 CHECKS: dict[str, bool] = {}
 NOTES: dict[str, str] = {}
@@ -77,7 +77,7 @@ def compose(*args: str, input_bytes: bytes | None = None, timeout: int = 900,
     if extra_env:
         env.update(extra_env)
     cmd = [
-        "docker", "compose", "--env-file", ENV_FILE, "-f", str(ROOT / "docker-compose.yml"), *args,
+        "docker", "compose", "-p", PROJECT, "--env-file", ENV_FILE, "-f", str(ROOT / "docker-compose.yml"), *args,
     ]
     started = time.time()
     result = subprocess.run(
@@ -107,6 +107,7 @@ def write_env_file() -> None:
             "VVP_PG_PORT=55434",
             "VVP_API_PORT=18000",
             "VVP_GATEWAY_PORT=18088",
+            "VVP_PREVIEW_PORT=18089",
             "VVP_API_BIND=127.0.0.1",
             f"VVP_COMPOSE_PROJECT={PROJECT}",
             f"VVP_PG_VOLUME={PROJECT}-pgdata",
@@ -121,11 +122,13 @@ def write_env_file() -> None:
             "",
         ]
     )
-    fd, path = tempfile.mkstemp(prefix="vvp-upgrade-", suffix=".env")
+    work = ROOT / "artifacts/work/tmp"
+    work.mkdir(parents=True, exist_ok=True)
+    fd, path = tempfile.mkstemp(prefix="vvp-upgrade-", suffix=".env", dir=work)
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(content)
     ENV_FILE = path
-    BASE_ENV = dict(os.environ)
+    BASE_ENV = {key: value for key, value in os.environ.items() if not key.startswith(("VVP_", "POSTGRES_"))}
 
 
 def wait_health(timeout: int = 240) -> tuple[bool, str]:
@@ -189,10 +192,27 @@ def worker_running() -> bool:
     return bool(result.stdout.decode("utf-8", "replace").strip())
 
 
+def image_id(name: str) -> str:
+    result = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", name], check=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, text=True)
+    return result.stdout.strip()
+
+
+def ensure_unused_project():
+    project_selector = f"label=com.docker.compose.project={PROJECT}"
+    for category in ("container", "volume", "network"):
+        result = subprocess.run(["docker", category, "ls", "-aq" if category == "container" else "-q", "--filter",
+                                 project_selector], check=True, stdout=subprocess.PIPE, timeout=30)
+        if result.stdout.strip():
+            raise RuntimeError(f"演练项目 {PROJECT} 已存在 {category} 资源")
+
+
 def main() -> int:
+    ensure_unused_project()
     write_env_file()
     log(f"升级/回滚演练开始 project={PROJECT} api={API_BASE} evidence={EVID}")
     dump = b""
+    temporary_tag = False
     try:
         compose("config", "--quiet")
         for image in (OLD_IMAGE, "postgres:16-alpine", "nginx:1.27-alpine"):
@@ -211,7 +231,7 @@ def main() -> int:
             raise RuntimeError("基线栈未通过 healthz")
 
         compose("exec", "-T", "backend", "python", "-m", "app.cli", "create-admin",
-                "--username", ADMIN_USER, "--password", ADMIN_PASS)
+                "--username", ADMIN_USER, "--password-stdin", input_bytes=(ADMIN_PASS + "\n").encode())
         token = login()
         before_key = f"upgrade-before-{time.strftime('%H%M%S')}"
         create_project(token, before_key, "升级前项目")
@@ -255,12 +275,20 @@ def main() -> int:
               f"worker_running={not paused} running_jobs={running_jobs}")
 
         log(f"切换镜像 tag: {OLD_IMAGE} → {NEW_IMAGE}")
-        tag = subprocess.run(
-            ["docker", "tag", OLD_IMAGE, NEW_IMAGE], stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, timeout=60,
-        )
-        check("new_image_tag_available", tag.returncode == 0,
-              tag.stderr.decode("utf-8", "replace").strip()[:200])
+        if not EXPECTED_HEAD:
+            if OLD_IMAGE == NEW_IMAGE:
+                raise ValueError("演练镜像标签必须不同")
+            try:
+                image_id(NEW_IMAGE)
+            except subprocess.CalledProcessError:
+                subprocess.run(["docker", "tag", OLD_IMAGE, NEW_IMAGE], check=True, timeout=60)
+                temporary_tag = True
+            else:
+                raise ValueError("默认演练使用的临时镜像标签已存在")
+        changed_image = image_id(OLD_IMAGE) != image_id(NEW_IMAGE)
+        if not check("new_image_tag_available", changed_image == bool(EXPECTED_HEAD),
+                     "different image digest" if changed_image else "same image digest"):
+            raise RuntimeError("新镜像摘要与升级场景不符")
 
         log("执行升级（migrate + 替换 backend/worker）")
         started = time.time()
@@ -276,9 +304,10 @@ def main() -> int:
             healthy and NEW_IMAGE in upgraded_image,
             f"health={healthy} image={upgraded_image} {detail[:80]}",
         )
+        head_ok = (EXPECTED_HEAD in upgraded_alembic and EXPECTED_HEAD not in base_alembic) if EXPECTED_HEAD else upgraded_alembic == base_alembic
         check(
             "upgrade_keeps_data_and_head",
-            before_key in upgraded_keys and upgraded_alembic == base_alembic,
+            before_key in upgraded_keys and head_ok,
             f"marker={before_key in upgraded_keys} alembic={upgraded_alembic}",
         )
         after_key = f"upgrade-after-{time.strftime('%H%M%S')}"
@@ -331,14 +360,16 @@ def main() -> int:
             "image": rolled_image, "alembic": rolled_alembic, "projects": sorted(rolled_keys),
         })
 
-        log("清理演练栈（down -v）")
-        compose("down", "-v", "--remove-orphans", required=False)
-        subprocess.run(["docker", "rmi", NEW_IMAGE], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=60)
-        leftovers = compose("ps", "-a", "-q", required=False).stdout.decode("utf-8", "replace").strip()
-        check("drill_stack_removed", leftovers == "", f"containers={leftovers!r}")
     finally:
-        if ENV_FILE:
+        try:
+            log("清理演练栈（down -v）")
+            removed = compose("down", "-v", "--remove-orphans", required=False)
+            ensure_unused_project()
+            check("drill_stack_removed", removed.returncode == 0)
+        finally:
+            if temporary_tag:
+                subprocess.run(["docker", "rmi", NEW_IMAGE], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=60)
             Path(ENV_FILE).unlink(missing_ok=True)
 
     passed = sum(1 for value in CHECKS.values() if value)
@@ -355,10 +386,9 @@ def main() -> int:
         "environment": {
             "engine": "Docker Desktop / WSL2 Linux containers（开发机）",
             "project": PROJECT,
-            "ports": {"api": 18000, "gateway": 18088, "postgres": 55434},
+            "ports": {"api": 18000, "gateway": 18088, "preview": 18089, "postgres": 55434},
             "images": {"old": OLD_IMAGE, "new": NEW_IMAGE},
-            "scope": "同一镜像内容 tag 切换；数据库 head 不变。验证升级编排/暂停/迁移/回滚/数据恢复机制，"
-                     "不代表新版本业务代码兼容性；目标 Linux 主机需用新镜像重跑本脚本。",
+            "scope": "不同镜像摘要与数据库迁移头" if EXPECTED_HEAD else "同一镜像摘要与数据库迁移头",
         },
     }
     save("result.json", result)

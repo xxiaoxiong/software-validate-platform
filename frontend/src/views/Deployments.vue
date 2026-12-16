@@ -1,19 +1,22 @@
 <script setup>
+import AcceptancePanel from '../components/domain/AcceptancePanel.vue'
+import PageHeader from "../components/ui/PageHeader.vue"
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api'
+import { RouterLink } from 'vue-router'
+import { delay } from '../app/request-scope'
+import JobActivity from '../components/domain/JobActivity.vue'
 
-const props = defineProps({ projectId: Number })
+const props = defineProps({ projectId: Number, user: Object, projectRole: String })
 const runs = ref([])
 const detail = ref(null)
 const error = ref('')
 const events = ref([])
 const busy = ref(false)
-const me = ref(null)
-const acceptanceList = ref([])
-const acceptanceForm = ref({ item: '', status: 'PASS', note: '' })
-const accepting = ref(false)
-const ACCEPTANCE_STATUSES = ['PASS', 'FAIL', 'BLOCKED', 'NOT_TESTED']
-let source = null
+let selection = null
+const reportInfo = ref(null)
+const streamNotice = ref('')
+const activeJob = ref(null)
 
 async function load() {
   error.value = ''
@@ -25,66 +28,59 @@ async function load() {
   }
 }
 
-async function loadMe() {
+async function select(row) {
+  stopStream()
+  detail.value = null
+  events.value = []
+  activeJob.value = null
+  reportInfo.value = null
+  streamNotice.value = ''
+  error.value = ''
+  const controller = new AbortController()
+  selection = controller
   try {
-    me.value = await api.me()
-  } catch (e) {
-    me.value = null
+    const run = await api.deploymentRun(props.projectId, row.id)
+    if (controller.signal.aborted) return
+    detail.value = run
+    if (run.job_id) followEvents(run.job_id, run.id, controller.signal)
+  } catch (failure) {
+    if (!controller.signal.aborted && failure.name !== 'AbortError') error.value = failure.message
   }
 }
 
-async function select(row) {
-  stopStream()
-  detail.value = await api.deploymentRun(props.projectId, row.id)
-  acceptanceList.value = detail.value.acceptance || []
-  events.value = []
-  const jobId = detail.value.job_id || detail.value.run?.job_id
-  if (jobId && !['SUCCEEDED', 'FAILED', 'CHECKS_FAILED', 'CANCELLED'].includes(detail.value.state)) {
-    const token = localStorage.getItem('vvp_token')
-    source = new EventSource(`/api/v1/jobs/${jobId}/stream?token=${encodeURIComponent(token)}`)
-    source.addEventListener('job-event', (ev) => events.value.push(JSON.parse(ev.data)))
-    source.addEventListener('end', () => stopStream())
+async function followEvents(jobId, runId, signal) {
+  const ended = new Set(['SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED', 'NEEDS_MANUAL_RECOVERY'])
+  let cursor = 0
+  while (!signal.aborted) {
+    try {
+      const page = await api.jobEvents(jobId, { signal, lastSeq: cursor })
+      if (signal.aborted) return
+      cursor = page.last_seq
+      events.value.push(...page.items)
+      activeJob.value = { id: jobId, status: page.job_status }
+      streamNotice.value = ''
+      if (ended.has(page.job_status)) {
+        const run = await api.deploymentRun(props.projectId, runId)
+        if (signal.aborted) return
+        detail.value = run
+        return
+      }
+    } catch {
+      if (signal.aborted) return
+      streamNotice.value = '事件暂不可读取，正在按上次序号恢复。'
+    }
+    try { await delay(3000, signal) } catch { return }
   }
 }
 
 async function reloadDetail() {
   if (!detail.value) return
   detail.value = await api.deploymentRun(props.projectId, detail.value.id)
-  acceptanceList.value = detail.value.acceptance || []
-}
-
-async function submitAcceptance() {
-  if (!detail.value) return
-  error.value = ''
-  if (!acceptanceForm.value.item.trim()) {
-    error.value = '请填写检查项名称'
-    return
-  }
-  accepting.value = true
-  try {
-    await api.submitAcceptance(props.projectId, detail.value.id, {
-      items: [
-        {
-          item: acceptanceForm.value.item.trim(),
-          status: acceptanceForm.value.status,
-          note: acceptanceForm.value.note
-        }
-      ]
-    })
-    acceptanceForm.value = { item: '', status: 'PASS', note: '' }
-    await reloadDetail()
-  } catch (e) {
-    error.value = e.message
-  } finally {
-    accepting.value = false
-  }
 }
 
 function stopStream() {
-  if (source) {
-    source.close()
-    source = null
-  }
+  selection?.abort()
+  selection = null
 }
 
 async function rerun() {
@@ -105,9 +101,8 @@ async function makeReport() {
   if (!detail.value) return
   busy.value = true
   try {
-    const data = await api.createReport(props.projectId, detail.value.id)
+    reportInfo.value = await api.createReport(props.projectId, detail.value.id)
     error.value = ''
-    alert(`报告已生成：${data.path}（verdict=${data.verdict}）`)
   } catch (e) {
     error.value = e.message
   } finally {
@@ -117,18 +112,21 @@ async function makeReport() {
 
 onMounted(async () => {
   await load()
-  await loadMe()
 })
 onBeforeUnmount(stopStream)
 </script>
 
 <template>
   <div>
-    <div class="row" style="justify-content: space-between">
-      <h2>部署与检查</h2>
-      <button @click="load">刷新</button>
+    <PageHeader title="部署与检查" description="跟踪真实安装任务，复核自动检查与环境漂移。">
+      <template #actions><button @click="load">刷新</button></template>
+    </PageHeader>
+    <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+    <p v-if="streamNotice" class="muted" role="status">{{ streamNotice }}</p>
+    <JobActivity v-if="activeJob" :job="activeJob" :project-id="projectId" title="部署任务" />
+    <div v-if="reportInfo" class="operation-summary" role="status">报告已生成
+      <RouterLink :to="{ name: 'reports', params: { projectId }, query: { report: reportInfo.report_id } }">打开报告 #{{ reportInfo.report_id }}</RouterLink>
     </div>
-    <p v-if="error" style="color: var(--fail)">{{ error }}</p>
 
     <div class="card">
       <table>
@@ -176,7 +174,7 @@ onBeforeUnmount(stopStream)
       <table v-if="detail.check_runs && detail.check_runs.length">
         <tr><th>检查项</th><th>结果</th><th>说明</th></tr>
         <tr
-          v-for="item in detail.check_runs[detail.check_runs.length - 1].items"
+          v-for="item in detail.check_runs[0].items"
           :key="item.id"
         >
           <td>{{ item.name }}</td>
@@ -187,34 +185,13 @@ onBeforeUnmount(stopStream)
       <p v-else class="muted">无检查记录</p>
 
       <h4>人工验收</h4>
-      <p class="muted">自动检查通过不代表业务验收完成；请按真实业务场景逐项记录结论，验收人取当前登录用户。</p>
-      <div class="row">
-        <input v-model="acceptanceForm.item" placeholder="检查项名称（如：核心业务登录）" style="min-width: 220px" />
-        <select v-model="acceptanceForm.status">
-          <option v-for="s in ACCEPTANCE_STATUSES" :key="s" :value="s">{{ s }}</option>
-        </select>
-        <input v-model="acceptanceForm.note" placeholder="备注（复现步骤/现象/证据）" style="flex: 1; min-width: 240px" />
-        <span class="muted">验收人：{{ me ? me.username : '未获取到当前用户' }}</span>
-        <button :disabled="accepting" @click="submitAcceptance">提交验收</button>
-      </div>
-      <div style="overflow-x: auto; margin-top: 8px">
-        <table v-if="acceptanceList.length">
-          <tr><th>检查项</th><th>结论</th><th>备注</th><th>验收人</th><th>时间</th></tr>
-          <tr v-for="(a, idx) in acceptanceList" :key="idx">
-            <td>{{ a.item }}</td>
-            <td><span class="badge" :class="a.status">{{ a.status }}</span></td>
-            <td class="muted">{{ a.note }}</td>
-            <td>{{ a.reviewer }}</td>
-            <td class="muted">{{ a.created_at }}</td>
-          </tr>
-        </table>
-        <p v-else class="muted">暂无人工验收记录</p>
-      </div>
-
+      <AcceptancePanel :project-id="projectId" :run="detail"
+        :editable="['delivery', 'engineer', 'admin'].includes(user?.role) && ['delivery', 'engineer', 'admin'].includes(projectRole)"
+        @updated="reloadDetail" />
       <h4>漂移明细</h4>
       <pre v-if="detail.drift">{{ JSON.stringify(detail.drift, null, 2) }}</pre>
 
-      <h4>实时事件（SSE）</h4>
+      <h4>执行事件</h4>
       <pre v-if="events.length">{{ JSON.stringify(events, null, 2) }}</pre>
       <p v-else class="muted">运行已结束或未订阅</p>
     </div>

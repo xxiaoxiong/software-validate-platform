@@ -22,5 +22,6 @@ done
 
 step "build Linux binaries and workbench"
 bash scripts/ci/build.sh
+npm --prefix frontend run typecheck
 
 echo "全部检查通过"

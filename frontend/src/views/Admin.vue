@@ -1,6 +1,9 @@
 <script setup>
+import { confirmAction } from "../app/confirm"
+import PageHeader from "../components/ui/PageHeader.vue"
 import { computed, onMounted, ref } from 'vue'
 import { api, waitJob } from '../api'
+import { RouterLink } from 'vue-router'
 
 const props = defineProps({ projectId: Number, user: Object })
 
@@ -19,9 +22,43 @@ const resources = ref(null)
 const auditLogs = ref([])
 const auditTotal = ref(0)
 const users = ref([])
+const section = ref('nodes')
+const nodeDialog = ref(null)
+const imageProbeDialog = ref(null)
+const probeTarget = ref(null)
+const probeNode = ref('')
+const imageProbeJob = ref(null)
+const suitableProbeNodes = computed(() => {
+  const arch = { amd64: 'x86_64', arm64: 'aarch64' }
+  return nodes.value.filter(node => node.status === 'ONLINE' && node.capabilities?.kvm &&
+    (arch[node.arch] || node.arch) === probeTarget.value?.arch)
+})
+const submittingNode = ref(false)
+const nodeForm = ref({ name: '', endpoint: '', relay_host: '', agent_token: '' })
+const nodeError = ref('')
+const sections = [
+  { id: 'nodes', label: '执行节点' }, { id: 'images', label: '系统镜像' }, { id: 'templates', label: '环境模板' },
+  { id: 'resources', label: '项目资源' }, { id: 'audit', label: '审计日志' }, { id: 'users', label: '用户' },
+]
+async function registerNode() {
+  if (submittingNode.value) return
+  submittingNode.value = true
+  nodeError.value = ''
+  try {
+    const node = await api.createNode({ ...nodeForm.value })
+    notice.value = '已登记节点 #' + node.id + '。请同步能力验证连通性。'
+    nodeForm.value = { name: '', endpoint: '', relay_host: '', agent_token: '' }
+    nodeDialog.value.close()
+    await loadNodes()
+  } catch (failure) {
+    nodeError.value = failure.message
+  } finally {
+    submittingNode.value = false
+  }
+}
 
 const imageForm = ref({ name: '', arch: 'x86_64', os_version: '', source: '', license: '', sha256: '', path: '', backend: 'kvm' })
-const templateForm = ref({ name: '', os_image_id: '', backend: 'kvm', vcpu: 2, memory_mb: 2048, disk_gb: 20, cpu_model: '' })
+const templateForm = ref({ name: '', os_image_id: '', backend: 'kvm', vcpu: 2, memory_mb: 2048, disk_gb: 20, cpu_model: '', timezone: '', swappiness: '' })
 
 const ARCHES = ['x86_64', 'aarch64', 'loongarch64', 'sw64', 'mips64', 'ppc64le', 's390x']
 
@@ -98,23 +135,26 @@ async function createImage() {
   }
 }
 
-async function verifyImage(image) {
-  const ok = confirm(
-    `确认镜像 ${image.name} 已在执行节点完成启动、SSH 与采集器实测？\n未实测就标记验证会使沙箱与复现结论失真。`
-  )
-  if (!ok) return
+function verifyImage(image) {
+  probeTarget.value = image
+  probeNode.value = suitableProbeNodes.value[0]?.id || ''
   error.value = ''
-  notice.value = ''
+  imageProbeDialog.value.showModal()
+}
+
+async function runImageProbe() {
+  if (!probeNode.value || !probeTarget.value || busy.value) return
+  busy.value = '登记镜像验证任务'
+  error.value = ''
   try {
-    const evidence_ref = prompt('填写本次实测的证据路径或归档编号（必填）')?.trim()
-    if (!evidence_ref) return
-    const data = await api.verifyImage(props.projectId, image.id, {
-      evidence_ref, checks: { boot: true, ssh: true, collector: true }
-    })
-    notice.value = `镜像 #${data.id} 已标记为实测验证（${(data.verification || {}).verified_by || ''}）`
-    await loadImages()
-  } catch (e) {
-    error.value = e.message
+    const response = await api.probeImage(props.projectId, probeTarget.value.id, { node_id: Number(probeNode.value) })
+    imageProbeJob.value = response.job_id
+    notice.value = '镜像实测任务 #' + response.job_id + ' 已提交'
+    imageProbeDialog.value.close()
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    busy.value = ''
   }
 }
 
@@ -136,9 +176,15 @@ async function createTemplate() {
       disk_gb: Number(templateForm.value.disk_gb),
       cpu_model: templateForm.value.cpu_model
     }
+    if (templateForm.value.timezone || templateForm.value.swappiness !== '') {
+      const systemProfile = { version: 1 }
+      if (templateForm.value.timezone.trim()) systemProfile.timezone = templateForm.value.timezone.trim()
+      if (templateForm.value.swappiness !== '') systemProfile.vm_swappiness = Number(templateForm.value.swappiness)
+      body.init = { system_profile: systemProfile }
+    }
     const created = await api.createTemplate(props.projectId, body)
     notice.value = `模板 #${created.id} ${created.name} 已创建`
-    templateForm.value = { name: '', os_image_id: '', backend: 'kvm', vcpu: 2, memory_mb: 2048, disk_gb: 20, cpu_model: '' }
+    templateForm.value = { name: '', os_image_id: '', backend: 'kvm', vcpu: 2, memory_mb: 2048, disk_gb: 20, cpu_model: '', timezone: '', swappiness: '' }
     await loadTemplates()
   } catch (e) {
     error.value = e.message
@@ -179,7 +225,7 @@ async function syncNode(node) {
 }
 
 async function reconcileNode(node) {
-  if (!confirm(`对账节点 ${node.name}：将比对数据库与实际域列表，缺失的域会被标记 ERROR。确认执行？`)) return
+  if (!await confirmAction(`对账节点 ${node.name}：将比对数据库与实际域列表，缺失的域会被标记 ERROR。确认执行？`)) return
   error.value = ''
   notice.value = ''
   busy.value = `对账节点 ${node.name}`
@@ -201,7 +247,7 @@ async function reconcileNode(node) {
 }
 
 async function triggerReap() {
-  if (!confirm('触发过期沙箱清理：将删除已过期与清理失败的沙箱及其网络/磁盘，确认执行？')) return
+  if (!await confirmAction('触发过期沙箱清理：将删除已过期与清理失败的沙箱及其网络/磁盘，确认执行？')) return
   error.value = ''
   notice.value = ''
   busy.value = '触发清理策略'
@@ -241,10 +287,9 @@ onMounted(loadAll)
 
 <template>
   <div>
-    <div class="row" style="justify-content: space-between">
-      <h2>系统管理</h2>
-      <button :disabled="!isAdmin || loading" @click="loadAll">刷新</button>
-    </div>
+    <PageHeader title="系统管理" description="维护项目执行所需的节点、镜像、模板与访问权限。">
+      <template #actions><button :disabled="!isAdmin || loading" @click="loadAll">刷新</button></template>
+    </PageHeader>
 
     <div v-if="!isAdmin" class="card">
       <h3>需要管理员权限</h3>
@@ -255,7 +300,24 @@ onMounted(loadAll)
     </div>
 
     <template v-else>
-      <p v-if="error" style="color: var(--fail)">错误：{{ error }}</p>
+      <nav class="section-nav" aria-label="系统管理栏目">
+        <button v-for="item in sections" :key="item.id" :aria-pressed="section === item.id" @click="section = item.id">{{ item.label }}</button>
+      </nav>
+      <dialog ref="nodeDialog" class="confirm-dialog" aria-labelledby="node-create-title" @close="nodeForm.agent_token = ''">
+        <form class="dialog-form" @submit.prevent="registerNode">
+          <h2 id="node-create-title">登记执行节点</h2>
+          <label for="node-name">节点名称</label><input id="node-name" v-model.trim="nodeForm.name" required maxlength="128" />
+          <label for="node-endpoint">已配置的 Agent 端点</label><input id="node-endpoint" v-model.trim="nodeForm.endpoint" required placeholder="unix:///run/vvp/agent.sock" />
+          <label for="node-relay">授权中继地址（可选）</label><input id="node-relay" v-model.trim="nodeForm.relay_host" />
+          <label for="node-token">Agent 令牌（TCP 必填）</label><input id="node-token" v-model="nodeForm.agent_token" type="password"
+            autocomplete="off" :required="nodeForm.endpoint.startsWith('tcp://')" :minlength="nodeForm.endpoint.startsWith('tcp://') ? 16 : undefined" />
+          <p class="muted">Agent 应由管理员在专用节点安装。登记后的节点仍需同步其实际能力。</p>
+          <p v-if="nodeError" class="inline-error" role="alert">{{ nodeError }}</p>
+          <div class="dialog-actions"><button type="button" :disabled="submittingNode" @click="nodeDialog.close()">取消</button>
+            <button class="primary" :disabled="submittingNode">登记节点</button></div>
+        </form>
+      </dialog>
+      <p v-if="error" class="inline-error" role="alert">错误：{{ error }}</p>
       <p v-if="notice" class="muted">{{ notice }}</p>
       <p v-if="busy" class="muted">{{ busy }}…</p>
       <p v-if="loading" class="muted">加载中…</p>
@@ -270,8 +332,25 @@ onMounted(loadAll)
         <pre v-if="jobErrorText(job)" style="color: #fca5a5">{{ jobErrorText(job) }}</pre>
       </div>
 
-      <div class="card">
+      <div v-show="section === 'images'" class="card">
         <h3>系统镜像</h3>
+        <p v-if="imageProbeJob" class="operation-summary" role="status">
+          <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: imageProbeJob } }">打开镜像实测任务 #{{ imageProbeJob }}</RouterLink>
+        </p>
+        <dialog ref="imageProbeDialog" class="confirm-dialog" aria-labelledby="image-probe-title">
+          <form class="dialog-form" @submit.prevent="runImageProbe">
+            <h2 id="image-probe-title">实测系统镜像</h2>
+            <p>在同架构 KVM 节点中创建隔离 Guest，核对摘要、启动、SSH、采集结果与清理状态。</p>
+            <label for="probe-node">执行节点</label>
+            <select id="probe-node" v-model="probeNode" required>
+              <option value="">选择已同步节点</option><option v-for="node in suitableProbeNodes" :key="node.id" :value="node.id">{{ node.name }}</option>
+            </select>
+            <p v-if="!suitableProbeNodes.length" class="muted">当前没有已同步的同架构 KVM 节点。</p>
+            <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+            <div class="dialog-actions"><button type="button" @click="imageProbeDialog.close()">取消</button>
+              <button class="primary" :disabled="!probeNode || Boolean(busy)">运行镜像实测</button></div>
+          </form>
+        </dialog>
         <div style="overflow-x: auto">
           <table>
             <tr><th>ID</th><th>名称</th><th>架构</th><th>OS</th><th>后端</th><th>格式</th><th>节点路径</th><th>实测验证</th><th>操作</th></tr>
@@ -284,17 +363,17 @@ onMounted(loadAll)
               <td>{{ image.format }}</td>
               <td class="muted">{{ image.path }}</td>
               <td>
-                <span class="badge" :class="image.verified ? 'VERIFIED' : 'DEGRADED'">{{ image.verified ? '已验证' : '未验证' }}</span>
+                <span class="badge" :class="image.verified ? 'PENDING' : 'DEGRADED'">{{ image.verification?.method === 'agent_boot' ? '系统验证记录' : image.verified ? '历史人工记录' : '未验证' }}</span>
                 <div class="muted" v-if="image.verification">{{ image.verification.note }}</div>
               </td>
               <td>
-                <button :disabled="image.verified || !!busy" @click="verifyImage(image)">标记实测验证</button>
+                <button :disabled="image.backend !== 'kvm' || !!busy" @click="verifyImage(image)">运行实测</button>
               </td>
             </tr>
           </table>
           <p v-if="!images.length" class="muted">暂无系统镜像</p>
         </div>
-        <p class="muted">标记验证前必须在执行节点完成启动、SSH、采集器实测；未验证镜像禁止用于沙箱。</p>
+        <p class="muted">系统验证基于登记摘要及实际节点。历史人工记录保留供查阅。</p>
 
         <h4>登记镜像</h4>
         <div class="row">
@@ -317,7 +396,7 @@ onMounted(loadAll)
         </div>
       </div>
 
-      <div class="card">
+      <div v-show="section === 'templates'" class="card">
         <h3>环境模板</h3>
         <div style="overflow-x: auto">
           <table>
@@ -358,12 +437,14 @@ onMounted(loadAll)
           <input v-model.number="templateForm.disk_gb" type="number" min="5" max="2048" style="width: 90px" />
           <span class="muted">GiB</span>
           <input v-model="templateForm.cpu_model" placeholder="CPU 型号（可空）" />
+          <input v-model.trim="templateForm.timezone" aria-label="Guest 时区" placeholder="Guest 时区（可选）" />
+          <input v-model.number="templateForm.swappiness" aria-label="Guest vm.swappiness" type="number" min="0" max="100" placeholder="Guest vm.swappiness（可选）" />
           <button class="primary" :disabled="!!busy" @click="createTemplate">创建</button>
         </div>
       </div>
 
-      <div class="card">
-        <h3>执行节点</h3>
+      <div v-show="section === 'nodes'" class="card">
+        <div class="row"><h3>执行节点</h3><button class="primary" @click="nodeDialog.showModal()">登记执行节点</button></div>
         <div style="overflow-x: auto">
           <table>
             <tr><th>ID</th><th>名称</th><th>端点</th><th>状态</th><th>架构</th><th>KVM</th><th>能力</th><th>最后同步</th><th>操作</th></tr>
@@ -393,7 +474,7 @@ onMounted(loadAll)
         </div>
       </div>
 
-      <div class="card">
+      <div v-show="section === 'resources'" class="card">
         <h3>项目资源</h3>
         <div v-if="resources" style="overflow-x: auto">
           <table>
@@ -418,7 +499,7 @@ onMounted(loadAll)
         </div>
       </div>
 
-      <div class="card">
+      <div v-show="section === 'audit'" class="card">
         <div class="row" style="justify-content: space-between">
           <h3>审计日志</h3>
           <button @click="refreshAudit">刷新</button>
@@ -440,7 +521,7 @@ onMounted(loadAll)
         </div>
       </div>
 
-      <div class="card">
+      <div v-show="section === 'users'" class="card">
         <h3>用户列表</h3>
         <div style="overflow-x: auto">
           <table>

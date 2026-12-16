@@ -1,8 +1,23 @@
 <script setup>
+import PageHeader from "../components/ui/PageHeader.vue"
 import { computed, onMounted, ref } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
+import { FileUp, Plus, RefreshCw } from '@lucide/vue'
+import StatePanel from '../components/ui/StatePanel.vue'
+import { formatTime } from '../app/presentation'
 import { api } from '../api'
 
-const props = defineProps({ projectId: Number })
+const props = defineProps({ projectId: Number, projectRole: String, user: Object })
+const route = useRoute()
+const detailId = Number(route.params.snapshotId) || null
+const editingRoles = new Set(['admin', 'engineer', 'delivery'])
+const canEdit = computed(() => editingRoles.has(props.projectRole) && editingRoles.has(props.user?.role))
+const section = ref('snapshots')
+const customerDialog = ref(null)
+const importDialog = ref(null)
+const snapshotFilter = ref('')
+const tabs = [{ id: 'snapshots', label: '环境快照' }, { id: 'profiles', label: '环境档案' },
+  { id: 'customers', label: '客户' }, { id: 'diff', label: '快照差异' }]
 
 const DOMAINS = [
   { key: 'cpu', label: 'CPU 与内存' },
@@ -36,6 +51,12 @@ const snapshotRawText = ref('')
 const snapshotRawLoading = ref(false)
 const snapshotDetailError = ref('')
 const snapshotSearch = ref('')
+const filteredSnapshots = computed(() => {
+  const query = snapshotFilter.value.trim().toLowerCase()
+  return snapshots.value.filter(row => !query || [row.id, row.anonymous_host_alias, row.report_id]
+    .some(value => String(value || '').toLowerCase().includes(query)))
+})
+const domainFilter = ref('')
 
 const importFile = ref(null)
 const importHostAlias = ref('')
@@ -268,8 +289,9 @@ async function loadRaw() {
 const filteredSnapshotFacts = computed(() => {
   const query = snapshotSearch.value.trim().toLowerCase()
   const facts = (snapshotDetail.value && snapshotDetail.value.facts) || []
-  if (!query) return facts
-  return facts.filter(
+  const domainFacts = domainFilter.value ? facts.filter(fact => domainOf(fact.fact_key) === domainFilter.value) : facts
+  if (!query) return domainFacts
+  return domainFacts.filter(
     (fact) =>
       String(fact.fact_key || '').toLowerCase().includes(query) ||
       fmtValue(fact.value).toLowerCase().includes(query)
@@ -366,28 +388,35 @@ async function runDiff() {
   }
 }
 
-onMounted(loadAll)
+async function refresh() {
+  if (detailId) await openSnapshot({ id: detailId })
+  else await loadAll()
+}
+
+onMounted(refresh)
 </script>
 
 <template>
   <div>
-    <div class="row" style="justify-content: space-between">
-      <h2>客户环境</h2>
-      <button @click="loadAll">刷新</button>
-    </div>
-    <p v-if="error" style="color: var(--fail)">{{ error }}</p>
+    <PageHeader :title="detailId ? '环境快照 #' + detailId : '客户环境'" description="从脱敏报告建立环境档案，查看快照与环境差异。">
+      <template #actions>
+        <RouterLink v-if="detailId" class="button" :to="{ name: 'environments', params: { projectId } }">返回环境列表</RouterLink>
+        <button type="button" @click="refresh"><RefreshCw :size="15" />刷新</button>
+        <button v-if="!detailId && canEdit" type="button" @click="customerDialog.showModal()"><Plus :size="15" />新建客户</button>
+        <button v-if="!detailId && canEdit" type="button" class="primary" @click="importDialog.showModal()"><FileUp :size="15" />导入报告</button>
+      </template>
+    </PageHeader>
+    <nav v-if="!detailId" class="section-nav" aria-label="环境资料分类">
+      <button v-for="tab in tabs" :key="tab.id" :aria-pressed="section === tab.id" @click="section = tab.id">{{ tab.label }}</button>
+    </nav>
+    <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
     <p v-if="message" class="muted">{{ message }}</p>
     <p v-if="permissionDenied" class="muted">
       仅具备 delivery 及以上角色的项目成员可导入报告或维护客户；请切换账号或联系管理员授权。
     </p>
 
-    <div class="card">
+    <div v-if="!detailId && section === 'customers'" class="card">
       <h3>客户</h3>
-      <div class="row" style="margin-bottom: 8px">
-        <input v-model="customerForm.name" placeholder="客户名称（必填）" />
-        <input v-model="customerForm.code" placeholder="客户编码（可选）" />
-        <button class="primary" @click="createCustomer">新建客户</button>
-      </div>
       <div style="overflow-x: auto">
         <table>
           <tr><th>ID</th><th>名称</th><th>编码</th></tr>
@@ -402,41 +431,45 @@ onMounted(loadAll)
       <p v-else-if="!customers.length" class="muted">暂无客户</p>
     </div>
 
-    <div class="card">
-      <h3>导入环境报告</h3>
-      <div class="row">
-        <input type="file" accept="application/json,.json" @change="onImportFileChange" />
-        <input v-model="importHostAlias" placeholder="host_alias（主机别名）" />
-        <select v-model="importCustomerId">
-          <option value="">不绑定客户（归档到未分类客户）</option>
-          <option v-for="c in customers" :key="c.id" :value="c.id">{{ c.name }}</option>
+    <dialog v-if="canEdit" ref="customerDialog" class="confirm-dialog" aria-labelledby="env-customer-title">
+      <form class="dialog-form" @submit.prevent="async () => { await createCustomer(); if (!error) { section = 'customers'; customerDialog.close() } }">
+        <h2 id="env-customer-title">新建客户</h2>
+        <label for="customer-name">客户名称</label>
+        <input id="customer-name" v-model.trim="customerForm.name" required autofocus />
+        <label for="customer-code">客户编码（可选）</label>
+        <input id="customer-code" v-model.trim="customerForm.code" />
+        <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+        <div class="dialog-actions"><button type="button" @click="customerDialog.close()">取消</button><button class="primary">新建客户</button></div>
+      </form>
+    </dialog>
+    <dialog v-if="canEdit" ref="importDialog" class="confirm-dialog" aria-labelledby="env-import-title">
+      <form class="dialog-form" @submit.prevent="async () => { await submitImport(); if (!error && importResult) { section = 'snapshots'; importDialog.close() } }">
+        <h2 id="env-import-title">导入环境报告</h2>
+        <p class="muted">选择采集器生成的脱敏 JSON，导入后保留同内容重复记录的提示。</p>
+        <label for="report-json">环境报告 JSON</label>
+        <input id="report-json" type="file" accept="application/json,.json" required @change="onImportFileChange" />
+        <label for="report-host">主机别名（可选）</label>
+        <input id="report-host" v-model="importHostAlias" />
+        <label for="report-customer">关联客户</label>
+        <select id="report-customer" v-model="importCustomerId">
+          <option value="">归入未分类客户</option>
+          <option v-for="item in customers" :key="item.id" :value="item.id">{{ item.name }}</option>
         </select>
-        <button class="primary" :disabled="importing" @click="submitImport">
-          {{ importing ? '导入中…' : '导入报告' }}
-        </button>
-      </div>
-      <p class="muted">支持采集器生成的 JSON 报告；服务端校验 Schema、敏感内容与 report_id 唯一性。</p>
-      <div v-if="importResult" style="margin-top: 8px">
-        <p>
-          快照 #{{ importResult.id }} · 档案 #{{ importResult.profile_id }} · report_id
-          <span class="muted">{{ importResult.report_id }}</span>
-          <span v-if="importResult.duplicate" class="badge PENDING" style="margin-left: 8px">重复导入（内容一致）</span>
-        </p>
-        <p class="muted">
-          事实数 {{ (importResult.summary || {}).fact_count ?? '—' }} · 采集时间 {{ importResult.collected_at }} ·
-          主机别名 {{ importResult.anonymous_host_alias }}
-        </p>
-        <div v-if="(importResult.warnings || []).length">
-          <p style="color: var(--warn)">警告 {{ importResult.warnings.length }} 条</p>
-          <ul>
-            <li v-for="(w, i) in importResult.warnings" :key="i" class="muted">{{ w }}</li>
-          </ul>
+        <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+        <div class="dialog-actions">
+          <button type="button" :disabled="importing" @click="importDialog.close()">取消</button>
+          <button class="primary" :disabled="importing">{{ importing ? '导入中…' : '导入报告' }}</button>
         </div>
-        <p v-else class="muted">无警告</p>
+      </form>
+    </dialog>
+    <div v-if="importResult && !detailId" class="state-panel" role="status">
+      <div>
+        <strong>{{ importResult.duplicate ? '已存在相同报告' : '报告已导入' }}</strong>
+        <p>主机 {{ importResult.anonymous_host_alias }} · 快照 #{{ importResult.id }} · {{ importResult.warnings?.length || 0 }} 条警告</p>
       </div>
+      <RouterLink class="button" :to="{ name: 'environment-detail', params: { projectId, snapshotId: importResult.id } }">查看快照</RouterLink>
     </div>
-
-    <div class="card">
+    <div v-if="!detailId && section === 'profiles'" class="card">
       <h3>环境档案</h3>
       <div style="overflow-x: auto">
         <table>
@@ -455,9 +488,9 @@ onMounted(loadAll)
       <p v-else-if="!profiles.length" class="muted">暂无环境档案，请先导入报告</p>
     </div>
 
-    <div v-if="profileLoading" class="card"><p class="muted">画像加载中…</p></div>
-    <div v-else-if="profileError" class="card"><p style="color: var(--fail)">{{ profileError }}</p></div>
-    <div v-else-if="profileDetail" class="card">
+    <div v-if="section === 'profiles' && profileLoading" class="card"><p class="muted">画像加载中…</p></div>
+    <div v-else-if="section === 'profiles' && profileError" class="card"><p style="color: var(--fail)">{{ profileError }}</p></div>
+    <div v-else-if="section === 'profiles' && profileDetail" class="card">
       <div class="row" style="justify-content: space-between">
         <h3>九域画像 · {{ profileDetail.host_alias }}</h3>
         <span class="muted">
@@ -491,21 +524,22 @@ onMounted(loadAll)
       <p v-if="!profileGroups.length" class="muted">无匹配事实</p>
     </div>
 
-    <div class="card">
+    <div v-if="!detailId && section === 'snapshots'" class="card">
       <h3>环境快照</h3>
+      <div class="toolbar"><label for="snapshot-filter">查找快照</label><input id="snapshot-filter" v-model="snapshotFilter" placeholder="主机别名、快照 ID 或报告 ID" /></div>
       <p class="muted">共 {{ snapshotTotal }} 个（最多展示最近 50 个）</p>
       <div style="overflow-x: auto">
         <table>
           <tr><th>ID</th><th>report_id</th><th>主机别名</th><th>采集时间</th><th>深度模式</th><th>事实数</th><th>警告</th><th>操作</th></tr>
-          <tr v-for="s in snapshots" :key="s.id">
+          <tr v-for="s in filteredSnapshots" :key="s.id">
             <td>{{ s.id }}</td>
             <td class="muted" style="word-break: break-all">{{ s.report_id }}</td>
             <td>{{ s.anonymous_host_alias }}</td>
-            <td class="muted">{{ s.collected_at }}</td>
+            <td class="muted"><time :datetime="s.collected_at">{{ formatTime(s.collected_at) }}</time></td>
             <td>{{ s.deep_mode ? '是' : '否' }}</td>
             <td>{{ (s.summary || {}).fact_count ?? '—' }}</td>
             <td>{{ (s.warnings || []).length }}</td>
-            <td><button @click="openSnapshot(s)">查看</button></td>
+            <td><RouterLink :to="{ name: 'environment-detail', params: { projectId, snapshotId: s.id } }">查看快照</RouterLink></td>
           </tr>
         </table>
       </div>
@@ -513,9 +547,11 @@ onMounted(loadAll)
       <p v-else-if="!snapshots.length" class="muted">暂无快照</p>
     </div>
 
+    <StatePanel v-if="detailId && snapshotDetailError && !snapshotDetail" kind="error" title="快照加载失败" :detail="snapshotDetailError"><button @click="refresh">重试</button></StatePanel>
     <div v-if="snapshotDetail" class="card">
       <div class="row" style="justify-content: space-between">
         <h3>快照 #{{ snapshotDetail.id }} · {{ snapshotDetail.anonymous_host_alias }}</h3>
+        <RouterLink class="button primary" v-if="canEdit" :to="{ name: 'wizard', params: { projectId }, query: { snapshot: detailId } }">用此快照发起验证</RouterLink>
         <button :disabled="snapshotRawLoading" @click="loadRaw">
           {{ snapshotRawLoading ? '加载中…' : '查看原始报告' }}
         </button>
@@ -526,7 +562,9 @@ onMounted(loadAll)
         {{ snapshotDetail.raw_sha256 }}
       </p>
       <div class="row" style="margin-bottom: 8px">
-        <input v-model="snapshotSearch" placeholder="按 fact_key / 值搜索" style="width: 280px" />
+        <label for="domain-filter">事实领域</label>
+        <select id="domain-filter" v-model="domainFilter"><option value="">全部领域</option><option v-for="item in DOMAINS" :key="item.key" :value="item.key">{{ item.label }}</option></select>
+        <input v-model="snapshotSearch" aria-label="搜索事实键或值" placeholder="按事实键或值搜索" />
         <span class="muted">事实 {{ filteredSnapshotFacts.length }} / {{ (snapshotDetail.facts || []).length }}</span>
       </div>
       <div style="overflow-x: auto; max-height: 420px">
@@ -551,7 +589,7 @@ onMounted(loadAll)
       <p v-if="snapshotDetailError" style="color: var(--fail)">{{ snapshotDetailError }}</p>
     </div>
 
-    <div class="card">
+    <div v-if="!detailId && section === 'diff'" class="card">
       <h3>快照差异</h3>
       <div class="row" style="margin-bottom: 8px">
         <select v-model="diffBaseId">

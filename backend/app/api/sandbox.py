@@ -1,27 +1,33 @@
 """沙箱、镜像、模板、文件、终端、预览 API（P4）。"""
 from __future__ import annotations
 
-import io
+import hashlib
+import hmac
+import json
 import posixpath
 import re
 import uuid
 from urllib.parse import quote
 from typing import Any
 
-from fastapi import APIRouter, File, Form, Query, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
+from anyio import CancelScope
+from starlette.concurrency import run_in_threadpool
 
 from app.audit import record_audit
 from app.compatibility.cpu import normalize_arch
 from app.config import get_settings
 from app.db import SessionLocal
-from app.deps import CurrentUser, DbSession, ensure_project_access
+from app.deps import CurrentUser, DbSession, ensure_project_access, require_admin
 from app.errors import ApiError
 from app.jobs.queue import enqueue
 from app.models import (
+    Artifact,
     ExecutionNode,
+    Job,
     OSImage,
     PreviewSession,
     ReproductionPlan,
@@ -39,7 +45,10 @@ from app.sandbox.service import (
     sandbox_to_dict,
     snapshot_sandbox,
 )
+from app.sandbox.provisioning import SystemProfile
 from app.security import decode_access_token, new_token, token_hash
+from app.storage.local import storage
+from app.validation import lock_attempt
 
 router = APIRouter(tags=["sandbox"])
 
@@ -71,6 +80,11 @@ class ImageVerify(BaseModel):
     checks: dict[str, Any] = Field(default_factory=dict)
 
 
+class ImageProbeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    node_id: int = Field(gt=0)
+
+
 class TemplateCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     os_image_id: int
@@ -84,18 +98,46 @@ class TemplateCreate(BaseModel):
     init: dict[str, Any] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)
 
+    @field_validator("init")
+    @classmethod
+    def validate_system_profile(cls, value):
+        if "system_profile" not in value:
+            return value
+        profile = SystemProfile.model_validate(value["system_profile"])
+        return {**value, "system_profile": profile.model_dump(exclude_none=True)}
+
 
 class SandboxCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     template_id: int
     plan_id: int | None = None
     ttl_hours: int = Field(default=24, ge=1, le=720)
+    validation_attempt_id: int | None = None
 
 
 class FileWrite(BaseModel):
     path: str
     content: str = Field(max_length=2 * 1024 * 1024)
 
+
+class GuestArtifactCopy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    artifact_id: int = Field(gt=0)
+    path: str = Field(min_length=1, max_length=512)
+    overwrite: bool = False
+
+
+class GuestFileResponse(StreamingResponse):
+    def __init__(self, *args, cleanup, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cleanup = cleanup
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                await run_in_threadpool(self.cleanup)
 
 class PreviewCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -192,9 +234,12 @@ def verify_image(
     ):
         raise ApiError("IMAGE_EVIDENCE_REQUIRED", "需提供启动、SSH、采集实测结果与证据路径", status_code=422)
     body = {"verified": True}
+    if (image.verification or {}).get("method") == "agent_boot":
+        raise ApiError("SYSTEM_EVIDENCE_FIXED", "镜像已有系统实测证据", status_code=409)
     image.verified = True
     evidence = payload
     image.verification = {
+        "method": "legacy_manual",
         "note": "人工确认：已在执行节点完成启动、SSH、采集器实测",
         **body,
         "evidence_ref": evidence.evidence_ref,
@@ -206,6 +251,36 @@ def verify_image(
     record_audit(session, action="os_image.verify", user=user, project_id=project_id, object_type="os_image", object_id=image.id)
     session.commit()
     return image_to_dict(image)
+
+
+@router.post("/projects/{project_id}/os-images/{image_id}/probe", status_code=202)
+def probe_image_endpoint(project_id: int, image_id: int, body: ImageProbeRequest, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    require_admin(user)
+    image = session.get(OSImage, image_id, with_for_update=True)
+    node = session.get(ExecutionNode, body.node_id)
+    if image is None or image.project_id not in (None, project_id) or node is None:
+        raise ApiError("NOT_FOUND", "镜像或节点不存在", status_code=404)
+    if not image.source.strip() or not image.license.strip() or not re.fullmatch(r"[a-f0-9]{64}", image.sha256):
+        raise ApiError("IMAGE_METADATA_REQUIRED", "验证前须登记来源、许可和 SHA-256", status_code=409)
+    capabilities = node.capabilities or {}
+    if (image.backend != "kvm" or not node.enabled or node.status != "ONLINE" or not capabilities.get("kvm")
+            or normalize_arch(node.arch) != normalize_arch(image.arch)):
+        raise ApiError("IMAGE_PROBE_UNAVAILABLE", "请选择同架构、已同步并在线的 KVM 节点", status_code=409)
+    prior = session.scalar(select(Job).where(
+        Job.project_id == project_id, Job.type == "image.validate",
+        Job.payload["image_id"].as_integer() == image_id,
+        Job.status.in_(("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED")),
+    ).order_by(Job.id.desc()).limit(1))
+    if prior:
+        if prior.payload.get("node_id") != body.node_id:
+            raise ApiError("IMAGE_PROBE_ACTIVE", "同一镜像已有其他节点实测任务", status_code=409)
+        return {"job_id": prior.id, "duplicate": True}
+    job, _ = enqueue(session, project_id=project_id, type="image.validate",
+                     payload={"image_id": image_id, "node_id": body.node_id}, created_by=user.id,
+                     timeout_seconds=1800, max_attempts=1)
+    session.commit()
+    return {"job_id": job.id, "duplicate": False}
 
 
 # --- 模板 ------------------------------------------------------------------
@@ -331,6 +406,12 @@ def create_sandbox_endpoint(
     project_id: int, payload: SandboxCreate, user: CurrentUser, session: DbSession
 ) -> dict[str, Any]:
     ensure_project_access(session, user, project_id, "engineer")
+    attempt = lock_attempt(session, project_id, payload.validation_attempt_id, parent=("plan_id", payload.plan_id))
+    if attempt and attempt.sandbox_id:
+        existing = session.get(Sandbox, attempt.sandbox_id)
+        if existing.template_id != payload.template_id:
+            raise ApiError("ATTEMPT_BINDING_MISMATCH", "当前尝试已经绑定沙箱模板", status_code=409)
+        return {"sandbox": sandbox_to_dict(existing), "job_id": attempt.sandbox_job_id, "duplicate": True}
     template = session.get(SandboxTemplate, payload.template_id)
     if template is None or template.project_id != project_id:
         raise ApiError("NOT_FOUND", "沙箱模板不存在", status_code=404)
@@ -339,6 +420,9 @@ def create_sandbox_endpoint(
     image = session.get(OSImage, template.os_image_id)
     if image is None:
         raise ApiError("NO_IMAGE", "沙箱模板未关联系统镜像", status_code=409)
+    proof = image.verification or {}
+    if attempt and (proof.get("method") != "agent_boot" or proof.get("actual_sha256") != image.sha256 or not proof.get("node_id")):
+        raise ApiError("IMAGE_PROBE_REQUIRED", "当前验证需要先对镜像运行系统实测任务", status_code=409)
     if not image.verified:
         # 快速失败：不要让用户等到 Job 内部才失败
         raise ApiError(
@@ -387,6 +471,7 @@ def create_sandbox_endpoint(
         cpu_config=cpu_config,
         resources={"vcpu": template.vcpu, "memory_mb": template.memory_mb, "disk_gb": template.disk_gb},
         network_config=network_config,
+        detail={"image_probe": proof} if attempt else {},
         expires_at=utcnow() + __import__("datetime").timedelta(hours=payload.ttl_hours),
         created_by=user.id,
         ssh_user="vvp",
@@ -404,6 +489,9 @@ def create_sandbox_endpoint(
         timeout_seconds=2400,
     )
     record_audit(session, action="sandbox.create", user=user, project_id=project_id, object_type="sandbox", object_id=sandbox.id, detail={"job_id": job.id})
+    if attempt:
+        attempt.sandbox_id = sandbox.id
+        attempt.sandbox_job_id = job.id
     session.commit()
     return {"sandbox": sandbox_to_dict(sandbox), "job_id": job.id, "duplicate": not created}
 
@@ -585,7 +673,7 @@ def write_file(project_id: int, sandbox_id: int, payload: FileWrite, user: Curre
 
 
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/files/upload")
-async def upload_file(
+def upload_file(
     project_id: int,
     sandbox_id: int,
     user: CurrentUser,
@@ -594,22 +682,58 @@ async def upload_file(
     path: str = Form(...),
 ) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    _get_sandbox(session, project_id, sandbox_id)
     path = _check_path(path)
-    data = await file.read(64 * 1024 * 1024 + 1)
-    if len(data) > 64 * 1024 * 1024:
-        raise ApiError("FILE_TOO_LARGE", "单文件上传上限 64MiB", status_code=413)
-    sandbox = session.get(Sandbox, sandbox_id)
-    connector = _ssh_connector(session, sandbox)  # type: ignore[arg-type]
+    target = _reserve_file_transfer(session, project_id, sandbox_id)
+    size = file.size
+    if size is None or size > get_settings().max_upload_bytes:
+        raise ApiError("FILE_TOO_LARGE", "文件超过配置的上传上限", status_code=413)
+    digest = hashlib.file_digest(file.file, "sha256").hexdigest()
+    file.file.seek(0)
+    connector = _ssh_connector(session, target)
     try:
-        parent = posixpath.dirname(path) or "/"
-        connector.mkdir_p(parent)
-        connector.upload_bytes(data, path)
+        connector.publish_file(file.file, path, size, digest, overwrite=True)
     finally:
         connector.close()
-    record_audit(session, action="sandbox.file_upload", user=user, project_id=project_id, object_type="sandbox", object_id=sandbox_id, detail={"path": path, "size": len(data)})
+    record_audit(session, action="sandbox.file_upload", user=user, project_id=project_id, object_type="sandbox",
+                 object_id=sandbox_id, detail={"path": path, "size": size, "sha256": digest})
     session.commit()
-    return {"path": path, "bytes": len(data)}
+    return {"path": path, "bytes": size, "sha256": digest}
+
+
+def _reserve_file_transfer(session: DbSession, project_id: int, sandbox_id: int) -> Sandbox:
+    sandbox = _get_sandbox(session, project_id, sandbox_id)
+    if sandbox.state != "RUNNING":
+        raise ApiError("SANDBOX_NOT_RUNNING", "文件传输需要运行中的沙箱", status_code=409)
+    if not session.scalar(select(func.pg_try_advisory_xact_lock(19031, sandbox_id))):
+        raise ApiError("FILE_TRANSFER_ACTIVE", "同一沙箱已有文件写入任务，请稍后重试", status_code=409)
+    return sandbox
+
+
+@router.post("/projects/{project_id}/sandboxes/{sandbox_id}/files/from-artifact")
+def copy_artifact_to_guest(
+    project_id: int, sandbox_id: int, payload: GuestArtifactCopy, user: CurrentUser, session: DbSession,
+) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    path = _check_path(payload.path)
+    sandbox = _reserve_file_transfer(session, project_id, sandbox_id)
+    artifact = session.get(Artifact, payload.artifact_id)
+    if not artifact or artifact.project_id != project_id:
+        raise ApiError("NOT_FOUND", "制品不存在", status_code=404)
+    if artifact.size_bytes > get_settings().max_upload_bytes:
+        raise ApiError("FILE_TOO_LARGE", "制品超过配置的单文件上限", status_code=413)
+    source = storage.object_path(artifact.storage_path)
+    if not source.is_file() or source.stat().st_size != artifact.size_bytes:
+        raise ApiError("ARTIFACT_INVALID", "制品文件缺失或长度不一致", status_code=409)
+    connector = _ssh_connector(session, sandbox)
+    try:
+        with source.open("rb") as handle:
+            sha256 = connector.publish_file(handle, path, artifact.size_bytes, artifact.sha256, overwrite=payload.overwrite)
+    finally:
+        connector.close()
+    record_audit(session, action="sandbox.artifact_copy", user=user, project_id=project_id, object_type="sandbox",
+                 object_id=sandbox_id, detail={"path": path, "artifact_id": artifact.id, "sha256": sha256})
+    session.commit()
+    return {"path": path, "bytes": artifact.size_bytes, "sha256": sha256}
 
 
 @router.get("/projects/{project_id}/sandboxes/{sandbox_id}/files/download")
@@ -617,48 +741,97 @@ def download_file(
     project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession, path: str = Query(...)
 ):
     ensure_project_access(session, user, project_id)
-    _get_sandbox(session, project_id, sandbox_id)
+    sandbox = _get_sandbox(session, project_id, sandbox_id)
     path = _check_path(path)
-    sandbox = session.get(Sandbox, sandbox_id)
-    connector = _ssh_connector(session, sandbox)  # type: ignore[arg-type]
+    connector = _ssh_connector(session, sandbox)
     try:
-        data = connector.download_bytes(path)
-    finally:
+        sftp, handle, size = connector.open_file_stream(path)
+    except FileNotFoundError as exc:
         connector.close()
-    record_audit(session, action="sandbox.file_download", user=user, project_id=project_id, object_type="sandbox", object_id=sandbox_id, detail={"path": path})
-    session.commit()
-    return StreamingResponse(
-        io.BytesIO(data),
+        raise ApiError("NOT_FOUND", "Guest 文件不存在", status_code=404) from exc
+    except Exception:
+        connector.close()
+        raise
+
+    def cleanup():
+        try:
+            handle.close()
+            sftp.close()
+        finally:
+            connector.close()
+
+    def stream():
+        # Keep both memory and outstanding SFTP requests bounded for large files.
+        block_size = 512 * 1024
+        for offset in range(0, size, block_size):
+            length = min(block_size, size - offset)
+            data = next(handle.readv([(offset, length)], max_concurrent_prefetch_requests=16))
+            if len(data) != length:
+                raise OSError("Guest file changed during download")
+            yield data
+
+    try:
+        record_audit(session, action="sandbox.file_download", user=user, project_id=project_id, object_type="sandbox",
+                     object_id=sandbox_id, detail={"path": path, "size": size})
+        session.commit()
+    except Exception:
+        cleanup()
+        raise
+    return GuestFileResponse(
+        stream(), cleanup=cleanup,
         media_type="application/octet-stream",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(posixpath.basename(path))}"},
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(posixpath.basename(path))}", "Content-Length": str(size)},
     )
 
 
 # --- 终端 ------------------------------------------------------------------
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/terminal-sessions", status_code=201)
-def create_terminal_session(project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession) -> dict:
+def create_terminal_session(project_id: int, sandbox_id: int, request: Request, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    if _get_sandbox(session, project_id, sandbox_id).state != "RUNNING":
+    sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
+    if not sandbox or sandbox.project_id != project_id:
+        raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+    if sandbox.state != "RUNNING":
         raise ApiError("SANDBOX_NOT_RUNNING", "终端要求运行中的沙箱", status_code=409)
+    now = utcnow()
+    access = decode_access_token(request.headers["authorization"].split(" ", 1)[1].strip())
+    expires = min(now.timestamp() + 1800, access["exp"])
+    active_terms = session.scalars(select(TerminalSession).where(
+        TerminalSession.sandbox_id == sandbox_id, TerminalSession.state == "ACTIVE"
+    ).with_for_update()).all()
+    occupied = 0
+    for previous in active_terms:
+        meta = previous.meta or {}
+        deadline = meta.get("expires_at") if meta.get("connected") else meta.get("ticket_expires_at")
+        if not deadline or deadline <= now.timestamp():
+            previous.state = "CLOSED"
+            previous.closed_at = now
+        else:
+            occupied += 1
+    if occupied >= 4:
+        raise ApiError("TERMINAL_LIMIT", "沙箱活动终端已达上限", status_code=409)
+    ticket = new_token()
+    ticket_expires = min(now.timestamp() + 90, expires)
     term = TerminalSession(
         project_id=project_id,
         sandbox_id=sandbox_id,
         user_id=user.id,
         state="ACTIVE",
-        meta={"audit": "终端会话绑定用户与沙箱；命令在 Guest 内执行，不可操作宿主机"},
+        meta={"ticket_sha256": token_hash(ticket), "ticket_expires_at": ticket_expires, "expires_at": expires},
     )
     session.add(term)
     session.flush()
     record_audit(session, action="terminal.open", user=user, project_id=project_id, object_type="terminal_session", object_id=term.id)
     session.commit()
-    return {"id": term.id, "sandbox_id": sandbox_id, "state": term.state}
+    return {"id": term.id, "sandbox_id": sandbox_id, "state": term.state, "ticket": ticket,
+            "ticket_expires_at": ticket_expires, "protocol": "vvp.terminal.v2"}
 
 
 @router.post("/projects/{project_id}/terminal-sessions/{session_id}/close")
 def close_terminal_session(project_id: int, session_id: str, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    term = session.get(TerminalSession, session_id)
-    if term is None or term.project_id != project_id:
+    term = session.get(TerminalSession, session_id, with_for_update=True)
+    if term is None or term.project_id != project_id or (term.user_id != user.id and user.role != "admin"):
         raise ApiError("NOT_FOUND", "终端会话不存在", status_code=404)
     term.state = "CLOSED"
     term.closed_at = utcnow()
@@ -668,20 +841,30 @@ def close_terminal_session(project_id: int, session_id: str, user: CurrentUser, 
 
 
 @router.websocket("/ws/terminal/{session_id}")
-async def terminal_ws(websocket: WebSocket, session_id: str, token: str = Query(...)) -> None:
-    try:
-        payload = decode_access_token(token)
-    except Exception:
-        await websocket.close(code=4401)
-        return
+async def terminal_ws(websocket: WebSocket, session_id: str) -> None:
     import asyncio
 
-    def authorized(db):
-        user = db.get(User, int(payload["sub"]))
-        term = db.get(TerminalSession, session_id)
-        if not user or not user.is_active or not term or term.user_id != user.id or term.state != "ACTIVE":
+    protocol = "vvp.terminal.v2"
+    offered = websocket.scope.get("subprotocols", [])
+    tickets = [value.removeprefix("ticket.") for value in offered if value.startswith("ticket.")]
+    if protocol not in offered or len(tickets) != 1 or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", tickets[0]):
+        await websocket.close(code=4401)
+        return
+
+    def authorized(db, term, *, first_connection=False):
+        if not term or term.state != "ACTIVE":
             return None
-        if (utcnow() - term.created_at).total_seconds() > 1800 or utcnow().timestamp() >= payload["exp"]:
+        meta = term.meta or {}
+        now = utcnow().timestamp()
+        if now >= meta.get("expires_at", 0):
+            return None
+        if first_connection:
+            if meta.get("connected") or now >= meta.get("ticket_expires_at", 0) or not hmac.compare_digest(
+                meta.get("ticket_sha256", ""), token_hash(tickets[0])
+            ):
+                return None
+        user = db.get(User, term.user_id)
+        if not user or not user.is_active:
             return None
         try:
             ensure_project_access(db, user, term.project_id, "engineer")
@@ -691,22 +874,25 @@ async def terminal_ws(websocket: WebSocket, session_id: str, token: str = Query(
         return sandbox if sandbox.state == "RUNNING" else None
 
     with SessionLocal() as db:
-        sandbox = authorized(db)
+        term = db.get(TerminalSession, session_id, with_for_update=True)
+        sandbox = authorized(db, term, first_connection=True)
         if not sandbox:
             await websocket.close(code=4403)
             return
         connector = _ssh_connector(db, sandbox)
-    await websocket.accept()
+        term.meta = {**term.meta, "connected": True, "ticket_sha256": ""}
+        db.commit()
     try:
+        await websocket.accept(subprotocol=protocol)
         client = await asyncio.to_thread(connector._connect)
-        chan = await asyncio.to_thread(client.invoke_shell, term="xterm")
+        chan = await asyncio.to_thread(client.invoke_shell, term="xterm-256color")
         chan.settimeout(10)
         check_at = 0.0
         loop = asyncio.get_running_loop()
         while not chan.closed:
             if loop.time() >= check_at:
                 with SessionLocal() as db:
-                    if not authorized(db):
+                    if not authorized(db, db.get(TerminalSession, session_id)):
                         await websocket.close(code=4403)
                         return
                 check_at = loop.time() + 1
@@ -718,7 +904,23 @@ async def terminal_ws(websocket: WebSocket, session_id: str, token: str = Query(
                 continue
             if msg["type"] == "websocket.disconnect":
                 break
-            data = msg.get("bytes") or (msg.get("text") or "").encode()
+            data = msg.get("bytes")
+            if msg.get("text") is not None:
+                try:
+                    resize = json.loads(msg["text"])
+                    cols, rows = resize["cols"], resize["rows"]
+                except (ValueError, KeyError, TypeError):
+                    await websocket.close(code=4400)
+                    return
+                if (resize.get("type") != "resize" or type(cols) is not int or type(rows) is not int
+                        or not 2 <= cols <= 500 or not 2 <= rows <= 250):
+                    await websocket.close(code=4400)
+                    return
+                await asyncio.to_thread(chan.resize_pty, width=cols, height=rows)
+                continue
+            if data and len(data) > 65536:
+                await websocket.close(code=1009)
+                return
             if data:
                 await asyncio.to_thread(chan.sendall, data)
     except WebSocketDisconnect:

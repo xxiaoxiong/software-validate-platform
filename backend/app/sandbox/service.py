@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -34,6 +35,7 @@ from app.models import (
 from app.sandbox.agent_client import HostAgentClient
 from app.sandbox.backend import SandboxSpec, backend_for
 from app.sandbox.guest import GuestConnector, generate_keypair, private_key_path
+from app.sandbox.provisioning import SystemProfile, apply_system_profile, measure_system_profile, profile_targets
 from app.storage.local import storage
 
 RELAY_PORT_MIN = 22000
@@ -181,11 +183,16 @@ def _requested_environment(template: SandboxTemplate, plan: ReproductionPlan | N
             raise ApiError("INVALID_SELINUX", f"未知 SELinux 模式: {selinux_mode}", status_code=400)
         if apparmor not in {"", "enabled", "disabled"}:
             raise ApiError("INVALID_APPARMOR", f"未知 AppArmor 状态: {apparmor}", status_code=400)
+    try:
+        system_profile = SystemProfile.model_validate(init_cfg.get("system_profile") or plan_spec.get("system_profile") or {})
+    except ValidationError as exc:
+        raise ApiError("INVALID_SYSTEM_PROFILE", "时区或 vm.swappiness 不属于受支持配置", status_code=422) from exc
     return {
         "data_disk": data_disk,
         "security": security,
         "packages": packages,
         "kernel_release": str((plan_spec.get("kernel") or {}).get("release") or ""),
+        "system_profile": system_profile.model_dump(exclude_none=True) if profile_targets(system_profile) else {},
         "source": "template" if (init_cfg.get("data_disk") or init_cfg.get("security")) else ("plan" if plan_spec else "none"),
     }
 
@@ -226,7 +233,7 @@ def _merge_detail(sandbox_id: int, patch: dict[str, Any]) -> dict[str, Any]:
         return detail
 
 
-def create_sandbox(sandbox_id: int, *, job_id: int | None = None) -> dict[str, Any]:
+def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_node_id: int | None = None) -> dict[str, Any]:
     """完整创建流水线：预留 → 创建域 → 启动 → 等待 SSH → Guest 采集 → 门禁判定。"""
     with SessionLocal() as session:
         sandbox = session.get(Sandbox, sandbox_id)
@@ -240,7 +247,7 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None) -> dict[str, A
         image = session.get(OSImage, template.os_image_id)
         if image is None:
             raise ApiError("NO_IMAGE", "沙箱模板未关联系统镜像", status_code=409)
-        if not image.verified:
+        if not image.verified and image_probe_node_id is None:
             raise ApiError(
                 "IMAGE_NOT_VERIFIED",
                 "系统镜像尚未在本平台实测验证，禁止标记为已支持；请先在节点上完成镜像验证",
@@ -248,6 +255,9 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None) -> dict[str, A
             )
         plan = session.get(ReproductionPlan, sandbox.plan_id) if sandbox.plan_id else None
         if plan is not None:
+            planned_sha = str(((plan.plan or {}).get("image") or {}).get("sha256") or "")
+            if planned_sha and planned_sha != image.sha256:
+                raise ApiError("PLAN_IMAGE_CHANGED", "镜像摘要已变化，需要重新生成并确认复现计划", status_code=409)
             target_arch = normalize_arch(str((plan.plan or {}).get("target_arch") or ""))
             if target_arch and normalize_arch(image.arch) != target_arch:
                 raise ApiError(
@@ -259,6 +269,16 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None) -> dict[str, A
         nodes = session.scalars(
             select(ExecutionNode).where(ExecutionNode.enabled.is_(True), ExecutionNode.status == "ONLINE").order_by(ExecutionNode.id)
         ).all()
+        node_ids = (plan.plan or {}).get("compatible_node_ids") if plan else None
+        if node_ids:
+            nodes = [node for node in nodes if node.id in node_ids]
+        saved_proof = (sandbox.detail or {}).get("image_probe") or {}
+        if saved_proof:
+            if saved_proof.get("actual_sha256") != image.sha256:
+                raise ApiError("IMAGE_PROBE_STALE", "启动前镜像摘要变更，须重新运行验证", status_code=409)
+            nodes = [node for node in nodes if node.id == saved_proof.get("node_id")]
+        if image_probe_node_id is not None:
+            nodes = [node for node in nodes if node.id == image_probe_node_id]
         if not nodes:
             raise ApiError("NO_NODE", "没有 ONLINE 的执行节点", status_code=409)
         accel = "kvm" if template.backend == "kvm" else "tcg"
@@ -418,18 +438,39 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None) -> dict[str, A
     except Exception as exc:
         _merge_detail(sandbox_id_local, {"cloud_init_wait_error": str(exc)[:1000]})
 
-    # Guest 内实测采集 + 门禁判定
-    try:
-        collect_guest_facts(sandbox_id_local)
-    except Exception as exc:
-        _update_sandbox(sandbox_id_local, repro_status="UNVERIFIED")
-        _merge_detail(sandbox_id_local, {"guest_collect_error": str(exc)})
-    # 目标环境配置必须由 Guest 实测确认；配置未生效时门禁降为 BLOCKED（不使用计划配置冒充实测）
-    try:
-        verify_environment_config(sandbox_id_local)
-    except Exception as exc:
-        _merge_detail(sandbox_id_local, {"environment_config": {"status": "ERROR", "error": str(exc)[:1000]}})
+    _apply_system_profile(sandbox_id_local, env_request["system_profile"])
+    _refresh_environment_evidence(sandbox_id_local)
     return {"sandbox_id": sandbox_id_local, "state": "RUNNING"}
+
+
+def _apply_system_profile(sandbox_id: int, profile_data: dict[str, Any]) -> None:
+    if not profile_data:
+        return
+    try:
+        profile = SystemProfile.model_validate(profile_data)
+        with SessionLocal() as session:
+            connector = _ssh_connector(session, session.get(Sandbox, sandbox_id))
+        try:
+            items = apply_system_profile(connector, profile)
+        finally:
+            connector.close()
+        successful = all(item["applied"] and item["measured"] == item["requested"] for item in items)
+        _merge_detail(sandbox_id, {"system_profile_application": {"status": "APPLIED" if successful else "FAILED", "items": items}})
+    except Exception as exc:
+        _merge_detail(sandbox_id, {"system_profile_application": {"status": "FAILED", "error": str(exc)[:700]}})
+
+
+def _refresh_environment_evidence(sandbox_id: int) -> None:
+    try:
+        collect_guest_facts(sandbox_id)
+    except Exception as exc:
+        _update_sandbox(sandbox_id, repro_status="UNVERIFIED")
+        _merge_detail(sandbox_id, {"guest_collect_error": str(exc)})
+    try:
+        verify_environment_config(sandbox_id)
+    except Exception as exc:
+        _update_sandbox(sandbox_id, repro_status="UNVERIFIED")
+        _merge_detail(sandbox_id, {"environment_config": {"status": "ERROR", "error": str(exc)[:1000]}})
 
 
 def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
@@ -447,6 +488,7 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
         if template is None:
             raise ApiError("NO_TEMPLATE", "沙箱缺少模板", status_code=409)
         request = _requested_environment(template, plan)
+        application = (sandbox.detail or {}).get("system_profile_application") or {}
         connector = _ssh_connector(session, sandbox)
         op = _record_operation(
             session,
@@ -457,6 +499,7 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
                 "security": request["security"],
                 "packages": request["packages"],
                 "kernel_release": request["kernel_release"],
+                "system_profile": request["system_profile"],
             },
         )
         session.commit()
@@ -466,6 +509,8 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
     error = ""
     try:
         connector.wait_ready(timeout=120)
+        if request["system_profile"]:
+            items.extend(measure_system_profile(connector, SystemProfile.model_validate(request["system_profile"])))
         # cloud-init 可能仍在安装运行库包/初始化数据盘：先等它完成，避免把“尚未执行完”误判为失败。
         if request["data_disk"] or request["security"] or request["packages"]:
             connector.exec(
@@ -583,7 +628,9 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
         connector.close()
 
     applied = [i for i in items if i.get("enforced")]
-    if error:
+    if request["system_profile"] and application.get("status") == "FAILED":
+        status = "FAILED"
+    elif error:
         status = "ERROR"
     elif not applied and not request["kernel_release"]:
         status = "NOT_REQUESTED"
@@ -601,8 +648,10 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
             "security": request["security"],
             "packages": request["packages"],
             "kernel_release": request["kernel_release"],
+            "system_profile": request["system_profile"],
         },
         "items": items,
+        "system_profile_application": application,
         "measured_at": utcnow().isoformat(),
         "error": error[:1000],
         "note": "配置结论来自 Guest 实测命令输出；FAILED 时复现门禁降为 BLOCKED",
@@ -615,7 +664,7 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
             sandbox.detail = detail
             if status == "FAILED":
                 sandbox.repro_status = "BLOCKED"
-            elif status == "ERROR" and applied:
+            elif status == "ERROR":
                 sandbox.repro_status = "UNVERIFIED"
             op_obj = session.get(SandboxOperation, op_id)
             if op_obj is not None:
@@ -1135,9 +1184,12 @@ def start_sandbox(sandbox_id: int) -> dict[str, Any]:
             raise
         sandbox.state = "RUNNING"
         sandbox.ip_address = result.get("ip") or sandbox.ip_address
+        profile_configured = bool(((sandbox.detail or {}).get("environment_request") or {}).get("system_profile"))
         _finish_operation(session, op, result=result)
         session.commit()
     _wait_ssh(sandbox_id, timeout=180)
+    if profile_configured:
+        _refresh_environment_evidence(sandbox_id)
     return {"state": "RUNNING"}
 
 
@@ -1204,12 +1256,17 @@ def reset_sandbox(sandbox_id: int) -> dict[str, Any]:
         op = _record_operation(session, sandbox.id, "reset", {})
         session.commit()
         result = backend.reset(sandbox.domain_name)
+        profile = ((sandbox.detail or {}).get("environment_request") or {}).get("system_profile") or {}
         sandbox.ip_address = result.get("ip") or sandbox.ip_address
         sandbox.state = "RUNNING"
         sandbox.repro_status = "UNVERIFIED"
         _finish_operation(session, op, result=result)
         session.commit()
     _wait_ssh(sandbox_id, timeout=180)
+    if profile:
+        _wait_cloud_init(sandbox_id)
+        _apply_system_profile(sandbox_id, profile)
+        _refresh_environment_evidence(sandbox_id)
     return {"state": "RUNNING"}
 
 

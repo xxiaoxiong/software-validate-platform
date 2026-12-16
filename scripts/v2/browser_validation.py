@@ -1,0 +1,190 @@
+"""Validate the V2 workflow in Chrome using the real project-local delivery samples."""
+import argparse
+import hashlib
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+import httpx
+from playwright.sync_api import expect, sync_playwright
+
+from browser_workbench import BASE, EVIDENCE, PROJECT, ROOT, login, screenshot
+
+
+def main(mode):
+    native = mode == "native"
+    tests = [
+        ("page-load", "样例页面加载", "打开受控预览", "Delivery check 页面显示"),
+        ("persistence", "样例写入持久化", "写入一次并刷新", "计数增加 1，刷新后保留"),
+    ] if native else [
+        ("page-load", "样例站点加载", "打开受控预览", "显示 Welcome to nginx!"),
+        ("reload", "样例站点刷新", "刷新页面并读取主标题", "刷新返回 HTTP 200 且页面标题保持"),
+    ]
+    sample_name = "native-after-fix-run.json" if native else "docker-ok-run.json"
+    sample = json.loads((ROOT / "artifacts/test-evidence/p5-deployment" / sample_name).read_text("utf8"))
+    scope = f"projects/{PROJECT}/"
+    client = httpx.Client(base_url=BASE + "/api/v1/", timeout=45, trust_env=False)
+    secret = os.environ["VVP_ADMIN_PASSWORD"]
+    auth = client.post("auth/login", json={"username": "admin", "password": secret}).raise_for_status().json()
+    client.headers["Authorization"] = "Bearer " + auth["access_token"]
+    version_id = sample["product_version_id"]
+    product_id = next(product["id"] for product in client.get(scope + "products").raise_for_status().json()
+                      if any(row["id"] == version_id for row in client.get(scope + "products/" + str(product["id"])).json()["versions"]))
+    evidence = {"mode": mode, "checks": {}}
+    guest_id = None
+
+    try:
+        with sync_playwright() as automation:
+            browser = automation.chromium.launch(channel=os.environ.get("VVP_BROWSER", "chrome"))
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            login(page, secret, "1440x900")
+            page.goto(BASE + "/" + scope + f"products/{product_id}")
+            page.get_by_label("当前版本").select_option(str(version_id))
+            page.get_by_role("button", name="人工验收清单").click()
+            page.wait_for_load_state("networkidle")
+            first = page.get_by_role("button", name="新建清单", exact=True)
+            if first.is_visible():
+                first.click()
+            else:
+                page.get_by_role("button", name="发布新版本", exact=True).click()
+            edit = page.get_by_role("dialog", name="编辑验收清单")
+            while edit.locator("fieldset").count() > 1:
+                edit.get_by_role("button", name=re.compile("删除验收项")).last.click()
+            edit.get_by_role("button", name="添加验收项").click()
+            for index, item in enumerate(tests):
+                group = edit.locator("fieldset").nth(index)
+                for label, value in zip(("检查项标识", "检查项名称", "操作步骤", "预期结果"), item):
+                    group.get_by_label(label, exact=True).fill(value)
+            with page.expect_response(re.compile(r"/acceptance-checklists$")) as reply:
+                edit.get_by_role("button", name="发布清单", exact=True).click()
+            assert reply.value.status == 201
+            evidence["checklist_id"] = reply.value.json()["id"]
+            page.goto(f"{BASE}/projects/{PROJECT}/wizard?snapshot={sample['snapshot_id']}")
+            dialog = page.get_by_role("dialog", name="新建验证任务")
+            title = f"V2 样例 · {'原生' if native else 'Docker'} 部署 {time.strftime('%H%M%S')}"
+            dialog.get_by_label("任务名称").fill(title)
+            with page.expect_response(re.compile(r"/validation-tasks$")) as reply:
+                dialog.get_by_role("button", name="创建并准备资产").click()
+            assert reply.value.status == 201
+            task_id = reply.value.json()["id"]
+            evidence["task_id"] = task_id
+            expect(page.get_by_role("heading", level=1, name=title)).to_be_visible()
+            task_url = page.url.split("?")[0]
+            page.get_by_role("button", name="加载快照事实").click()
+            expect(page.get_by_role("heading", name="关键事实")).to_be_visible()
+            page.get_by_role("button", name="下一步：产品与制品").click()
+            page.get_by_label("产品", exact=True).select_option(str(product_id))
+            page.get_by_label("产品版本").select_option(str(version_id))
+            page.get_by_label("软件制品").select_option(str(sample["artifact_id"]))
+            page.get_by_label("部署配方").select_option(str(sample["recipe_id"]))
+            page.get_by_label("已发布契约").select_option(str(sample["contract_version_id"]))
+            page.get_by_role("button", name="下一步：兼容性预检").click()
+            page.get_by_role("button", name="执行兼容性预检").click()
+            page.get_by_role("button", name="下一步：生成复现计划").click()
+            page.get_by_role("button", name="生成复现计划", exact=True).click()
+            page.get_by_placeholder("确认说明").fill(f"V2 {mode} 样例实测")
+            page.get_by_role("button", name="确认计划", exact=True).click()
+            page.get_by_role("button", name="下一步：创建沙箱").click()
+            page.get_by_label("沙箱模板").select_option("1")
+            page.get_by_placeholder("沙箱名称（可选）").fill(f"v2-{mode}-workflow-" + time.strftime("%H%M%S"))
+            with page.expect_response(re.compile(r"/api/v1/projects/\d+/sandboxes$")) as reply:
+                page.get_by_role("button", name="创建沙箱", exact=True).click()
+            assert reply.value.status == 202, reply.value.json().get("error_code")
+            created = reply.value.json()
+            guest_id = created["sandbox"]["id"]
+            evidence["sandbox_id"] = guest_id
+            page.reload()
+            page.wait_for_load_state("networkidle")
+            current = client.get(scope + f"validation-tasks/{task_id}").raise_for_status().json()["current_attempt"]
+            assert current["sandbox_id"] == guest_id
+            assert current["jobs"][0]["id"] == created["job_id"]
+            evidence["attempt_id"] = current["id"]
+            evidence["checks"]["sandbox_job_survives_refresh"] = True
+            for _ in range(150):
+                status = client.get(f"jobs/{created['job_id']}").raise_for_status().json()["status"]
+                if status not in {"RUNNING", "QUEUED", "CLAIMED"}:
+                    break
+                time.sleep(1)
+            assert status == "SUCCEEDED"
+            page.goto(task_url)
+            page.get_by_role("navigation", name="验证操作步骤").get_by_role("button", name="执行部署").click()
+            page.get_by_role("button", name="执行部署", exact=True).last.click()
+            page.get_by_role("button", name="下一步：查看自动检查").click(timeout=210000)
+            page.get_by_role("button", name="下一步：人工验收").click()
+            expect(page.get_by_text("0/2 项必测", exact=False)).to_be_visible()
+            expect(page.get_by_role("button", name="提交签验")).to_be_disabled()
+            page.get_by_role("link", name="打开沙箱预览").click()
+            page.wait_for_url(re.compile(r"/sandboxes/\d+\?panel=preview$"))
+            page.locator("input[type=number]").first.fill("18080" if native else "8080")
+            page.get_by_role("button", name="创建预览", exact=True).click()
+            with page.expect_popup() as popup:
+                page.get_by_role("link", name="打开", exact=True).click()
+            app = popup.value
+            if native:
+                expect(app.get_by_role("heading", name="Delivery check")).to_be_visible()
+                out = app.locator("output")
+                expect(out).to_have_text("0")
+                app.get_by_role("button", name="Record a request").click()
+                expect(out).to_have_text("1")
+                app.reload()
+                expect(out).to_have_text("1")
+                evidence["checks"]["real_guest_app_persists_write"] = True
+            else:
+                heading = app.get_by_role("heading", name="Welcome to nginx!")
+                expect(heading).to_be_visible()
+                assert app.reload().status == 200
+                expect(heading).to_be_visible()
+                evidence["checks"]["real_guest_nginx_serves_after_reload"] = True
+            app.close()
+
+            page.goto(task_url)
+            page.get_by_role("navigation", name="验证操作步骤").get_by_role("button", name="人工验收").click()
+            for key, _, _, _ in tests:
+                page.get_by_label("验收项", exact=True).select_option(key)
+                page.get_by_label("实测备注").fill("本机 V2 样例浏览器实测")
+                with page.expect_response(re.compile(r"/deployment-runs/\d+/acceptance$")) as reply:
+                    page.get_by_role("button", name="保存记录").click()
+                assert reply.value.status == 201
+                if key == "page-load":
+                    expect(page.get_by_role("button", name="提交签验")).to_be_disabled()
+            expect(page.get_by_role("button", name="提交签验")).to_be_enabled()
+            page.get_by_role("button", name="提交签验").click()
+            page.get_by_role("dialog", name="确认签验").get_by_role("button", name="提交签验").click()
+            expect(page.get_by_text("已签验", exact=True)).to_be_visible()
+            evidence["checks"]["mandatory_checklist_and_sample_signature"] = True
+            evidence["signature_scope"] = "Sample engineering browser exercise only"
+            screenshot(page, "1440x900", f"{mode}-checklist-completed")
+            page.get_by_role("button", name="下一步：生成报告").click()
+            with page.expect_response(re.compile(r"/deployment-runs/\d+/reports$")) as reply:
+                page.get_by_role("button", name="生成报告", exact=True).last.click()
+            assert reply.value.status == 201
+            evidence["report"] = {key: reply.value.json()[key] for key in ("report_id", "verdict", "sha256")}
+            assert evidence["report"]["verdict"] == "PASS_IN_SCOPE"
+            with page.expect_download() as download:
+                page.get_by_role("button", name="打开报告", exact=True).click()
+            report_digest = hashlib.sha256(Path(download.value.path()).read_bytes()).hexdigest()
+            assert report_digest == evidence["report"]["sha256"]
+            evidence["checks"]["browser_report_download_matches_digest"] = True
+            browser.close()
+    finally:
+        if guest_id:
+            outcome = client.delete(scope + f"sandboxes/{guest_id}").raise_for_status().json()
+            for _ in range(90):
+                terminal = client.get(f"jobs/{outcome['job_id']}").raise_for_status().json()["status"]
+                if terminal not in {"RUNNING", "QUEUED", "CLAIMED"}:
+                    break
+                time.sleep(1)
+            evidence["cleanup"] = terminal
+        client.close()
+        dest = "browser-validation.json" if native else "browser-docker.json"
+        (EVIDENCE / dest).write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+    assert evidence.get("cleanup") == "SUCCEEDED"
+    print(mode, "workflow", evidence["task_id"], evidence["report"]["verdict"], "cleanup", evidence["cleanup"])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("native", "docker"), nargs="?", default="native")
+    main(parser.parse_args().mode)

@@ -1,8 +1,16 @@
 <script setup>
+import AcceptancePanel from '../components/domain/AcceptancePanel.vue'
+import PageHeader from "../components/ui/PageHeader.vue"
 import { computed, onMounted, ref } from 'vue'
-import { api, waitJob } from '../api'
+import { api, downloadReport, waitJob } from '../api'
+import { RouterLink, useRoute } from 'vue-router'
+import ValidationSteps from '../components/domain/ValidationSteps.vue'
+import JobActivity from '../components/domain/JobActivity.vue'
+import StatusBadge from '../components/ui/StatusBadge.vue'
+import { errorMessage, jobLabel } from '../app/presentation'
 
-const props = defineProps({ projectId: Number })
+const props = defineProps({ projectId: Number, user: Object, projectRole: String })
+const route = useRoute()
 
 const STEPS = [
   { key: 1, title: '选择客户快照' },
@@ -16,7 +24,6 @@ const STEPS = [
   { key: 9, title: '生成报告' }
 ]
 
-const ACCEPTANCE_STATUSES = ['PASS', 'FAIL', 'BLOCKED', 'NOT_TESTED']
 const KEY_FACT_KEYS = [
   'cpu.arch',
   'os.id',
@@ -29,10 +36,13 @@ const KEY_FACT_KEYS = [
 
 const activeStep = ref(1)
 const loading = ref(false)
+const restoring = ref(true)
 const busy = ref('')
 const error = ref('')
 const notice = ref('')
 const job = ref(null)
+const pendingOperation = ref(null)
+const terminalJobs = new Set(['SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED', 'NEEDS_MANUAL_RECOVERY'])
 
 const snapshots = ref([])
 const products = ref([])
@@ -63,10 +73,7 @@ const sandbox = ref(null)
 const deployRun = ref(null)
 const reportInfo = ref(null)
 const diagnosticOk = ref(false)
-const me = ref(null)
 
-const acceptanceList = ref([])
-const acceptanceForm = ref({ item: '', status: 'PASS', note: '' })
 
 const publishedContracts = computed(() => contracts.value.filter((c) => c.state === 'published'))
 const factRows = computed(() => {
@@ -94,21 +101,37 @@ const step2Ready = computed(
   () => Boolean(sel.value.versionId && sel.value.artifactId && sel.value.recipeId && sel.value.contractId)
 )
 
+const task = ref(null)
+const attempt = ref(null)
+let bindingRequestKey = null
+const taskId = Number(route.params.taskId)
 function storeKey() {
-  return `vvp_wizard_${props.projectId}`
+  return 'vvp_validation_view:' + (props.user?.id || 'unknown') + ':' + props.projectId + ':' + taskId
 }
 
 function persist() {
-  const payload = {
-    sel: { ...sel.value },
-    compatRunId: compatRun.value ? compatRun.value.id : null,
-    planId: plan.value ? plan.value.id : null,
-    sandboxId: sandbox.value ? sandbox.value.id : null,
-    deployRunId: deployRun.value ? deployRun.value.id : null,
-    reportId: reportInfo.value ? reportInfo.value.report_id : null,
-    activeStep: activeStep.value
+  sessionStorage.setItem(storeKey(), JSON.stringify({ step: activeStep.value, attemptId: attempt.value?.id }))
+}
+
+async function bindAttempt() {
+  if (attempt.value) return attempt.value
+  if (!task.value || !snapshotDetail.value || !step2Ready.value) throw new Error('请先完成客户与软件资产选择。')
+  if (!bindingRequestKey) {
+    bindingRequestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('')
   }
-  sessionStorage.setItem(storeKey(), JSON.stringify(payload))
+  attempt.value = await api.createValidationAttempt(props.projectId, taskId, {
+    revision: task.value.revision,
+    request_key: bindingRequestKey,
+    snapshot_id: Number(sel.value.snapshotId),
+    product_version_id: Number(sel.value.versionId),
+    artifact_id: Number(sel.value.artifactId),
+    contract_version_id: Number(sel.value.contractId),
+    recipe_id: Number(sel.value.recipeId),
+  })
+  task.value = { ...task.value, revision: attempt.value.revision, attempts: [attempt.value, ...task.value.attempts] }
+  bindingRequestKey = null
+  persist()
+  return attempt.value
 }
 
 function factValue(snapshot, key) {
@@ -118,7 +141,7 @@ function factValue(snapshot, key) {
 
 function jobErrorText(target) {
   if (!target || !target.error) return ''
-  return typeof target.error === 'string' ? target.error : JSON.stringify(target.error)
+  return errorMessage(target.error)
 }
 
 function jobFailed(target) {
@@ -133,14 +156,78 @@ function stepDone(key) {
   if (key === 5) return Boolean(sandbox.value)
   if (key === 6) return Boolean(deployRun.value)
   if (key === 7) return Boolean(latestCheckRun.value)
-  if (key === 8) return acceptanceList.value.length > 0
+  if (key === 8) return Boolean(deployRun.value?.acceptance_signed_at)
   if (key === 9) return Boolean(reportInfo.value)
   return false
 }
 
 function go(key) {
+  if (busy.value || pendingOperation.value) return
   activeStep.value = key
   persist()
+}
+
+function clearDerived(stage = 'analysis') {
+  if (stage === 'analysis') {
+    attempt.value = null
+    bindingRequestKey = null
+    compatRun.value = null
+    plan.value = null
+    confirmNote.value = ''
+  }
+  sandbox.value = null
+  deployRun.value = null
+  reportInfo.value = null
+  diagnosticOk.value = false
+  job.value = null
+  persist()
+}
+
+function snapshotChanged() {
+  snapshotDetail.value = null
+  clearDerived()
+}
+
+async function followOperation(data, kind, resourceId, options) {
+  pendingOperation.value = { id: data.job_id, kind, resourceId }
+  job.value = { id: data.job_id }
+  persist()
+  const state = await waitJob(data.job_id, { ...options, onTick: row => { job.value = row } })
+  if (!state || !terminalJobs.has(state.status)) {
+    throw new Error('任务仍由服务端执行，请在任务中心查看或刷新跟踪。')
+  }
+  return state
+}
+
+function finishOperation() {
+  pendingOperation.value = null
+  persist()
+}
+
+async function resumeOperation() {
+  const pending = pendingOperation.value
+  if (!pending) return
+  busy.value = '正在恢复任务跟踪…'
+  try {
+    const state = await api.job(pending.id)
+    if (state.project_id !== props.projectId) {
+      finishOperation()
+      throw new Error('任务不属于当前项目。')
+    }
+    job.value = state
+    if (!terminalJobs.has(state.status)) return
+    if (pending.kind === 'sandbox') sandbox.value = await api.sandbox(props.projectId, pending.resourceId)
+    if (pending.kind === 'deploy' || pending.kind === 'checks') {
+      deployRun.value = await api.deploymentRun(props.projectId, pending.resourceId)
+    }
+    if (pending.kind === 'compatibility' && pending.resourceId) compatRun.value = await api.compatRun(props.projectId, pending.resourceId)
+    finishOperation()
+    if (jobFailed(state)) error.value = jobErrorText(state) || state.status
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    busy.value = ''
+  }
 }
 
 async function loadLists() {
@@ -182,12 +269,11 @@ async function onProductChange() {
   sel.value.artifactId = ''
   sel.value.recipeId = ''
   sel.value.contractId = ''
-  compatRun.value = null
-  plan.value = null
+  clearDerived()
   if (!sel.value.productId) return persist()
   try {
     const product = await api.product(props.projectId, Number(sel.value.productId))
-    versions.value = product.versions || []
+    if (sel.value.productId === product.id) versions.value = product.versions || []
   } catch (e) {
     error.value = e.message
   }
@@ -199,13 +285,17 @@ async function onVersionChange() {
   contracts.value = []
   sel.value.recipeId = ''
   sel.value.contractId = ''
-  compatRun.value = null
-  plan.value = null
+  sel.value.artifactId = ''
+  clearDerived()
   if (!sel.value.versionId) return persist()
   try {
     const versionId = Number(sel.value.versionId)
-    contracts.value = await api.contracts(props.projectId, versionId)
-    recipes.value = await api.recipes(props.projectId, versionId)
+    const [nextContracts, nextRecipes] = await Promise.all([
+      api.contracts(props.projectId, versionId), api.recipes(props.projectId, versionId)
+    ])
+    if (versionId !== Number(sel.value.versionId)) return
+    contracts.value = nextContracts
+    recipes.value = nextRecipes
     const published = contracts.value.find((c) => c.state === 'published')
     if (published) sel.value.contractId = published.id
   } catch (e) {
@@ -215,6 +305,7 @@ async function onVersionChange() {
 }
 
 async function runCompatibility() {
+  if (busy.value || pendingOperation.value) return
   error.value = ''
   notice.value = ''
   if (!sel.value.snapshotId || !sel.value.versionId || !sel.value.contractId) {
@@ -223,7 +314,9 @@ async function runCompatibility() {
   }
   busy.value = '正在执行静态兼容性预检…'
   try {
+    const current = await bindAttempt()
     const body = {
+      validation_attempt_id: current.id,
       snapshot_id: Number(sel.value.snapshotId),
       contract_version_id: Number(sel.value.contractId),
       product_version_id: Number(sel.value.versionId)
@@ -231,14 +324,15 @@ async function runCompatibility() {
     if (sel.value.artifactId) body.artifact_id = Number(sel.value.artifactId)
     const data = await api.createCompatRun(props.projectId, body)
     if (data.job_id) {
-      job.value = await waitJob(data.job_id, { intervalMs: 1500 })
+      job.value = await followOperation(data, 'compatibility', data.id, { intervalMs: 1500 })
       if (jobFailed(job.value)) {
+        finishOperation()
         error.value = `兼容性分析任务失败：${jobErrorText(job.value) || job.value.status}`
         return
       }
     }
     compatRun.value = data.id ? await api.compatRun(props.projectId, data.id) : data
-    plan.value = null
+    if (data.job_id) finishOperation()
     notice.value = `兼容性分析 #${compatRun.value.id} 完成，结论 ${compatRun.value.summary.conclusion}`
     persist()
   } catch (e) {
@@ -249,6 +343,7 @@ async function runCompatibility() {
 }
 
 async function makePlan() {
+  if (busy.value || pendingOperation.value) return
   error.value = ''
   notice.value = ''
   if (!compatRun.value) {
@@ -261,7 +356,7 @@ async function makePlan() {
   }
   busy.value = '正在生成复现计划…'
   try {
-    plan.value = await api.createPlan(props.projectId, { run_id: compatRun.value.id })
+    plan.value = await api.createPlan(props.projectId, { run_id: compatRun.value.id, validation_attempt_id: attempt.value?.id })
     confirmNote.value = ''
     notice.value = `复现计划 #${plan.value.id} 已生成，路由 ${plan.value.route}`
     persist()
@@ -273,6 +368,7 @@ async function makePlan() {
 }
 
 async function confirmPlan() {
+  if (busy.value || pendingOperation.value) return
   error.value = ''
   notice.value = ''
   if (!plan.value) return
@@ -283,7 +379,7 @@ async function confirmPlan() {
   }
   busy.value = '正在确认复现计划…'
   try {
-    plan.value = await api.confirmPlan(props.projectId, plan.value.id, confirmNote.value)
+    plan.value = await api.confirmPlan(props.projectId, plan.value.id, confirmNote.value, attempt.value?.id)
     notice.value = `计划 #${plan.value.id} 已确认（${plan.value.confirmed_at}）`
     persist()
   } catch (e) {
@@ -294,6 +390,7 @@ async function confirmPlan() {
 }
 
 async function createSandbox() {
+  if (busy.value || pendingOperation.value) return
   error.value = ''
   notice.value = ''
   if (!plan.value || plan.value.state !== 'CONFIRMED') {
@@ -314,12 +411,13 @@ async function createSandbox() {
       name: sel.value.sandboxName || `wizard-plan${plan.value.id}-${Date.now()}`,
       template_id: Number(sel.value.templateId),
       plan_id: plan.value.id,
+      validation_attempt_id: attempt.value?.id,
       ttl_hours: Number(sel.value.ttlHours) || 4
     }
     const data = await api.createSandbox(props.projectId, body)
-    job.value = await waitJob(data.job_id, { timeoutMs: 1800000, intervalMs: 3000 })
+    job.value = await followOperation(data, 'sandbox', data.sandbox.id, { timeoutMs: 1800000, intervalMs: 3000 })
     sandbox.value = await api.sandbox(props.projectId, data.sandbox.id)
-    persist()
+    finishOperation()
     if (jobFailed(job.value)) {
       error.value = `沙箱创建任务失败：${jobErrorText(job.value) || job.value.status}`
     } else {
@@ -333,6 +431,7 @@ async function createSandbox() {
 }
 
 async function createDeployment() {
+  if (busy.value || pendingOperation.value) return
   error.value = ''
   notice.value = ''
   if (!sandbox.value || sandbox.value.state !== 'RUNNING') {
@@ -352,6 +451,7 @@ async function createDeployment() {
   try {
     const body = {
       sandbox_id: sandbox.value.id,
+      validation_attempt_id: attempt.value?.id,
       artifact_id: Number(sel.value.artifactId),
       recipe_id: Number(sel.value.recipeId),
       plan_id: plan.value ? plan.value.id : undefined,
@@ -359,10 +459,9 @@ async function createDeployment() {
       diagnostic_mode: gate !== 'VERIFIED'
     }
     const data = await api.createDeployment(props.projectId, body)
-    job.value = await waitJob(data.job_id, { timeoutMs: 3600000, intervalMs: 3000 })
+    job.value = await followOperation(data, 'deploy', data.deployment_run.id, { timeoutMs: 3600000, intervalMs: 3000 })
     deployRun.value = await api.deploymentRun(props.projectId, data.deployment_run.id)
-    acceptanceList.value = deployRun.value.acceptance || []
-    persist()
+    finishOperation()
     if (jobFailed(job.value)) {
       const failedStep = (deployRun.value.result && deployRun.value.result.failed_step) || ''
       error.value = `部署任务失败：${jobErrorText(job.value) || job.value.status}${failedStep ? ` · 失败步骤 ${failedStep}` : ''}`
@@ -379,11 +478,11 @@ async function createDeployment() {
 async function reloadDeployRun() {
   if (!deployRun.value) return
   deployRun.value = await api.deploymentRun(props.projectId, deployRun.value.id)
-  acceptanceList.value = deployRun.value.acceptance || []
   persist()
 }
 
 async function rerunChecks() {
+  if (busy.value || pendingOperation.value) return
   error.value = ''
   notice.value = ''
   if (!deployRun.value) return
@@ -391,12 +490,13 @@ async function rerunChecks() {
   try {
     const data = await api.rerunChecks(props.projectId, deployRun.value.id)
     if (data.job_id) {
-      job.value = await waitJob(data.job_id, { timeoutMs: 1800000, intervalMs: 2000 })
+      job.value = await followOperation(data, 'checks', deployRun.value.id, { timeoutMs: 1800000, intervalMs: 2000 })
       if (jobFailed(job.value)) {
         error.value = `检查任务失败：${jobErrorText(job.value) || job.value.status}`
       }
     }
     await reloadDeployRun()
+    if (data.job_id) finishOperation()
     notice.value = '自动检查结果已刷新'
   } catch (e) {
     error.value = e.message
@@ -405,47 +505,8 @@ async function rerunChecks() {
   }
 }
 
-async function loadMe() {
-  try {
-    me.value = await api.me()
-  } catch (e) {
-    me.value = null
-  }
-}
-
-async function submitAcceptance() {
-  error.value = ''
-  notice.value = ''
-  if (!deployRun.value) {
-    error.value = '尚未产生部署运行，无法提交人工验收'
-    return
-  }
-  if (!acceptanceForm.value.item.trim()) {
-    error.value = '请填写检查项名称'
-    return
-  }
-  busy.value = '正在提交人工验收…'
-  try {
-    await api.submitAcceptance(props.projectId, deployRun.value.id, {
-      items: [
-        {
-          item: acceptanceForm.value.item.trim(),
-          status: acceptanceForm.value.status,
-          note: acceptanceForm.value.note
-        }
-      ]
-    })
-    acceptanceForm.value = { item: '', status: 'PASS', note: '' }
-    await reloadDeployRun()
-    notice.value = '人工验收已提交'
-  } catch (e) {
-    error.value = e.message
-  } finally {
-    busy.value = ''
-  }
-}
-
 async function makeReport() {
+  if (busy.value || pendingOperation.value) return
   error.value = ''
   notice.value = ''
   if (!deployRun.value) {
@@ -464,14 +525,13 @@ async function makeReport() {
   }
 }
 
-function reportUrl(id) {
-  const token = localStorage.getItem('vvp_token') || ''
-  return `${api.reportDownloadUrl(props.projectId, id)}?token=${encodeURIComponent(token)}`
-}
-
-function openReport() {
+async function openReport() {
   if (!reportInfo.value) return
-  window.open(reportUrl(reportInfo.value.report_id), '_blank')
+  try {
+    await downloadReport(props.projectId, reportInfo.value.report_id, reportInfo.value.version)
+  } catch (failure) {
+    error.value = failure.message
+  }
 }
 
 const REPRO_HINT = {
@@ -482,102 +542,101 @@ const REPRO_HINT = {
 }
 
 async function restore() {
-  const raw = sessionStorage.getItem(storeKey())
-  if (!raw) return
-  let saved = null
+  if (!taskId) return
   try {
-    saved = JSON.parse(raw)
-  } catch (e) {
-    sessionStorage.removeItem(storeKey())
-    return
-  }
-  if (saved && saved.sel) Object.assign(sel.value, saved.sel)
-  try {
-    if (sel.value.productId) {
-      const product = await api.product(props.projectId, Number(sel.value.productId))
-      versions.value = product.versions || []
+    task.value = await api.validationTask(props.projectId, taskId)
+    attempt.value = task.value.current_attempt
+    if (!attempt.value) {
+      const snapshot = Number(route.query.snapshot)
+      if (snapshot) sel.value.snapshotId = snapshot
+      return
     }
-    if (sel.value.versionId) {
-      contracts.value = await api.contracts(props.projectId, Number(sel.value.versionId))
-      recipes.value = await api.recipes(props.projectId, Number(sel.value.versionId))
+    const current = attempt.value
+    const binding = current.binding
+    Object.assign(sel.value, { productId: binding.product_id, snapshotId: binding.snapshot_id,
+      versionId: binding.product_version_id, artifactId: binding.artifact_id,
+      contractId: binding.contract_version_id, recipeId: binding.recipe_id })
+    const loaded = await Promise.all([
+      api.product(props.projectId, binding.product_id), api.contracts(props.projectId, binding.product_version_id),
+      api.recipes(props.projectId, binding.product_version_id), api.snapshot(props.projectId, binding.snapshot_id),
+      current.compatibility_run_id ? api.compatRun(props.projectId, current.compatibility_run_id) : null,
+      current.plan_id ? api.plan(props.projectId, current.plan_id) : null,
+      current.sandbox_id ? api.sandbox(props.projectId, current.sandbox_id) : null,
+      current.deployment_run_id ? api.deploymentRun(props.projectId, current.deployment_run_id) : null,
+      current.report_id ? api.report(props.projectId, current.report_id) : null,
+    ])
+    versions.value = loaded[0].versions || []
+    ;[contracts.value, recipes.value, snapshotDetail.value, compatRun.value, plan.value,
+      sandbox.value, deployRun.value] = loaded.slice(1, 8)
+    if (sandbox.value) sel.value.templateId = sandbox.value.template_id
+    if (loaded[8]) {
+      const report = loaded[8]
+      reportInfo.value = { report_id: report.id, version: report.version, verdict: report.verdict, sha256: report.sha256 }
     }
-    if (sel.value.snapshotId) {
-      snapshotDetail.value = await api.snapshot(props.projectId, Number(sel.value.snapshotId))
-    }
-    if (saved.compatRunId) compatRun.value = await api.compatRun(props.projectId, saved.compatRunId)
-    if (saved.planId) plan.value = await api.plan(props.projectId, saved.planId)
-    if (saved.sandboxId) sandbox.value = await api.sandbox(props.projectId, saved.sandboxId)
-    if (saved.deployRunId) {
-      deployRun.value = await api.deploymentRun(props.projectId, saved.deployRunId)
-      acceptanceList.value = deployRun.value.acceptance || []
-    }
-    if (saved.reportId) {
-      const report = await api.report(props.projectId, saved.reportId)
-      reportInfo.value = {
-        report_id: report.id,
-        version: report.version,
-        verdict: report.verdict,
-        path: '',
-        sha256: report.sha256
+    const latestJob = current.jobs.at(-1)
+    if (latestJob) {
+      job.value = latestJob
+      if (!terminalJobs.has(latestJob.status)) {
+        pendingOperation.value = { id: latestJob.id, kind: current.deployment_run_id ? 'deploy' : 'sandbox',
+          resourceId: current.deployment_run_id || current.sandbox_id }
       }
     }
-    if (saved.activeStep) activeStep.value = saved.activeStep
-    notice.value = '已根据上次记录的 ID 重新查询并恢复向导进度'
-  } catch (e) {
-    sessionStorage.removeItem(storeKey())
-    error.value = `恢复向导进度失败：${e.message}`
+    const suggested = reportInfo.value ? 9 : deployRun.value ? 7 : sandbox.value ? 5 : plan.value ? 4 : compatRun.value ? 3 : 2
+    let view = null
+    try { view = JSON.parse(sessionStorage.getItem(storeKey()) || 'null') } catch { /* use server stage */ }
+    activeStep.value = view?.attemptId === current.id && Number.isInteger(view.step) && view.step >= 1 && view.step <= 9 ? view.step : suggested
+  } catch (failure) {
+    if (failure.name !== 'AbortError') error.value = '恢复验证任务失败：' + failure.message
   }
 }
 
+function startNewAttempt() {
+  if (busy.value || pendingOperation.value) return
+  clearDerived()
+  activeStep.value = 2
+  notice.value = '再次运行预检时会固定新的资产版本，历史尝试仍在任务中。'
+}
+
 onMounted(async () => {
-  await loadLists()
-  await loadMe()
-  if (props.projectId) await restore()
+  try {
+    await loadLists()
+    await restore()
+  } finally {
+    restoring.value = false
+  }
 })
 </script>
 
 <template>
   <div>
-    <div class="row" style="justify-content: space-between">
-      <h2>验证向导</h2>
-      <button :disabled="loading || !!busy" @click="loadLists">刷新列表</button>
-    </div>
-    <p v-if="error" style="color: var(--fail)">错误：{{ error }}</p>
+    <PageHeader :title="task?.title || '验证工作区'" description="以客户快照和软件版本为起点，分阶段完成分析、部署和验收。">
+      <template #actions>
+        <RouterLink class="button" :to="{ name: 'wizard', params: { projectId } }">返回验证任务</RouterLink>
+        <button v-if="attempt" type="button" :disabled="Boolean(busy || pendingOperation)" @click="startNewAttempt">准备新尝试</button>
+        <button :disabled="loading || !!busy" @click="loadLists">刷新资产</button>
+      </template>
+    </PageHeader>
+    <p v-if="error" class="inline-error" role="alert">错误：{{ error }}</p>
     <p v-if="notice" class="muted">{{ notice }}</p>
     <p v-if="busy" class="muted">{{ busy }}</p>
 
-    <div v-if="job" class="card" style="padding: 10px 16px">
-      <div class="row">
-        <span class="muted">任务 #{{ job.id }} · {{ job.type }}</span>
-        <span class="badge" :class="job.status">{{ job.status }}</span>
-        <span class="muted" v-if="job.stage">{{ job.stage }}</span>
-        <span class="muted" v-if="job.progress !== undefined && job.progress !== null">{{ job.progress }}%</span>
-        <span class="muted" v-if="job.attempts">尝试 {{ job.attempts }}/{{ job.max_attempts }}</span>
-      </div>
-      <pre v-if="jobErrorText(job)" style="color: #fca5a5">{{ jobErrorText(job) }}</pre>
+    <JobActivity v-if="job" :job="job" :project-id="projectId" :title="jobLabel(job.type)" />
+    <div v-if="pendingOperation && !busy" class="operation-summary">
+      <span>任务 #{{ pendingOperation.id }} 已提交，请从任务中心查看或恢复跟踪。</span>
+      <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: pendingOperation.id } }">查看任务事件</RouterLink>
+      <button type="button" @click="resumeOperation">刷新任务状态</button>
     </div>
-
-    <div class="card">
-      <div class="row">
-        <button
-          v-for="s in STEPS"
-          :key="s.key"
-          :class="{ primary: activeStep === s.key }"
-          @click="go(s.key)"
-        >
-          {{ s.key }}. {{ s.title }}<span v-if="stepDone(s.key)" style="color: #15803d"> ✓</span>
-        </button>
-      </div>
-      <p class="muted" style="margin-bottom: 0">步骤可随时回退查看；关键 ID 会记录在浏览器会话中，刷新后按 ID 重新查询恢复。</p>
-    </div>
-
+    <ValidationSteps :steps="STEPS" :active="activeStep" :done="stepDone"
+      :blocked="Boolean(restoring || busy || pendingOperation)" @select="go" />
+    <div class="validation-workspace">
+      <div class="validation-stage">
     <div v-if="loading" class="card"><p class="muted">加载中…</p></div>
 
     <div v-if="activeStep === 1" class="card">
       <h3>1. 选择客户环境快照</h3>
       <p class="muted">快照来自真实采集报告导入，兼容性预检与复现计划都基于该快照的目标事实。</p>
       <div class="row">
-        <select v-model.number="sel.snapshotId" style="min-width: 420px">
+        <select v-model.number="sel.snapshotId" aria-label="客户环境快照" :disabled="Boolean(busy || pendingOperation)" @change="snapshotChanged">
           <option value="">请选择快照</option>
           <option v-for="s in snapshots" :key="s.id" :value="s.id">
             #{{ s.id }} · {{ s.anonymous_host_alias }} · {{ factValue(s, 'os.id') }} {{ factValue(s, 'os.version_id') }} · {{ factValue(s, 'cpu.arch') }} · {{ s.collected_at }}
@@ -610,26 +669,26 @@ onMounted(async () => {
       <h3>2. 选择产品版本、制品与部署模式</h3>
       <p class="muted">部署模式来自所选部署配方（docker / native）；兼容性预检要求该产品版本存在已发布契约。</p>
       <div class="row">
-        <select v-model.number="sel.productId" style="min-width: 200px" @change="onProductChange">
+        <select v-model.number="sel.productId" aria-label="产品" :disabled="Boolean(busy || pendingOperation)" @change="onProductChange">
           <option value="">选择产品</option>
           <option v-for="p in products" :key="p.id" :value="p.id">{{ p.name }}</option>
         </select>
-        <select v-model.number="sel.versionId" style="min-width: 160px" :disabled="!versions.length" @change="onVersionChange">
+        <select v-model.number="sel.versionId" style="min-width: 160px" aria-label="产品版本" :disabled="!versions.length || Boolean(busy || pendingOperation)" @change="onVersionChange">
           <option value="">选择版本</option>
           <option v-for="v in versions" :key="v.id" :value="v.id">{{ v.version }}</option>
         </select>
-        <select v-model.number="sel.artifactId" style="min-width: 240px" :disabled="!sel.versionId">
+        <select v-model.number="sel.artifactId" aria-label="软件制品" :disabled="!sel.versionId || Boolean(busy || pendingOperation)" @change="clearDerived()">
           <option value="">选择制品</option>
           <option v-for="a in versionArtifacts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.kind }} · {{ a.arch }}</option>
         </select>
-        <select v-model.number="sel.recipeId" style="min-width: 220px" :disabled="!sel.versionId">
+        <select v-model.number="sel.recipeId" aria-label="部署配方" :disabled="!sel.versionId || Boolean(busy || pendingOperation)" @change="clearDerived()">
           <option value="">选择部署配方（部署模式）</option>
           <option v-for="r in recipes" :key="r.id" :value="r.id">{{ r.name }} · {{ r.mode }} · v{{ r.version }}</option>
         </select>
       </div>
       <div class="row" style="margin-top: 8px">
         <span class="muted">已发布契约</span>
-        <select v-model.number="sel.contractId" style="min-width: 260px">
+        <select v-model.number="sel.contractId" aria-label="已发布契约" :disabled="Boolean(busy || pendingOperation)" @change="clearDerived()">
           <option value="">选择已发布契约</option>
           <option v-for="c in publishedContracts" :key="c.id" :value="c.id">契约 v{{ c.version }} · {{ (c.content_sha256 || '').slice(0, 12) }}</option>
         </select>
@@ -773,6 +832,13 @@ onMounted(async () => {
           </table>
         </div>
 
+        <h4>节点与 Guest 系统配置</h4>
+        <dl class="resource-strip">
+          <div><dt>选定节点</dt><dd>{{ plan.plan?.selected_node_id ? '#' + plan.plan.selected_node_id : '未选定' }}</dd></div>
+          <div><dt>候选节点</dt><dd>{{ plan.plan?.compatible_node_ids?.join(', ') || '无满足记录' }}</dd></div>
+          <div><dt>目标时区</dt><dd>{{ plan.plan?.environment_spec?.system_profile?.timezone || '未请求' }}</dd></div>
+          <div><dt>vm.swappiness</dt><dd>{{ plan.plan?.environment_spec?.system_profile?.vm_swappiness ?? '未请求' }}</dd></div>
+        </dl>
         <h4>确认计划</h4>
         <div v-if="plan.state !== 'CONFIRMED'">
           <p class="muted">存在阻断项/偏离项时，确认说明为必填（说明为何仍继续以及后续处理）。</p>
@@ -794,7 +860,7 @@ onMounted(async () => {
       <h3>5. 创建沙箱并查看复现门禁</h3>
       <p class="muted">沙箱创建会绑定已确认的复现计划，并在 Guest 内运行同一采集器做实测对比。</p>
       <div class="row">
-        <select v-model.number="sel.templateId" style="min-width: 320px">
+        <select v-model.number="sel.templateId" aria-label="沙箱模板" :disabled="Boolean(busy || pendingOperation)" @change="clearDerived('sandbox')" style="min-width: 320px">
           <option value="">选择环境模板</option>
           <option v-for="t in templates" :key="t.id" :value="t.id">{{ t.name }} · {{ t.backend }} · {{ t.vcpu }}c/{{ t.memory_mb }}MiB/{{ t.disk_gb }}GiB · {{ t.cpu_model || '自动基线' }}</option>
         </select>
@@ -910,29 +976,9 @@ onMounted(async () => {
 
     <div v-if="activeStep === 8" class="card">
       <h3>8. 人工验收</h3>
-      <p class="muted">自动检查通过不代表业务验收完成；这里记录人工实测结论，验收人取当前登录用户。</p>
-      <div class="row">
-        <input v-model="acceptanceForm.item" placeholder="检查项名称（如：核心业务登录）" style="min-width: 240px" />
-        <select v-model="acceptanceForm.status">
-          <option v-for="s in ACCEPTANCE_STATUSES" :key="s" :value="s">{{ s }}</option>
-        </select>
-        <input v-model="acceptanceForm.note" placeholder="备注（复现步骤/现象/证据）" style="flex: 1; min-width: 260px" />
-        <button class="primary" :disabled="!!busy || !deployRun" @click="submitAcceptance">提交验收</button>
-      </div>
-      <p class="muted">验收人：{{ me ? me.username : '未获取到当前用户' }}（由后端按登录用户记录）</p>
-      <div style="overflow-x: auto; margin-top: 8px">
-        <table>
-          <tr><th>检查项</th><th>结论</th><th>备注</th><th>验收人</th><th>时间</th></tr>
-          <tr v-for="(a, idx) in acceptanceList" :key="idx">
-            <td>{{ a.item }}</td>
-            <td><span class="badge" :class="a.status">{{ a.status }}</span></td>
-            <td class="muted">{{ a.note }}</td>
-            <td>{{ a.reviewer }}</td>
-            <td class="muted">{{ a.created_at }}</td>
-          </tr>
-        </table>
-        <p v-if="!acceptanceList.length" class="muted">暂无人工验收记录</p>
-      </div>
+      <AcceptancePanel :project-id="projectId" :run="deployRun"
+        :editable="['delivery', 'engineer', 'admin'].includes(user?.role) && ['delivery', 'engineer', 'admin'].includes(projectRole)"
+        @updated="reloadDeployRun" />
       <button style="margin-top: 8px" @click="go(9)">下一步：生成报告</button>
     </div>
 
@@ -941,7 +987,7 @@ onMounted(async () => {
       <div class="row">
         <button class="primary" :disabled="!!busy || !deployRun" @click="makeReport">生成报告</button>
         <button v-if="reportInfo" @click="openReport">打开报告</button>
-        <a v-if="reportInfo" :href="reportUrl(reportInfo.report_id)" target="_blank">下载链接</a>
+        <RouterLink v-if="reportInfo" :to="{ name: 'reports', params: { projectId }, query: { report: reportInfo.report_id } }">打开报告详情</RouterLink>
       </div>
       <div v-if="reportInfo" style="margin-top: 8px">
         <p>报告 #{{ reportInfo.report_id }} · v{{ reportInfo.version }} · 结论 <span class="badge" :class="reportInfo.verdict">{{ reportInfo.verdict }}</span></p>
@@ -949,6 +995,29 @@ onMounted(async () => {
         <p class="muted" v-if="reportInfo.path">存储路径：{{ reportInfo.path }}</p>
       </div>
       <p v-else class="muted">尚未生成报告。</p>
+    </div>
+      </div>
+      <aside class="surface task-context" aria-label="任务关联对象">
+        <header class="section-heading"><h2>关联对象</h2></header>
+        <dl>
+          <div><dt>环境快照</dt><dd v-if="snapshotDetail"><RouterLink :to="{ name: 'environment-detail', params: { projectId, snapshotId: snapshotDetail.id } }">#{{ snapshotDetail.id }}</RouterLink></dd><dd v-else>未选择</dd></div>
+          <div><dt>制品</dt><dd>{{ sel.artifactId ? '#' + sel.artifactId : '未绑定' }}</dd></div>
+          <div><dt>契约</dt><dd>{{ sel.contractId ? '#' + sel.contractId : '未绑定' }}</dd></div>
+          <div><dt>配方</dt><dd>{{ sel.recipeId ? '#' + sel.recipeId : '未绑定' }}</dd></div>
+          <div><dt>复现计划</dt><dd>{{ plan ? '#' + plan.id : '待生成' }}</dd></div>
+          <div><dt>沙箱</dt><dd v-if="sandbox"><RouterLink :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: sandbox.id } }">#{{ sandbox.id }}</RouterLink></dd><dd v-else>待创建</dd></div>
+          <div v-if="sandbox"><dt>复现状态</dt><dd><StatusBadge :status="sandbox.repro_status" /></dd></div>
+          <div v-if="attempt"><dt>当前尝试</dt><dd>v{{ attempt.revision }}</dd></div>
+          <div v-if="reportInfo"><dt>报告</dt><dd><RouterLink :to="{ name: 'reports', params: { projectId }, query: { report: reportInfo.report_id } }">#{{ reportInfo.report_id }}</RouterLink></dd></div>
+        </dl>
+        <details v-if="task?.attempts.length" class="validation-history">
+          <summary>尝试历史（{{ task.attempts.length }}）</summary>
+          <ul><li v-for="row in task.attempts" :key="row.id">
+            <span>v{{ row.revision }} · {{ row.binding.version_name }}</span>
+            <RouterLink v-if="row.report_id" :to="{ name: 'reports', params: { projectId }, query: { report: row.report_id } }">报告 #{{ row.report_id }}</RouterLink>
+          </li></ul>
+        </details>
+      </aside>
     </div>
   </div>
 </template>

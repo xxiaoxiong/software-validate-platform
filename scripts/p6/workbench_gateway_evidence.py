@@ -77,13 +77,13 @@ async def read_until(ws, marker: str, timeout: float = 40.0) -> str:
     return buffer
 
 
-async def gateway_ws_exec(token: str, session_id: str) -> dict:
+async def gateway_ws_exec(ticket: str, session_id: str) -> dict:
     """经网关 WS 打开 Guest 交互式终端并执行命令（验证 Upgrade 头透传与真实 SSH 链路）。"""
-    url = f"{WS_BASE}/ws/terminal/{session_id}?token={token}"
-    result: dict = {"url": url.replace(token, "<token>"), "output": "", "ok": False}
-    async with connect(url, open_timeout=20, close_timeout=5) as ws:
+    url = f"{WS_BASE}/ws/terminal/{session_id}"
+    result: dict = {"url": url, "output": "", "ok": False}
+    async with connect(url, subprotocols=["vvp.terminal.v2", "ticket." + ticket], open_timeout=20, close_timeout=5) as ws:
         await read_until(ws, "$", timeout=20)
-        await ws.send("echo VVP-WS-GATEWAY-OK; uname -s; id -un\n")
+        await ws.send(b"echo VVP-WS-GATEWAY-OK; uname -s; id -un\n")
         output = await read_until(ws, "VVP-WS-GATEWAY-OK", timeout=40)
         result["output"] = output[-4000:]
         result["ok"] = "VVP-WS-GATEWAY-OK" in output and "Linux" in output
@@ -180,7 +180,7 @@ def main() -> int:
     if term.status_code != 201:
         raise RuntimeError(f"终端会话创建失败 {term.status_code}: {term.text[:300]}")
     session_id = term.json()["id"]
-    ws_result = asyncio.run(gateway_ws_exec(token, session_id))
+    ws_result = asyncio.run(gateway_ws_exec(term.json()["ticket"], session_id))
     save("gateway-ws-terminal.json", ws_result)
     checks["gateway_ws_terminal_exec"] = ws_result["ok"]
     log(f"经网关 WS 终端 ok={ws_result['ok']} 输出尾部={ws_result['output'][-160:]!r}")

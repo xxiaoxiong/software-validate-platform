@@ -8,11 +8,13 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from app.acceptance import ChecklistCreate, acceptance_coverage, checklist_out, latest_acceptance, latest_checklist, validate_checklist
 from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
 from app.jobs.queue import enqueue
 from app.models import (
+    AcceptanceChecklist,
     AcceptanceRecord,
     Artifact,
     CheckRun,
@@ -20,12 +22,15 @@ from app.models import (
     DeploymentContractVersion,
     DeploymentRecipe,
     DeploymentRun,
+    Product,
+    ProductVersion,
     Report,
     ReproductionPlan,
     Sandbox,
     utcnow,
 )
 from app.storage.local import storage
+from app.validation import lock_attempt, match_binding
 
 router = APIRouter(tags=["deployment"])
 
@@ -37,17 +42,60 @@ class DeploymentRunCreate(BaseModel):
     plan_id: int | None = None
     contract_version_id: int | None = None
     diagnostic_mode: bool = False
+    checklist_id: int | None = None
+    validation_attempt_id: int | None = None
 
 
 class AcceptanceItem(BaseModel):
+    model_config = {"extra": "forbid"}
     item: str = Field(min_length=1, max_length=160)
     status: str = Field(pattern=r"^(PASS|FAIL|BLOCKED|NOT_TESTED)$")
     note: str = Field(default="", max_length=2000)
     attachment_ref: str = Field(default="", max_length=512)
+    evidence_artifact_id: int | None = None
 
 
 class AcceptanceSubmit(BaseModel):
-    items: list[AcceptanceItem] = Field(min_length=1)
+    model_config = {"extra": "forbid"}
+    items: list[AcceptanceItem] = Field(default_factory=list, max_length=100)
+    sign: bool = False
+
+
+def _checklist_version(session: DbSession, project_id: int, version_id: int, *, lock: bool = False) -> None:
+    version = session.get(ProductVersion, version_id, with_for_update=lock)
+    product = session.get(Product, version.product_id) if version else None
+    if not product or product.project_id != project_id:
+        raise ApiError("NOT_FOUND", "产品版本不存在", status_code=404)
+
+
+@router.get("/projects/{project_id}/product-versions/{version_id}/acceptance-checklists")
+def list_checklists(project_id: int, version_id: int, user: CurrentUser, session: DbSession) -> list[dict]:
+    ensure_project_access(session, user, project_id)
+    _checklist_version(session, project_id, version_id)
+    rows = session.scalars(select(AcceptanceChecklist).where(
+        AcceptanceChecklist.project_id == project_id, AcceptanceChecklist.product_version_id == version_id
+    ).order_by(AcceptanceChecklist.version.desc()))
+    return [checklist_out(row) for row in rows]
+
+
+@router.post("/projects/{project_id}/product-versions/{version_id}/acceptance-checklists", status_code=201)
+def publish_checklist(
+    project_id: int, version_id: int, payload: ChecklistCreate, user: CurrentUser, session: DbSession
+) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    _checklist_version(session, project_id, version_id, lock=True)
+    items, digest = validate_checklist(payload)
+    previous = latest_checklist(session, project_id, version_id)
+    if previous and previous.content_sha256 == digest:
+        return checklist_out(previous)
+    record = AcceptanceChecklist(project_id=project_id, product_version_id=version_id, items=items,
+                                 version=previous.version + 1 if previous else 1, content_sha256=digest, created_by=user.id)
+    session.add(record)
+    session.flush()
+    record_audit(session, action="acceptance.checklist_publish", user=user, project_id=project_id,
+                 object_type="acceptance_checklist", object_id=record.id, detail={"sha256": digest})
+    session.commit()
+    return checklist_out(record)
 
 
 def run_to_dict(run: DeploymentRun, *, include_steps: bool = False) -> dict[str, Any]:
@@ -63,6 +111,8 @@ def run_to_dict(run: DeploymentRun, *, include_steps: bool = False) -> dict[str,
         "mode": run.mode,
         "state": run.state,
         "artifact_sha256": run.artifact_sha256,
+        "checklist_id": run.checklist_id,
+        "acceptance_signed_at": run.acceptance_signed_at.isoformat() if run.acceptance_signed_at else None,
         "result": run.result,
         "drift": run.drift,
         "job_id": run.job_id,
@@ -91,6 +141,17 @@ def create_deployment_run(
     project_id: int, payload: DeploymentRunCreate, user: CurrentUser, session: DbSession
 ) -> dict[str, Any]:
     ensure_project_access(session, user, project_id, "delivery")
+    attempt = lock_attempt(session, project_id, payload.validation_attempt_id, parent=("sandbox_id", payload.sandbox_id))
+    match_binding(attempt, artifact_id=payload.artifact_id, recipe_id=payload.recipe_id, contract_version_id=payload.contract_version_id)
+    if attempt and (payload.plan_id != attempt.plan_id or (
+        payload.checklist_id is not None and payload.checklist_id != attempt.binding.get("checklist_id")
+    )):
+        raise ApiError("ATTEMPT_BINDING_MISMATCH", "计划或清单版本与当前尝试不一致", status_code=409)
+    if attempt and attempt.deployment_run_id:
+        existing = session.get(DeploymentRun, attempt.deployment_run_id)
+        if bool(existing.result.get("diagnostic_mode")) != payload.diagnostic_mode:
+            raise ApiError("ATTEMPT_BINDING_MISMATCH", "当前尝试已有不同方式的部署运行", status_code=409)
+        return {"deployment_run": run_to_dict(existing), "job_id": attempt.deployment_job_id, "duplicate": True}
     sandbox = session.get(Sandbox, payload.sandbox_id, with_for_update=True)
     if sandbox is None or sandbox.project_id != project_id:
         raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
@@ -111,6 +172,13 @@ def create_deployment_run(
         raise ApiError("INVALID_REQUEST", "制品与配方不属于同一产品版本", status_code=400)
     if artifact.deployment_mode and artifact.deployment_mode != recipe.mode:
         raise ApiError("MODE_MISMATCH", "制品与配方部署方式不一致", status_code=409)
+    checklist_id = attempt.binding.get("checklist_id") if attempt else payload.checklist_id
+    checklist = (session.get(AcceptanceChecklist, checklist_id) if checklist_id is not None
+                 else (None if attempt else latest_checklist(session, project_id, recipe.product_version_id)))
+    if checklist_id is not None and (
+        not checklist or checklist.project_id != project_id or checklist.product_version_id != recipe.product_version_id
+    ):
+        raise ApiError("CHECKLIST_MISMATCH", "验收清单与本次部署的项目或产品版本不匹配", status_code=409)
     if payload.plan_id is not None and payload.plan_id != sandbox.plan_id:
         raise ApiError("PLAN_MISMATCH", "必须使用创建当前沙箱的计划", status_code=409)
     plan = session.get(ReproductionPlan, sandbox.plan_id) if sandbox.plan_id else None
@@ -139,6 +207,7 @@ def create_deployment_run(
     ))
     if previous:
         if (previous.state != "UNKNOWN" and previous.artifact_id == artifact.id and previous.recipe_id == recipe.id
+                and (payload.checklist_id is None or previous.checklist_id == payload.checklist_id)
                 and bool(previous.result.get("diagnostic_mode")) == payload.diagnostic_mode):
             return {"deployment_run": run_to_dict(previous), "job_id": previous.job_id, "duplicate": True}
         raise ApiError("DEPLOYMENT_CONFLICT", "沙箱已有活动或待恢复的部署", status_code=409)
@@ -157,7 +226,9 @@ def create_deployment_run(
         mode=recipe.mode,
         state="QUEUED",
         artifact_sha256=artifact.sha256,
+        checklist_id=checklist.id if checklist else None,
         result={"diagnostic_mode": payload.diagnostic_mode, "recipe_version": recipe.version,
+                "image_verification": (sandbox.detail or {}).get("image_probe"),
                 "guest_snapshot_id": (sandbox.detail or {}).get("guest_snapshot_id"),
                 "reproduction": (sandbox.detail or {}).get("reproduction", {}),
                 "repro_status": sandbox.repro_status},
@@ -175,6 +246,9 @@ def create_deployment_run(
         timeout_seconds=7200,
     )
     run.job_id = job.id
+    if attempt:
+        attempt.deployment_run_id = run.id
+        attempt.deployment_job_id = job.id
     record_audit(
         session,
         action="deployment.create",
@@ -239,11 +313,10 @@ def get_deployment_run(project_id: int, run_id: int, user: CurrentUser, session:
         }
         for cr in checks
     ]
-    acceptance = session.scalars(
-        select(AcceptanceRecord)
-        .where(AcceptanceRecord.deployment_run_id == run_id)
-        .order_by(AcceptanceRecord.id)
-    ).all()
+    records = latest_acceptance(session, run)
+    checklist = session.get(AcceptanceChecklist, run.checklist_id) if run.checklist_id else None
+    data["checklist"] = checklist_out(checklist) if checklist else None
+    data["acceptance_coverage"] = acceptance_coverage(checklist, records)
     data["acceptance"] = [
         {
             "item": a.item,
@@ -251,9 +324,12 @@ def get_deployment_run(project_id: int, run_id: int, user: CurrentUser, session:
             "note": a.note,
             "reviewer": a.reviewer_name,
             "attachment_ref": a.attachment_ref,
+            "evidence_artifact_id": a.evidence_artifact_id,
+            "evidence_sha256": a.evidence_sha256,
+            "revision_id": a.id,
             "created_at": a.created_at.isoformat(),
         }
-        for a in acceptance
+        for a in records.values()
     ]
     reports = session.scalars(
         select(Report).where(Report.deployment_run_id == run_id).order_by(Report.version.desc())
@@ -291,46 +367,48 @@ def submit_acceptance(
     project_id: int, run_id: int, payload: AcceptanceSubmit, user: CurrentUser, session: DbSession
 ) -> dict:
     ensure_project_access(session, user, project_id, "delivery")
-    run = session.get(DeploymentRun, run_id)
+    run = session.get(DeploymentRun, run_id, with_for_update=True)
     if run is None or run.project_id != project_id:
         raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
     if run.state in {"QUEUED", "RUNNING", "UNKNOWN"}:
         raise ApiError("NOT_READY", "部署尚未结束或需要人工恢复", status_code=409)
+    if run.acceptance_signed_at:
+        raise ApiError("ACCEPTANCE_SIGNED", "本次部署已签验；历史记录不得覆盖", status_code=409)
+    if not payload.items and not payload.sign:
+        raise ApiError("INVALID_ACCEPTANCE", "请至少提交一项验收记录", status_code=422)
     if len({item.item.strip() for item in payload.items}) != len(payload.items) or any(not i.item.strip() for i in payload.items):
         raise ApiError("INVALID_ACCEPTANCE", "验收项须非空且不重复", status_code=422)
-    existing = {
-        a.item
-        for a in session.scalars(
-            select(AcceptanceRecord).where(AcceptanceRecord.deployment_run_id == run_id)
-        )
-    }
+    checklist = session.get(AcceptanceChecklist, run.checklist_id) if run.checklist_id else None
+    items_by_id = {item["id"]: item for item in checklist.items} if checklist else {}
+    records = latest_acceptance(session, run)
     created = []
     for item in payload.items:
-        if item.item in existing:
-            record = session.scalar(
-                select(AcceptanceRecord).where(
-                    AcceptanceRecord.deployment_run_id == run_id, AcceptanceRecord.item == item.item
-                )
-            )
-            assert record is not None
-            record.status = item.status
-            record.note = item.note
-            record.attachment_ref = item.attachment_ref
-            record.reviewer_id = user.id
-            record.reviewer_name = user.username
-        else:
-            record = AcceptanceRecord(
-                project_id=project_id,
-                deployment_run_id=run_id,
-                item=item.item,
-                status=item.status,
-                note=item.note,
-                attachment_ref=item.attachment_ref,
-                reviewer_id=user.id,
-                reviewer_name=user.username,
-            )
-            session.add(record)
+        key = item.item.strip()
+        if checklist and key not in items_by_id:
+            raise ApiError("CHECKLIST_ITEM_UNKNOWN", "验收项不在本次部署绑定的清单版本内", status_code=422)
+        if checklist and item.status == "NOT_TESTED" and not items_by_id[key]["required"] and not item.note.strip():
+            raise ApiError("SKIP_REASON_REQUIRED", "跳过选测项时须提供原因", status_code=422)
+        evidence = session.get(Artifact, item.evidence_artifact_id) if item.evidence_artifact_id else None
+        if item.evidence_artifact_id and (
+            not evidence or evidence.project_id != project_id or not evidence.sha256
+        ):
+            raise ApiError("NOT_FOUND", "验收证据制品不存在", status_code=404)
+        record = AcceptanceRecord(
+            project_id=project_id, deployment_run_id=run_id, item=key, status=item.status, note=item.note,
+            attachment_ref=item.attachment_ref, reviewer_id=user.id, reviewer_name=user.username,
+            evidence_artifact_id=evidence.id if evidence else None, evidence_sha256=evidence.sha256 if evidence else None,
+        )
+        session.add(record)
+        records[key] = record
         created.append(record)
+    coverage = acceptance_coverage(checklist, records)
+    if payload.sign:
+        if run.state != "SUCCEEDED" or (run.result or {}).get("diagnostic_mode") or not checklist:
+            raise ApiError("ACCEPTANCE_NOT_SIGNABLE", "缺少固定清单或成功的正式部署，不能签验", status_code=409)
+        if coverage["missing"] or coverage["blocked"]:
+            raise ApiError("ACCEPTANCE_INCOMPLETE", "必测项尚未完整结论或缺少证据", status_code=422, details=coverage)
+        run.acceptance_signed_at = utcnow()
+        run.acceptance_signed_by = user.id
     record_audit(
         session,
         action="acceptance.submit",
@@ -338,10 +416,11 @@ def submit_acceptance(
         project_id=project_id,
         object_type="deployment_run",
         object_id=run_id,
-        detail={"count": len(payload.items)},
+        detail={"count": len(payload.items), "signed": payload.sign, "checklist_id": run.checklist_id},
     )
     session.commit()
-    return {"items": [{"item": r.item, "status": r.status} for r in created]}
+    return {"items": [{"item": r.item, "status": r.status, "revision_id": r.id} for r in created],
+            "coverage": coverage, "signed_at": run.acceptance_signed_at.isoformat() if run.acceptance_signed_at else None}
 
 
 @router.post("/projects/{project_id}/deployment-runs/{run_id}/reports", status_code=201)

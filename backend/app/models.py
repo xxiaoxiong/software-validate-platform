@@ -509,6 +509,19 @@ class LogFile(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+class AcceptanceChecklist(Base, TimestampMixin):
+    __tablename__ = "acceptance_checklists"
+    __table_args__ = (UniqueConstraint("product_version_id", "version", name="uq_acceptance_checklist_version"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    product_version_id: Mapped[int] = mapped_column(ForeignKey("product_versions.id"), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    items: Mapped[list] = mapped_column(JSONB, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+
+
 class DeploymentRun(Base, TimestampMixin):
     __tablename__ = "deployment_runs"
 
@@ -524,6 +537,9 @@ class DeploymentRun(Base, TimestampMixin):
     mode: Mapped[str] = mapped_column(String(16), nullable=False)
     state: Mapped[str] = mapped_column(String(24), default="CREATED")
     artifact_sha256: Mapped[str] = mapped_column(String(64), default="")
+    checklist_id: Mapped[int | None] = mapped_column(ForeignKey("acceptance_checklists.id"))
+    acceptance_signed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    acceptance_signed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     result: Mapped[dict] = mapped_column(JSONB, default=dict)
     drift: Mapped[dict] = mapped_column(JSONB, default=dict)
     job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
@@ -534,6 +550,38 @@ class DeploymentRun(Base, TimestampMixin):
     steps: Mapped[list["DeploymentStep"]] = relationship(
         back_populates="run", cascade="all, delete-orphan", lazy="selectin", order_by="DeploymentStep.seq"
     )
+
+
+class ValidationTask(Base, TimestampMixin):
+    __tablename__ = "validation_tasks"
+    __table_args__ = (UniqueConstraint("project_id", "created_by", "request_key", name="uq_validation_task_request"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    request_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class ValidationAttempt(Base, TimestampMixin):
+    __tablename__ = "validation_attempts"
+    __table_args__ = (
+        UniqueConstraint("task_id", "revision", name="uq_validation_attempt_revision"),
+        UniqueConstraint("task_id", "request_key", name="uq_validation_attempt_request"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("validation_tasks.id", ondelete="CASCADE"), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    request_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    binding: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    compatibility_run_id: Mapped[int | None] = mapped_column(ForeignKey("compatibility_runs.id"), unique=True)
+    plan_id: Mapped[int | None] = mapped_column(ForeignKey("reproduction_plans.id"), unique=True)
+    sandbox_id: Mapped[int | None] = mapped_column(ForeignKey("sandboxes.id"), unique=True)
+    sandbox_job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    deployment_run_id: Mapped[int | None] = mapped_column(ForeignKey("deployment_runs.id"), unique=True)
+    deployment_job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
 
 
 class DeploymentStep(Base):
@@ -601,6 +649,8 @@ class AcceptanceRecord(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(16), nullable=False)  # PASS/FAIL/BLOCKED/NOT_TESTED
     note: Mapped[str] = mapped_column(Text, default="")
     attachment_ref: Mapped[str] = mapped_column(String(512), default="")
+    evidence_artifact_id: Mapped[int | None] = mapped_column(ForeignKey("artifacts.id"))
+    evidence_sha256: Mapped[str | None] = mapped_column(String(64))
     reviewer_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     reviewer_name: Mapped[str] = mapped_column(String(128), default="")
 

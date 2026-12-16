@@ -1,0 +1,140 @@
+<script setup>
+import { nextTick, ref } from 'vue'
+import { ArrowDown, ArrowUp, Plus, Trash2 } from '@lucide/vue'
+import { api } from '../../api'
+
+const props = defineProps({ projectId: { type: Number, required: true }, versionId: Number })
+const emit = defineEmits(['saved'])
+const modal = ref(null)
+const draft = ref(null)
+const saving = ref(false)
+const error = ref('')
+const editedId = ref(null)
+const supported = {
+  systemd: { label: 'systemd 服务', fields: [{ key: 'service', label: '服务名' }] },
+  process: { label: '进程', fields: [{ key: 'pattern', label: '进程模式' }] },
+  port: { label: '监听端口', fields: [{ key: 'port', label: '端口', min: 1, max: 65535 }] },
+  http: { label: 'HTTP 响应', fields: [{ key: 'url', label: 'Guest 可访问 URL' }, { key: 'status', label: '预期状态码', min: 100, max: 599 }] },
+  file: { label: '文件', fields: [{ key: 'path', label: 'Guest 路径' }, { key: 'contains', label: '内容包含（可选）', optional: true }] },
+  disk: { label: '磁盘余量', fields: [{ key: 'min_free_mb', label: '最小余量（MiB）', min: 1, max: 104857600 }] },
+  container: { label: '容器', fields: [{ key: 'container', label: '容器名' }, { key: 'max_restarts', label: '最大重启次数', min: 0, max: 100000, optional: true }] },
+  external: { label: '已授权依赖', fields: [{ key: 'host', label: '授权主机' }, { key: 'port', label: '端口', min: 1, max: 65535 }] },
+  log: { label: '日志内容', fields: [{ key: 'command', label: 'Guest 日志命令' }, { key: 'contains', label: '必须包含（可选）', optional: true }, { key: 'not_contains', label: '不得包含（可选）', optional: true }] },
+}
+
+function addStep() {
+  draft.value.spec.steps.push({ name: '', command: '', timeout_seconds: 600, required: true })
+}
+function addCheck() {
+  draft.value.spec.checks.push({ type: 'http', name: '', required: true, url: '', status: 200 })
+}
+function switchCheck(index, type) {
+  const old = draft.value.spec.checks[index]
+  const initial = { http: { status: 200 }, disk: { min_free_mb: 1024 }, container: { max_restarts: 0 } }[type] || {}
+  draft.value.spec.checks[index] = { ...initial, type, name: old.name, required: old.required }
+}
+function move(collection, index, delta) {
+  const target = index + delta
+  if (target < 0 || target >= collection.length) return
+  collection.splice(target, 0, collection.splice(index, 1)[0])
+}
+
+async function open(recipe, copy = false) {
+  error.value = ''
+  editedId.value = !copy ? recipe?.id ?? null : null
+  const spec = JSON.parse(JSON.stringify(recipe?.spec || {}))
+  draft.value = {
+    name: recipe ? recipe.name + (copy ? ' 副本' : '') : '',
+    mode: recipe?.mode || 'native',
+    spec: { ...spec, steps: spec.steps || [], checks: spec.checks || [] },
+  }
+  for (const check of draft.value.spec.checks) {
+    if (check.type === 'container' && !check.container) check.container = check.name_pattern || ''
+  }
+  if (!draft.value.spec.steps.length) addStep()
+  await nextTick()
+  modal.value.showModal()
+}
+
+async function save() {
+  if (saving.value) return
+  error.value = ''
+  saving.value = true
+  try {
+    if (!props.versionId || !draft.value.spec.steps.length) throw new Error('请绑定产品版本并添加至少一个部署步骤。')
+    const spec = Object.fromEntries(Object.entries(draft.value.spec).filter(([, value]) => value !== ''))
+    spec.steps = spec.steps.map(step => Object.fromEntries(Object.entries(step).filter(([, value]) => value !== '')))
+    spec.checks = spec.checks.map(check => Object.fromEntries(Object.entries(check).filter(([, value]) => value !== '')))
+    const payload = { name: draft.value.name.trim(), mode: draft.value.mode, spec }
+    const result = editedId.value
+      ? await api.saveRecipe(props.projectId, editedId.value, payload)
+      : await api.createRecipe(props.projectId, props.versionId, payload)
+    emit('saved', result)
+    modal.value.close()
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    saving.value = false
+  }
+}
+
+defineExpose({ open })
+</script>
+
+<template>
+  <dialog ref="modal" class="confirm-dialog recipe-dialog" aria-labelledby="recipe-title" @cancel.prevent="!saving && modal.close()">
+    <form v-if="draft" class="dialog-form" @submit.prevent="save">
+      <h2 id="recipe-title">{{ editedId ? '发布配方新版本' : '新建部署配方' }}</h2>
+      <p class="muted">发布会保存独立版本。执行结果以实际 Guest 任务为准。请输入 Guest 命令与路径。</p>
+      <div class="form-grid">
+        <label>配方名称<input v-model.trim="draft.name" required maxlength="160" autofocus /></label>
+        <label>部署模式<select v-model="draft.mode" :disabled="Boolean(editedId)"><option value="native">原生部署</option><option value="docker">Docker Compose</option></select></label>
+        <label>制品在 Guest 的路径<input v-model.trim="draft.spec.artifact_path" :required="draft.mode === 'docker'" placeholder="/opt/app/package.tar" /></label>
+        <label>工作目录<input v-model.trim="draft.spec.remote_dir" placeholder="/opt/vvp-app" /></label>
+        <label v-if="draft.mode === 'native'">systemd 服务（可选）<input v-model.trim="draft.spec.service" /></label>
+        <label v-else>Compose 文件名<input v-model.trim="draft.spec.compose_file" placeholder="docker-compose.yml" /></label>
+      </div>
+      <template v-if="draft.mode === 'docker'">
+        <label>Compose 内容（可选）<textarea v-model="draft.spec.compose_content" rows="4" spellcheck="false" /></label>
+        <label>离线 Docker 安装命令（可选）<textarea v-model="draft.spec.install_docker" rows="2" spellcheck="false" /></label>
+        <label>启动后等待秒数<input v-model.number="draft.spec.settle_seconds" type="number" min="0" max="300" placeholder="5" /></label>
+      </template>
+      <div class="section-heading"><h3>部署步骤</h3><button type="button" @click="addStep"><Plus :size="15" />添加步骤</button></div>
+      <fieldset v-for="(step, index) in draft.spec.steps" :key="index" class="editor-fieldset">
+        <legend>步骤 {{ index + 1 }}</legend>
+        <div class="form-grid">
+          <label>步骤名称<input v-model.trim="step.name" required maxlength="160" /></label>
+          <label>超时（秒）<input v-model.number="step.timeout_seconds" type="number" min="1" max="7200" :placeholder="String(600)" /></label>
+        </div>
+        <label>Guest 命令<textarea v-model="step.command" rows="2" required spellcheck="false" /></label>
+        <div class="row">
+          <label><input type="checkbox" :checked="step.required !== false" @change="step.required = $event.target.checked" />失败时停止</label>
+          <button type="button" :disabled="!index" :aria-label="'上移步骤 ' + (index + 1)" @click="move(draft.spec.steps, index, -1)"><ArrowUp :size="14" /></button>
+          <button type="button" :disabled="index === draft.spec.steps.length - 1" :aria-label="'下移步骤 ' + (index + 1)" @click="move(draft.spec.steps, index, 1)"><ArrowDown :size="14" /></button>
+          <button type="button" :disabled="draft.spec.steps.length < 2" :aria-label="'移除步骤 ' + (index + 1)" @click="draft.spec.steps.splice(index, 1)"><Trash2 :size="14" /></button>
+        </div>
+      </fieldset>
+      <div class="section-heading"><h3>自动检查</h3><button type="button" @click="addCheck"><Plus :size="15" />添加检查</button></div>
+      <fieldset v-for="(check, index) in draft.spec.checks" :key="index" class="editor-fieldset">
+        <legend>检查 {{ index + 1 }}</legend>
+        <div class="form-grid">
+          <label>检查名称<input v-model.trim="check.name" required /></label>
+          <label>类型<select :value="check.type" @change="switchCheck(index, $event.target.value)"><option v-for="(kind, key) in supported" :key="key" :value="key">{{ kind.label }}</option></select></label>
+          <label v-for="field in supported[check.type]?.fields" :key="field.key">{{ field.label }}
+            <input v-if="field.min !== undefined" v-model.number="check[field.key]" type="number" :min="field.min" :max="field.max" :required="!field.optional" />
+            <input v-else v-model.trim="check[field.key]" :required="!field.optional" />
+          </label>
+        </div>
+        <div class="row">
+          <label><input type="checkbox" :checked="check.required !== false" @change="check.required = $event.target.checked" />必需检查</label>
+          <button type="button" :aria-label="'移除检查 ' + (index + 1)" @click="draft.spec.checks.splice(index, 1)"><Trash2 :size="14" /></button>
+        </div>
+      </fieldset>
+      <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+      <div class="dialog-actions">
+        <button type="button" :disabled="saving" @click="modal.close()">取消</button>
+        <button class="primary" :disabled="saving">{{ saving ? '发布中…' : '发布配方' }}</button>
+      </div>
+    </form>
+  </dialog>
+</template>

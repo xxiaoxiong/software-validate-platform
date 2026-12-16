@@ -63,12 +63,12 @@ async def read_until(ws, marker: str, timeout: float = 30.0) -> str:
     return buffer
 
 
-async def terminal_roundtrip(token: str, session_id: str) -> dict:
-    url = f"{WS_BASE}/ws/terminal/{session_id}?token={token}"
-    result: dict = {"url": url.replace(token, "<token>"), "marker_seen": False, "output": "", "close_code": None}
-    async with connect(url, open_timeout=20, close_timeout=5) as ws:
+async def terminal_roundtrip(ticket: str, session_id: str) -> dict:
+    url = f"{WS_BASE}/ws/terminal/{session_id}"
+    result: dict = {"url": url, "marker_seen": False, "output": "", "close_code": None}
+    async with connect(url, subprotocols=["vvp.terminal.v2", "ticket." + ticket], open_timeout=20, close_timeout=5) as ws:
         banner = await read_until(ws, "$", timeout=20)
-        await ws.send("echo VVP-WS-MARKER-OK; id -un; uname -s\n")
+        await ws.send(b"echo VVP-WS-MARKER-OK; id -un; uname -s\n")
         output = banner + await read_until(ws, "VVP-WS-MARKER-OK", timeout=30)
         result["marker_seen"] = "VVP-WS-MARKER-OK" in output
         result["output"] = output[-4000:]
@@ -129,10 +129,10 @@ def main() -> int:
     if session.status_code != 201:
         raise RuntimeError(f"创建终端会话失败 {session.status_code}: {session.text[:400]}")
     session_id = session.json()["id"]
-    save("terminal-session.json", session.json())
+    save("terminal-session.json", {key: value for key, value in session.json().items() if key != "ticket"})
     log(f"终端会话 id={session_id}")
 
-    roundtrip = asyncio.run(terminal_roundtrip(token, session_id))
+    roundtrip = asyncio.run(terminal_roundtrip(session.json()["ticket"], session_id))
     save("ws-roundtrip.json", roundtrip)
     log(f"WS 输出含标记={roundtrip['marker_seen']} close={roundtrip['close_code']} 输出片段={roundtrip['output'][-200:]!r}")
 

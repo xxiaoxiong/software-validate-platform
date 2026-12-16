@@ -1,4 +1,6 @@
 <script setup>
+import PageHeader from "../components/ui/PageHeader.vue"
+import { confirmAction } from "../app/confirm"
 import { onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 
@@ -67,7 +69,7 @@ async function create() {
 }
 
 async function remove(note) {
-  if (!confirm(`删除记录「${note.title}」？`)) return
+  if (!await confirmAction(`删除记录「${note.title}」？`)) return
   try {
     await api.deleteKnowledgeNote(props.projectId, note.id)
     message.value = '已删除'
@@ -83,11 +85,8 @@ watch(() => props.projectId, load)
 
 <template>
   <div>
+    <PageHeader title="常见问题" description="查找与实际验证证据关联的故障原因及修复方案。" />
     <div class="card">
-      <h2>常见问题与修复方案</h2>
-      <p class="muted">
-        按标签与关键字检索；可关联报告或部署运行。记录只代表历史修复经验，不替代重新验证。
-      </p>
       <div class="row" style="margin-top: 10px">
         <input v-model="filters.q" placeholder="搜索症状 / 原因 / 修复方案" @keyup.enter="load" />
         <input v-model="filters.tag" placeholder="标签（精确匹配）" style="max-width: 180px" @keyup.enter="load" />

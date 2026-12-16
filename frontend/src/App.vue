@@ -1,130 +1,97 @@
 <script setup>
-import { onMounted, ref } from 'vue'
-import { api, setToken, getToken } from './api'
-import Dashboard from './views/Dashboard.vue'
-import Environments from './views/Environments.vue'
-import Products from './views/Products.vue'
-import Wizard from './views/Wizard.vue'
-import Sandboxes from './views/Sandboxes.vue'
-import SandboxDetail from './views/SandboxDetail.vue'
-import Deployments from './views/Deployments.vue'
-import Reports from './views/Reports.vue'
-import Compatibility from './views/Compatibility.vue'
-import Knowledge from './views/Knowledge.vue'
-import Admin from './views/Admin.vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { api, getToken, setToken } from './api'
+import AppShell from './app/AppShell.vue'
+import LoginView from './app/LoginView.vue'
+import StatePanel from './components/ui/StatePanel.vue'
 
-const token = ref(getToken())
-const username = ref('admin')
-const password = ref('')
-const error = ref('')
-const loading = ref(false)
-const projects = ref([])
-const projectId = ref(null)
-const tab = ref('dashboard')
+const route = useRoute()
+const router = useRouter()
 const user = ref(null)
-const sandboxDetailId = ref(null)
+const projects = ref([])
+const token = ref(getToken())
+const loading = ref(Boolean(token.value))
+const error = ref('')
+const bootError = ref('')
+let boot = null
 
-const TABS = [
-  { key: 'dashboard', label: '总览' },
-  { key: 'environments', label: '客户环境' },
-  { key: 'products', label: '产品与制品' },
-  { key: 'wizard', label: '验证向导' },
-  { key: 'sandboxes', label: '沙箱与终端' },
-  { key: 'deployments', label: '部署与检查' },
-  { key: 'reports', label: '报告与验收' },
-  { key: 'compatibility', label: '兼容性矩阵' },
-  { key: 'knowledge', label: '常见问题' },
-  { key: 'admin', label: '系统管理' }
-]
-
-async function login() {
-  error.value = ''
-  loading.value = true
+async function loadSession() {
+  boot?.abort()
+  const controller = new AbortController()
+  boot = controller
+  bootError.value = ''
   try {
-    const data = await api.login(username.value, password.value)
-    setToken(data.access_token)
-    token.value = data.access_token
-    await boot()
-  } catch (e) {
-    error.value = e.message
+    const [profile, list] = await Promise.all([api.me(controller.signal), api.projects(controller.signal)])
+    if (controller.signal.aborted) return
+    projects.value = list.filter(project => !project.archived)
+    user.value = profile
+  } catch (failure) {
+    if (controller.signal.aborted) return
+    if (failure.status === 401) expireSession()
+    else bootError.value = failure.message
   } finally {
+    if (boot === controller) loading.value = false
+  }
+}
+
+async function login(username, password) {
+  if (loading.value) return
+  loading.value = true
+  error.value = ''
+  try {
+    const result = await api.login(username, password)
+    setToken(result.access_token)
+    token.value = result.access_token
+    await loadSession()
+  } catch (failure) {
+    error.value = failure.status === 401 ? '用户名或密码错误。' : failure.message
     loading.value = false
   }
 }
 
-async function boot() {
-  user.value = await api.me()
-  projects.value = await api.projects()
-  projectId.value = projects.value[0]?.id ?? null
-}
-
-function logout() {
+function expireSession() {
+  boot?.abort()
   setToken('')
   token.value = ''
   user.value = null
+  projects.value = []
+  bootError.value = ''
+  loading.value = false
 }
 
-function openSandbox(id) {
-  sandboxDetailId.value = id
-  tab.value = 'sandbox-detail'
+async function logout() {
+  expireSession()
+  await router.replace({ name: 'login' })
 }
 
-onMounted(async () => {
-  if (token.value) {
-    try {
-      await boot()
-    } catch (e) {
-      logout()
-    }
+function onUnauthorized() {
+  if (user.value) {
+    expireSession()
+    error.value = '登录已过期，请重新登录。'
   }
+}
+
+onMounted(() => {
+  window.addEventListener('vvp:unauthorized', onUnauthorized)
+  if (token.value) loadSession()
+  else document.title = route.path === '/' ? '验证工作台 · 登录' : '软件交付验证平台 · 登录'
+})
+onBeforeUnmount(() => {
+  boot?.abort()
+  window.removeEventListener('vvp:unauthorized', onUnauthorized)
 })
 </script>
 
 <template>
-  <div v-if="!token" class="login-wrap">
-    <div class="card login">
-      <h2>软件交付环境仿真与兼容性验证平台</h2>
-      <p class="muted">请使用平台账号登录。所有结论均来自真实采集与实机执行。</p>
-      <div class="row" style="margin-top: 12px">
-        <input v-model="username" placeholder="用户名" />
-        <input v-model="password" type="password" placeholder="密码" @keyup.enter="login" />
-        <button class="primary" :disabled="loading" @click="login">登录</button>
-      </div>
-      <p v-if="error" style="color: var(--fail)">{{ error }}</p>
-    </div>
-  </div>
-
-  <div v-else class="layout">
-    <aside class="side">
-      <h1>环境仿真与兼容性验证平台</h1>
-      <p class="muted" style="color: #94a3b8">{{ user?.username }} · {{ user?.role }}</p>
-      <select v-model="projectId" style="width: 100%; margin: 8px 0 12px">
-        <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-      </select>
-      <a v-for="t in TABS" :key="t.key" :class="{ active: tab === t.key }" @click="tab = t.key">{{ t.label }}</a>
-      <button style="margin-top: 16px; width: 100%" @click="logout">退出</button>
-    </aside>
-    <main class="main">
-      <Dashboard v-if="tab === 'dashboard' && projectId" :project-id="projectId" />
-      <Environments v-else-if="tab === 'environments' && projectId" :project-id="projectId" />
-      <Products v-else-if="tab === 'products' && projectId" :project-id="projectId" />
-      <Wizard v-else-if="tab === 'wizard' && projectId" :project-id="projectId" />
-      <Sandboxes v-else-if="tab === 'sandboxes' && projectId" :project-id="projectId" @open-detail="openSandbox" />
-      <SandboxDetail
-        v-else-if="tab === 'sandbox-detail' && projectId"
-        :project-id="projectId"
-        :sandbox-id="sandboxDetailId"
-      />
-      <Deployments v-else-if="tab === 'deployments' && projectId" :project-id="projectId" />
-      <Reports v-else-if="tab === 'reports' && projectId" :project-id="projectId" />
-      <Compatibility v-else-if="tab === 'compatibility' && projectId" :project-id="projectId" />
-      <Knowledge v-else-if="tab === 'knowledge' && projectId" :project-id="projectId" />
-      <Admin v-else-if="tab === 'admin' && projectId" :project-id="projectId" :user="user" />
-    </main>
-  </div>
+  <AppShell v-if="user" :user="user" :projects="projects" @logout="logout"
+    @project-created="project => projects.push(project)" />
+  <main v-else-if="token" class="session-frame">
+    <StatePanel v-if="bootError" kind="error" title="无法连接工作台" :detail="bootError">
+      <button type="button" @click="loadSession">重试</button>
+      <button type="button" @click="logout">重新登录</button>
+    </StatePanel>
+    <StatePanel v-else kind="loading" title="正在载入项目" />
+  </main>
+  <LoginView v-else :error="error" :loading="loading" @login="login" />
 </template>
-
-<style scoped>
-.login-wrap { display: flex; align-items: center; justify-content: center; height: 100vh; }
-.login { width: 520px; }
-</style>

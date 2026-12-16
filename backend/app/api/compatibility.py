@@ -23,6 +23,7 @@ from app.models import (
     ReproductionPlan,
     utcnow,
 )
+from app.validation import lock_attempt, match_binding
 
 router = APIRouter(tags=["compatibility"])
 
@@ -36,14 +37,17 @@ class RunCreate(BaseModel):
     contract_version_id: int
     product_version_id: int
     artifact_id: int | None = None
+    validation_attempt_id: int | None = None
 
 
 class PlanCreate(BaseModel):
     run_id: int
+    validation_attempt_id: int | None = None
 
 
 class PlanConfirm(BaseModel):
     note: str = Field(default="", max_length=2000)
+    validation_attempt_id: int | None = None
 
 
 def contract_to_dict(contract: DeploymentContractVersion) -> dict[str, Any]:
@@ -194,6 +198,11 @@ def run_to_dict(run: CompatibilityRun, *, include_items: bool = True) -> dict[st
 @router.post("/projects/{project_id}/compatibility-runs", status_code=201)
 def create_compatibility_run(project_id: int, payload: RunCreate, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "delivery")
+    attempt = lock_attempt(session, project_id, payload.validation_attempt_id)
+    match_binding(attempt, snapshot_id=payload.snapshot_id, contract_version_id=payload.contract_version_id,
+                  product_version_id=payload.product_version_id, artifact_id=payload.artifact_id)
+    if attempt and attempt.compatibility_run_id:
+        return run_to_dict(session.get(CompatibilityRun, attempt.compatibility_run_id))
     snapshot = session.get(EnvironmentSnapshot, payload.snapshot_id)
     if snapshot is None or snapshot.project_id != project_id:
         raise ApiError("NOT_FOUND", "环境快照不存在", status_code=404)
@@ -221,6 +230,8 @@ def create_compatibility_run(project_id: int, payload: RunCreate, user: CurrentU
         product_version=version,
         created_by=user.id,
     )
+    if attempt:
+        attempt.compatibility_run_id = run.id
     record_audit(
         session,
         action="compatibility.run",
@@ -290,6 +301,9 @@ def plan_to_dict(plan: ReproductionPlan) -> dict[str, Any]:
 @router.post("/projects/{project_id}/reproduction-plans", status_code=201)
 def create_plan(project_id: int, payload: PlanCreate, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "delivery")
+    attempt = lock_attempt(session, project_id, payload.validation_attempt_id, parent=("compatibility_run_id", payload.run_id))
+    if attempt and attempt.plan_id:
+        return plan_to_dict(session.get(ReproductionPlan, attempt.plan_id))
     run = session.get(CompatibilityRun, payload.run_id)
     if run is None or run.project_id != project_id:
         raise ApiError("NOT_FOUND", "兼容性分析不存在", status_code=404)
@@ -311,6 +325,8 @@ def create_plan(project_id: int, payload: PlanCreate, user: CurrentUser, session
         product_version=version,
         created_by=user.id,
     )
+    if attempt:
+        attempt.plan_id = plan.id
     record_audit(
         session,
         action="plan.create",
@@ -354,7 +370,8 @@ def get_plan(project_id: int, plan_id: int, user: CurrentUser, session: DbSessio
 @router.post("/projects/{project_id}/reproduction-plans/{plan_id}/confirm")
 def confirm_plan(project_id: int, plan_id: int, payload: PlanConfirm, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    plan = session.get(ReproductionPlan, plan_id)
+    lock_attempt(session, project_id, payload.validation_attempt_id, parent=("plan_id", plan_id))
+    plan = session.get(ReproductionPlan, plan_id, with_for_update=True)
     if plan is None or plan.project_id != project_id:
         raise ApiError("NOT_FOUND", "复现计划不存在", status_code=404)
     if plan.state == "CONFIRMED":

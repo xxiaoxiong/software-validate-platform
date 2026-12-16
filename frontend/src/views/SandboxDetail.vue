@@ -1,8 +1,19 @@
 <script setup>
+import { confirmAction } from "../app/confirm"
+import PageHeader from "../components/ui/PageHeader.vue"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { api, waitJob, wsUrl } from '../api'
+import { api, downloadGuestFile, waitJob } from '../api'
+import { useRoute } from 'vue-router'
+import GuestTerminal from '../components/domain/GuestTerminal.vue'
 
-const props = defineProps({ projectId: Number, sandboxId: Number })
+const props = defineProps({ projectId: Number, sandboxId: Number, user: Object, projectRole: String })
+const route = useRoute()
+const panel = ref(['diff', 'files', 'terminal', 'preview'].includes(route.query.panel) ? route.query.panel : 'overview')
+const canUseTerminal = computed(() => ['admin', 'engineer'].includes(props.user?.role) && ['admin', 'engineer'].includes(props.projectRole))
+const panels = [
+  { id: 'overview', label: '概览' }, { id: 'diff', label: '环境差异' }, { id: 'files', label: '文件' },
+  { id: 'terminal', label: '终端' }, { id: 'preview', label: '应用预览' },
+]
 
 const loading = ref(false)
 const error = ref('')
@@ -18,11 +29,82 @@ const files = ref([])
 const filePath = ref('/home/vvp')
 const editing = ref({ path: '', content: '' })
 const fileMessage = ref('')
+const transferPanel = ref(null)
+const transferMode = ref('local')
+const transferArtifact = ref('')
+const transferList = ref([])
+const selectedFiles = ref([])
+const transferRunning = ref(false)
+const transferError = ref('')
+let transferController
+const canTransfer = computed(() => canUseTerminal.value && sandbox.value?.state === 'RUNNING')
 
-const termOut = ref('')
-const termSession = ref('')
-const termInput = ref('')
-let socket = null
+function guestTarget(name) {
+  return filePath.value.replace(/\/$/, '') + '/' + name
+}
+
+async function openTransfer() {
+  transferMode.value = 'local'
+  selectedFiles.value = []
+  transferArtifact.value = ''
+  transferError.value = ''
+  transferPanel.value.showModal()
+  try {
+    const artifacts = await api.artifacts(props.projectId)
+    transferList.value = artifacts.items || artifacts
+  } catch (failure) {
+    transferError.value = failure.message
+  }
+}
+
+async function transfer() {
+  if (transferRunning.value || !canTransfer.value) return
+  transferRunning.value = true
+  transferError.value = ''
+  transferController = new AbortController()
+  try {
+    if (transferMode.value === 'local') {
+      if (!selectedFiles.value.length) throw new Error('请选择要上传的文件。')
+      for (const file of selectedFiles.value) {
+        if (file.size > 64 * 1024 * 1024) throw new Error('请先在制品页分片上传大文件，再从项目制品复制。')
+      }
+      if (selectedFiles.value.some(file => files.value.some(row => row.name === file.name))) {
+        if (!await confirmAction('目标目录中已有同名文件，上传会覆盖相应文件。', { title: '覆盖 Guest 文件' })) return
+      }
+      for (const file of selectedFiles.value) {
+        const result = await api.uploadGuestFile(props.projectId, props.sandboxId, file, guestTarget(file.name), transferController.signal)
+        fileMessage.value = result.path + ' · SHA-256 ' + result.sha256
+      }
+    } else {
+      const selected = transferList.value.find(item => String(item.id) === String(transferArtifact.value))
+      if (!selected) throw new Error('请先选择项目制品。')
+      const target = guestTarget(selected.name)
+      const overwrite = files.value.some(row => row.name === selected.name)
+      if (overwrite && !await confirmAction('Guest 中已有相同名称的文件。', { title: '覆盖 Guest 文件' })) return
+      const result = await api.copyGuestArtifact(props.projectId, props.sandboxId, { artifact_id: selected.id, path: target, overwrite })
+      fileMessage.value = result.path + ' · SHA-256 ' + result.sha256
+    }
+    transferPanel.value.close()
+    await loadFiles(filePath.value)
+  } catch (failure) {
+    transferError.value = failure.message
+    await loadFiles(filePath.value)
+  } finally {
+    transferRunning.value = false
+  }
+}
+
+async function downloadRow(row) {
+  error.value = ''
+  try {
+    await downloadGuestFile(props.projectId, props.sandboxId, row)
+  } catch (failure) {
+    if (failure.name !== 'AbortError') error.value = failure.message
+  }
+}
+
+onBeforeUnmount(() => transferController?.abort())
+
 
 const previewPort = ref(18080)
 const previewTtl = ref(3600)
@@ -107,13 +189,13 @@ function startSandbox() {
   runOperation('启动沙箱', () => api.startSandbox(props.projectId, props.sandboxId), { timeoutMs: 900000 })
 }
 
-function stopSandbox() {
-  if (!confirm('停止后沙箱内服务会中断，预览链接立即失效。确认停止？')) return
+async function stopSandbox() {
+  if (!await confirmAction('停止后沙箱内服务会中断，预览链接立即失效。确认停止？')) return
   runOperation('停止沙箱', () => api.stopSandbox(props.projectId, props.sandboxId), { timeoutMs: 600000 })
 }
 
-function resetSandbox() {
-  if (!confirm('重置会丢弃 Guest 内所有改动并恢复初始状态。确认重置？')) return
+async function resetSandbox() {
+  if (!await confirmAction('重置会丢弃 Guest 内所有改动并恢复初始状态。确认重置？')) return
   runOperation('重置沙箱', () => api.resetSandbox(props.projectId, props.sandboxId), { timeoutMs: 900000 })
 }
 
@@ -135,9 +217,8 @@ async function snapshotSandbox() {
   }
 }
 
-function deleteSandbox() {
-  if (!confirm('删除沙箱将销毁虚拟机、网络与磁盘，且不可恢复。确认删除？')) return
-  if (!confirm('再次确认：删除后 SSH relay 与预览立即失效，确定继续？')) return
+async function deleteSandbox() {
+  if (!await confirmAction('删除沙箱将销毁虚拟机、网络与磁盘，且不可恢复。确认删除？')) return
   runOperation('删除沙箱', () => api.deleteSandbox(props.projectId, props.sandboxId), { timeoutMs: 900000 })
 }
 
@@ -183,56 +264,6 @@ async function saveFile() {
   }
 }
 
-async function openTerminal() {
-  error.value = ''
-  termOut.value = ''
-  try {
-    const session = await api.terminal(props.projectId, props.sandboxId)
-    termSession.value = session.id
-    socket = new WebSocket(wsUrl(`/ws/terminal/${session.id}`))
-    socket.onmessage = (ev) => {
-      termOut.value += ev.data
-      const el = document.getElementById('sd-termbox')
-      if (el) el.scrollTop = el.scrollHeight
-    }
-    socket.onclose = () => {
-      termOut.value += '\n[连接已关闭]\n'
-    }
-  } catch (e) {
-    error.value = e.status === 403 ? `权限不足：${e.message}` : e.message
-  }
-}
-
-function sendCommand() {
-  if (!termInput.value) return
-  if (socket && socket.readyState === 1) socket.send(termInput.value + '\n')
-  termInput.value = ''
-}
-
-async function quickCommand(cmd) {
-  if (socket && socket.readyState === 1) socket.send(cmd + '\n')
-}
-
-async function closeTerminal() {
-  const sessionId = termSession.value
-  closeSocket()
-  termSession.value = ''
-  if (!sessionId) return
-  try {
-    await api.closeTerminal(props.projectId, sessionId)
-    notice.value = '终端会话已关闭'
-  } catch (e) {
-    error.value = e.message
-  }
-}
-
-function closeSocket() {
-  if (socket) {
-    socket.close()
-    socket = null
-  }
-}
-
 async function createPreview() {
   error.value = ''
   notice.value = ''
@@ -250,7 +281,7 @@ async function createPreview() {
 }
 
 async function revokePreview(preview) {
-  if (!confirm(`撤销预览端口 ${preview.port}？撤销后链接立即失效。`)) return
+  if (!await confirmAction(`撤销预览端口 ${preview.port}？撤销后链接立即失效。`)) return
   error.value = ''
   try {
     await api.revokePreview(props.projectId, preview.id)
@@ -269,37 +300,31 @@ function previewLink(preview) {
 }
 
 watch(() => props.sandboxId, () => {
-  closeSocket()
-  termSession.value = ''
-  termOut.value = ''
   editing.value = { path: '', content: '' }
   files.value = []
   job.value = null
   load()
 })
 
-onMounted(async () => {
-  await load()
-  if (sandbox.value && sandbox.value.state === 'RUNNING') await loadFiles(filePath.value)
+watch(panel, current => {
+  if (current === "files" && sandbox.value?.state === "RUNNING") loadFiles(filePath.value)
 })
 
-onBeforeUnmount(() => {
-  const sessionId = termSession.value
-  closeSocket()
-  if (sessionId) api.closeTerminal(props.projectId, sessionId).catch(() => {})
+onMounted(async () => {
+  await load()
 })
+
 </script>
 
 <template>
   <div>
-    <div class="row" style="justify-content: space-between">
-      <h2>沙箱详情 #{{ sandboxId }}</h2>
-      <div class="row">
-        <button :disabled="loading" @click="load">刷新</button>
-        <button :disabled="!sandbox" @click="loadFiles(filePath)">刷新文件</button>
-      </div>
-    </div>
-    <p v-if="error" style="color: var(--fail)">错误：{{ error }}</p>
+    <PageHeader :title="'沙箱详情 #' + sandboxId" description="查看复现结论、文件、终端与应用访问。">
+      <template #actions><button :disabled="loading" @click="load">刷新</button></template>
+    </PageHeader>
+    <nav v-if="sandbox" class="section-nav" aria-label="沙箱工作区">
+      <button v-for="item in panels" :key="item.id" :aria-pressed="panel === item.id" @click="panel = item.id">{{ item.label }}</button>
+    </nav>
+    <p v-if="error" class="inline-error" role="alert">错误：{{ error }}</p>
     <p v-if="notice" class="muted">{{ notice }}</p>
     <p v-if="busy" class="muted">{{ busy }}…</p>
 
@@ -362,7 +387,18 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-if="sandbox" class="card">
+    <div v-if="panel === 'diff' && sandbox?.environment_config?.items?.length" class="card">
+      <h3>Guest 配置实测</h3>
+      <p class="muted">状态 {{ sandbox.environment_config.status }} · {{ sandbox.environment_config.measured_at }}</p>
+      <div class="data-table" role="region" aria-label="Guest 配置实测列表" tabindex="0">
+        <table><thead><tr><th>事实</th><th>请求值</th><th>实际值</th><th>匹配状态</th></tr></thead>
+          <tbody><tr v-for="item in sandbox.environment_config.items" :key="item.key">
+            <td><code>{{ item.key }}</code></td><td>{{ item.requested ?? '未知' }}</td>
+            <td>{{ item.measured ?? '未知' }}</td><td>{{ item.status }}</td>
+          </tr></tbody></table>
+      </div>
+    </div>
+    <div v-if="panel === 'diff' && sandbox" class="card">
       <h3>目标与实测差异</h3>
       <template v-if="repro">
         <p>
@@ -411,8 +447,36 @@ onBeforeUnmount(() => {
       <p v-else class="muted">无操作记录</p>
     </div>
 
-    <div v-if="sandbox" class="card">
-      <h3>文件浏览</h3>
+    <div v-if="panel === 'files' && sandbox" class="card">
+      <div class="row"><h3>文件浏览</h3>
+        <button v-if="canTransfer" type="button" class="primary" @click="openTransfer">传输文件</button>
+      </div>
+      <dialog ref="transferPanel" class="confirm-dialog" aria-labelledby="guest-transfer-title" @cancel.prevent="!transferRunning && transferPanel.close()">
+        <form class="dialog-form" @submit.prevent="transfer">
+          <h2 id="guest-transfer-title">传输到 Guest</h2>
+          <p class="muted">目标目录 {{ filePath }}</p>
+          <label for="guest-transfer-mode">来源</label>
+          <select id="guest-transfer-mode" v-model="transferMode" :disabled="transferRunning"><option value="local">本地文件</option><option value="artifact">项目制品（支持大文件）</option></select>
+          <template v-if="transferMode === 'local'">
+            <label for="guest-local-files">本地文件</label>
+            <input id="guest-local-files" type="file" multiple required :disabled="transferRunning" @change="selectedFiles = Array.from($event.target.files || [])" />
+          </template>
+          <template v-else>
+            <label for="guest-transfer-artifact">制品</label>
+            <select id="guest-transfer-artifact" v-model="transferArtifact" :disabled="transferRunning" required>
+              <option value="">选择项目制品</option>
+              <option v-for="item in transferList" :key="item.id" :value="String(item.id)">{{ item.name }} · #{{ item.id }}</option>
+            </select>
+          </template>
+          <p v-if="transferError" class="inline-error" role="alert">{{ transferError }}</p>
+          <p v-if="transferRunning" role="status">正在传输并核对 Guest SHA-256。</p>
+          <div class="dialog-actions">
+            <button type="button" :disabled="transferRunning" @click="transferPanel.close()">返回</button>
+            <button v-if="transferRunning && transferMode === 'local'" type="button" @click="transferController.abort()">停止等待</button>
+            <button class="primary" :disabled="transferRunning">开始传输</button>
+          </div>
+        </form>
+      </dialog>
       <div class="row">
         <input v-model="filePath" style="flex: 1; min-width: 260px" placeholder="/home/vvp" />
         <button @click="loadFiles(filePath)">打开目录</button>
@@ -426,7 +490,8 @@ onBeforeUnmount(() => {
             <td>{{ entry.is_dir ? '目录' : '文件' }}</td>
             <td class="muted">{{ entry.is_dir ? '-' : entry.size }}</td>
             <td class="muted">{{ entry.mode }}</td>
-            <td><button @click="openFile(entry)">{{ entry.is_dir ? '进入' : '查看/编辑' }}</button></td>
+            <td><button v-if="entry.is_dir || entry.size <= 1024 * 1024" @click="openFile(entry)">{{ entry.is_dir ? '进入' : '查看' }}</button>
+              <button v-if="!entry.is_dir" class="text-button" @click="downloadRow(entry)">下载</button></td>
           </tr>
         </table>
         <p v-if="!files.length" class="muted">目录为空或尚未加载（仅允许 /home、/opt、/srv、/tmp、/var/log、/var/tmp、/data、/root 下路径）。</p>
@@ -435,33 +500,18 @@ onBeforeUnmount(() => {
         <p class="muted">{{ editing.path }}</p>
         <textarea v-model="editing.content" style="width: 100%; height: 240px; font-family: Consolas, monospace; font-size: 12px"></textarea>
         <div class="row">
-          <button class="primary" @click="saveFile">保存到 Guest</button>
+          <button v-if="canTransfer" class="primary" @click="async () => { if (await confirmAction('保存会覆盖当前 Guest 文件。', { title: '保存文件' })) saveFile() }">保存到 Guest</button>
         </div>
       </div>
     </div>
 
-    <div v-if="sandbox" class="card">
-      <h3>终端</h3>
-      <div class="row">
-        <button :disabled="!!termSession" @click="openTerminal">打开终端会话</button>
-        <button :disabled="!termSession" @click="closeTerminal">关闭会话</button>
-        <button :disabled="!termSession" @click="quickCommand('uname -a')">uname -a</button>
-        <button :disabled="!termSession" @click="quickCommand('id')">id</button>
-        <button :disabled="!termSession" @click="quickCommand('ss -lntp')">监听端口</button>
-        <button :disabled="!termSession" @click="quickCommand('docker ps || true')">docker ps</button>
-      </div>
-      <div id="sd-termbox" class="term" style="margin-top: 8px">{{ termOut || '尚未连接（需沙箱状态 RUNNING 且账号具备 engineer 权限）' }}</div>
-      <div class="row" style="margin-top: 8px">
-        <input v-model="termInput" style="flex: 1" placeholder="输入命令后回车" :disabled="!termSession" @keyup.enter="sendCommand" />
-        <button :disabled="!termSession" @click="sendCommand">发送</button>
-      </div>
-      <p class="muted">终端命令在 Guest 内执行，不可操作宿主机；离开本页会自动关闭会话。</p>
-    </div>
+    <GuestTerminal v-if="sandbox && panel === 'terminal'" :project-id="projectId" :sandbox-id="sandboxId"
+      :enabled="sandbox.state === 'RUNNING' && canUseTerminal" />
 
-    <div v-if="sandbox" class="card">
+    <div v-if="panel === 'preview' && sandbox" class="card">
       <h3>端口预览</h3>
       <div class="row">
-        <input v-model.number="previewPort" type="number" min="1" max="65535" style="width: 110px" />
+        <input v-model.number="previewPort" aria-label="Guest 端口" type="number" min="1" max="65535" style="width: 110px" />
         <span class="muted">Guest 端口</span>
         <input v-model.number="previewTtl" type="number" min="60" max="86400" style="width: 120px" />
         <span class="muted">有效期（秒）</span>

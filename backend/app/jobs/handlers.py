@@ -93,6 +93,12 @@ def handle_node_reconcile(payload: dict, job: Job) -> dict[str, Any]:
     return result
 
 
+def handle_image_validation(payload: dict, job: Job) -> dict[str, Any]:
+    from app.sandbox.image_probe import probe_image
+
+    return probe_image(payload, job)
+
+
 HANDLERS: dict[str, Callable[[dict, Job], dict[str, Any]]] = {
     "sandbox.create": handle_sandbox_create,
     "sandbox.start": handle_sandbox_start,
@@ -105,4 +111,5 @@ HANDLERS: dict[str, Callable[[dict, Job], dict[str, Any]]] = {
     "deployment.checks": handle_deployment_checks,
     "report.generate": handle_report_generate,
     "node.reconcile": handle_node_reconcile,
+    "image.validate": handle_image_validation,
 }
