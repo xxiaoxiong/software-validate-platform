@@ -96,3 +96,28 @@ def test_cancel_unclaimed_sandbox_creation(client, auth, project_id):
         saved = db.get(Sandbox, sid)
         assert (saved.state, saved.cleanup_status) == ("DELETED", "DONE")
         assert not saved.domain_name and saved.node_id is None
+
+
+def test_lifecycle_coalesces_active_request_but_allows_another_start(client, auth, project_id):
+    with SessionLocal() as db:
+        sandbox = Sandbox(project_id=project_id, name="repeated-start", state="STOPPED")
+        db.add(sandbox)
+        db.commit()
+        path = f"/api/v1/projects/{project_id}/sandboxes/{sandbox.id}"
+
+    first = client.post(f"{path}/start", headers=auth)
+    assert first.status_code == 202
+    first_id = first.json()["job_id"]
+    retry = client.post(f"{path}/start", headers=auth)
+    assert retry.status_code == 202 and retry.json() == {"job_id": first_id, "duplicate": True}
+    conflict = client.post(f"{path}/reset", headers=auth)
+    assert conflict.status_code == 409 and conflict.json()["details"] == {"job_id": first_id}
+
+    with SessionLocal() as db:
+        db.get(Job, first_id).status = "SUCCEEDED"
+        db.commit()
+
+    second = client.post(f"{path}/start", headers=auth)
+    assert second.status_code == 202
+    assert second.json()["job_id"] != first_id
+    assert not second.json()["duplicate"]

@@ -4,8 +4,8 @@
 
 |停止条件|状态|缺项|
 |---|---|---|
-|A 前端重构完成|IN_PROGRESS|统一工作台、十个入口和双样例闭环已实跑。复杂屏幕状态、全部业务分支和指定人员视觉评审仍需闭合|
-|B 工程试点候选|IN_PROGRESS|两类样例、真实 KVM 和隔离 ARM64 诊断、断点传输、干净 Linux 部署和跨版本回滚已有证据。完整安全及故障矩阵、长期稳定性和其余配置适配器仍需验证|
+|A 前端重构完成|IN_PROGRESS|统一工作台、十个入口和双样例闭环已实跑，三尺寸和 125% 等效布局已复核。其他业务分支和指定人员视觉评审仍需闭合|
+|B 工程试点候选|IN_PROGRESS|两类样例、真实 KVM 和隔离 ARM64 诊断、断点传输、干净 Linux 部署和跨版本回滚已有证据。完整安全及故障矩阵、传输资源峰值和其余配置适配器仍需验证|
 |C 正式业务发布|BLOCKED|缺客户正式报告、公司 Docker 和原生包及契约、合法国产镜像和目标硬件、指定签验人员及现场验收|
 
 ## 已交付能力
@@ -13,15 +13,16 @@
 - 统一导航、局部表格滚动、真实任务中心、项目与详情深链接、语义状态组件、确认弹窗与分组设置。
 - 客户环境导入和筛选、产品版本与制品、可视化配方、发布契约及验收清单。浏览器操作由实际接口完成。
 - PostgreSQL 验证任务和历史尝试、资产与摘要绑定、任务 ID 联合事务保存。报告按版本归档，验收人来自登录身份，必测项与签名固定。
-- 实际 Guest PTY、一次性终端票据、分块浏览器 SHA-256、分片续传、Guest 配置与多节点的同节点能力匹配。
+- 实际 Guest PTY、一次性终端票据、分块浏览器 SHA-256、分片续传、Guest 配置与多节点的同节点能力匹配。Chrome 完成文件上传与下载、独立源预览、连续两次停止与启动、重置和删除。[沙箱工作区实测](../../artifacts/v2/test-evidence/browser-guest.json)
 - Chrome 在不同 KVM Guest 对原生和 Docker 离线样例完成实机部署、应用验证、固定清单签验和报告下载。两份报告为 `PASS_IN_SCOPE`。另一原生样例先真实失败，再用相同制品的新配方重新部署成功，保留失败版本及未签验报告。[测试证据](TEST_EVIDENCE.md)
 - 1 GiB、5 GiB 实测浏览器断点续传、流式下载和 Guest SFTP 往返，SHA-256 一致。并发 1、2、4 的 KVM 沙箱均实际启动并清理，节点按 8 vCPU 配额拒绝超额请求。[测试证据](TEST_EVIDENCE.md)
-- 保留既有运行架构。当前 90 项后端测试通过，Go 检查和前端构建通过。[运行说明](USER_GUIDE.md) · [视觉审查](VISUAL_REVIEW.md) · [验收索引](../../artifacts/v2/acceptance-index.json)
+- 真实 Agent 重启、Worker 强制退出和数据库断开均在独立栈复测。实际安装取消与超时均确认 Guest 进程已停止，并标记剩余副作用待人工恢复。连续两小时完成 76 次 KVM 创建、运行与清理循环。[故障](../../artifacts/v2/test-evidence/recovery-faults.json) · [安装任务](../../artifacts/v2/test-evidence/managed-deployment.json) · [长稳](../../artifacts/v2/test-evidence/v2-soak-1797406867126.json)
+- 当前 92 项后端测试通过，Go 检查和前端构建通过。[本轮检查](../../artifacts/v2/test-evidence/lifecycle-ci.log) · [运行说明](USER_GUIDE.md) · [视觉审查](VISUAL_REVIEW.md) · [验收索引](../../artifacts/v2/acceptance-index.json)
 
 ## 启动及回退
 
-当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`，前端由现有网关提供，入口 [本机工作台](http://127.0.0.1:8088/)。迁移在控制面启动时执行，最新迁移头为 `2ab7f360c239`，包含清单、工作区和项目沙箱准入配额。
+当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`，前端由现有网关提供。迁移在控制面启动时执行，最新迁移头为 `a61fb2d539e4`，包含清单、工作区、项目沙箱准入配额及任务尝试人工恢复状态。[本机工作台](http://127.0.0.1:8088/)
 
-回退须保留数据库和制品一致备份。原前端入口副本保存在 artifacts/v2/frontend-v1-index.html，本机旧镜像标签为 vvp/platform-backend:v1-local-restore。独立 Compose 栈已验证从 V1 迁移头 `d4e6f8a1b2c3` 升级到 V2 `f1a84ce30d7b`，恢复升级前数据库快照并回退旧镜像。先在隔离库验证数据和制品恢复，再安排目标环境回退。[演练结果](../../artifacts/v2/test-evidence/upgrade/result.json)
+回退须保留数据库和制品一致备份。原前端入口副本保存在 artifacts/v2/frontend-v1-index.html，本机旧镜像标签为 vvp/platform-backend:v1-local-restore。独立 Compose 栈已验证从 V1 迁移头 `d4e6f8a1b2c3` 升级到 V2 `a61fb2d539e4`，恢复升级前数据库快照并回退旧镜像。先在隔离库验证数据和制品恢复，再安排目标环境回退。[演练结果](../../artifacts/v2/test-evidence/upgrade-a61fb2d539e4/result.json)
 
 原任务书和 V1 记录保留。`docs/history` 的移动在开工前已存在。新增改造内容仅作本地阶段提交，未操作远端。

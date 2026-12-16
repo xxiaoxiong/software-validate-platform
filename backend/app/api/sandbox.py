@@ -525,53 +525,19 @@ def get_sandbox(project_id: int, sandbox_id: int, user: CurrentUser, session: Db
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/start", status_code=202)
 def start_sandbox_endpoint(project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "delivery")
-    sandbox = _get_sandbox(session, project_id, sandbox_id)
-    job, created = enqueue(
-        session,
-        project_id=project_id,
-        type="sandbox.start",
-        payload={"sandbox_id": sandbox.id},
-        created_by=user.id,
-        idempotency_key=f"sandbox.start:{sandbox.id}:{sandbox.state}",
-        timeout_seconds=900,
-    )
-    record_audit(session, action="sandbox.start", user=user, project_id=project_id, object_type="sandbox", object_id=sandbox.id)
-    session.commit()
-    return {"job_id": job.id, "duplicate": not created}
+    return _queue_lifecycle_action(session, project_id, sandbox_id, user, "sandbox.start", 900)
 
 
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/stop", status_code=202)
 def stop_sandbox_endpoint(project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "delivery")
-    sandbox = _get_sandbox(session, project_id, sandbox_id)
-    job, created = enqueue(
-        session,
-        project_id=project_id,
-        type="sandbox.stop",
-        payload={"sandbox_id": sandbox.id, "force": False},
-        created_by=user.id,
-        idempotency_key=f"sandbox.stop:{sandbox.id}:{utcnow().timestamp():.0f}",
-        timeout_seconds=300,
-    )
-    session.commit()
-    return {"job_id": job.id, "duplicate": not created}
+    return _queue_lifecycle_action(session, project_id, sandbox_id, user, "sandbox.stop", 300)
 
 
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/reset", status_code=202)
 def reset_sandbox_endpoint(project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    sandbox = _get_sandbox(session, project_id, sandbox_id)
-    job, created = enqueue(
-        session,
-        project_id=project_id,
-        type="sandbox.reset",
-        payload={"sandbox_id": sandbox.id},
-        created_by=user.id,
-        idempotency_key=f"sandbox.reset:{sandbox.id}:{utcnow().timestamp():.0f}",
-        timeout_seconds=600,
-    )
-    session.commit()
-    return {"job_id": job.id, "duplicate": not created}
+    return _queue_lifecycle_action(session, project_id, sandbox_id, user, "sandbox.reset", 600)
 
 
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/snapshots")
@@ -588,19 +554,38 @@ def snapshot_endpoint(
 @router.delete("/projects/{project_id}/sandboxes/{sandbox_id}", status_code=202)
 def delete_sandbox_endpoint(project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    sandbox = _get_sandbox(session, project_id, sandbox_id)
-    job, created = enqueue(
+    return _queue_lifecycle_action(session, project_id, sandbox_id, user, "sandbox.delete", 600)
+
+
+def _queue_lifecycle_action(session, project_id: int, sandbox_id: int, user: User, action: str, timeout: int) -> dict:
+    # Serialize admission for this sandbox. A completed cycle may legitimately return to the same state.
+    sandbox = session.scalar(select(Sandbox).where(Sandbox.project_id == project_id, Sandbox.id == sandbox_id).with_for_update())
+    if sandbox is None:
+        raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+    active = session.scalar(select(Job).where(
+        Job.project_id == project_id,
+        Job.type.in_(("sandbox.create", "sandbox.start", "sandbox.stop", "sandbox.reset", "sandbox.delete")),
+        Job.status.in_(("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED")),
+        Job.payload["sandbox_id"].as_integer() == sandbox_id,
+    ).order_by(Job.id).limit(1))
+    if active:
+        if active.type == action:
+            return {"job_id": active.id, "duplicate": True}
+        raise ApiError("SANDBOX_OPERATION_ACTIVE", "请等待当前沙箱操作结束后重试", status_code=409,
+                       details={"job_id": active.id})
+    if sandbox.state == "DELETED" and action != "sandbox.delete":
+        raise ApiError("INVALID_STATE", "沙箱已删除", status_code=409)
+    job, _ = enqueue(
         session,
         project_id=project_id,
-        type="sandbox.delete",
-        payload={"sandbox_id": sandbox.id},
+        type=action,
+        payload={"sandbox_id": sandbox_id},
         created_by=user.id,
-        idempotency_key=f"sandbox.delete:{sandbox.id}:{int(utcnow().timestamp())}",
-        timeout_seconds=600,
+        timeout_seconds=timeout,
     )
-    record_audit(session, action="sandbox.delete", user=user, project_id=project_id, object_type="sandbox", object_id=sandbox.id)
+    record_audit(session, action=action, user=user, project_id=project_id, object_type="sandbox", object_id=sandbox_id)
     session.commit()
-    return {"job_id": job.id, "duplicate": not created}
+    return {"job_id": job.id, "duplicate": False}
 
 
 def _get_sandbox(session, project_id: int, sandbox_id: int) -> Sandbox:

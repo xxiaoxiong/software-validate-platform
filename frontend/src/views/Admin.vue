@@ -2,6 +2,9 @@
 import { confirmAction } from "../app/confirm"
 import PageHeader from "../components/ui/PageHeader.vue"
 import ProjectAdministration from "../components/domain/ProjectAdministration.vue"
+import StatusBadge from '../components/ui/StatusBadge.vue'
+import StatePanel from '../components/ui/StatePanel.vue'
+import { formatTime } from '../app/presentation'
 import { computed, onMounted, ref } from 'vue'
 import { api, waitJob } from '../api'
 import { RouterLink } from 'vue-router'
@@ -506,37 +509,40 @@ onMounted(loadAll)
         </div>
       </div>
 
-      <div v-show="section === 'nodes'" class="card">
-        <div class="row"><h3>执行节点</h3><button class="primary" @click="nodeDialog.showModal()">登记执行节点</button></div>
-        <div style="overflow-x: auto">
-          <table>
-            <tr><th>ID</th><th>名称</th><th>端点</th><th>状态</th><th>架构</th><th>KVM</th><th>能力</th><th>最后同步</th><th>操作</th></tr>
-            <tr v-for="node in nodes" :key="node.id">
-              <td>{{ node.id }}</td>
-              <td>{{ node.name }}</td>
-              <td class="muted">{{ node.endpoint }}</td>
-              <td><span class="badge" :class="node.enabled ? node.status : 'DEGRADED'">{{ node.enabled ? node.status : '暂停准入' }}</span></td>
-              <td>{{ node.arch || (node.capabilities || {}).arch || '-' }}</td>
-              <td>{{ (node.capabilities || {}).kvm ? '是' : '否' }}</td>
-              <td>
-                <div class="muted">TCG 架构：{{ ((node.capabilities || {}).tcg_arches || []).join(', ') || '-' }}</div>
-                <div class="muted">限制：vCPU {{ (((node.capabilities || {}).limits || {}).max_vcpu) || '-' }} · 内存 {{ (((node.capabilities || {}).limits || {}).max_memory_mb) || '-' }}MiB · 域数 {{ (((node.capabilities || {}).limits || {}).max_domains) || '-' }}</div>
-                <div class="muted">relay 范围：{{ (((node.capabilities || {}).relay_port_range) || []).join(' - ') || '-' }} · 单域中继 {{ (node.capabilities || {}).max_relays_per_domain || '-' }}</div>
-                <div class="muted">允许基线：{{ (((node.capabilities || {}).allowed_cpu_baselines) || []).join(', ') || '-' }}</div>
-                <div class="muted">允许镜像：{{ (((node.capabilities || {}).allowed_images) || []).join(', ') || '-' }}</div>
-                <div class="muted">CPU 型号数：{{ ((node.capabilities || {}).allowed_cpu_models || []).length }}</div>
-              </td>
-              <td class="muted">{{ (node.capabilities || {}).capabilities_synced_at || node.last_seen_at }}</td>
-              <td>
-                <button :disabled="!!busy" @click="syncNode(node)">同步能力</button>
-                <button style="margin-left: 6px" :disabled="!!busy" @click="reconcileNode(node)">对账</button>
-                <button style="margin-left: 6px" :disabled="!!busy" @click="changeAdmission(node)">{{ node.enabled ? '暂停准入' : '恢复准入' }}</button>
-              </td>
-            </tr>
-          </table>
-          <p v-if="!nodes.length" class="muted">暂无执行节点</p>
-        </div>
-      </div>
+      <section v-show="section === 'nodes'" class="surface" aria-labelledby="execution-nodes-heading">
+        <header class="section-heading"><h2 id="execution-nodes-heading">执行节点</h2><button class="primary" @click="nodeDialog.showModal()">登记执行节点</button></header>
+        <StatePanel v-if="!nodes.length && loading" kind="loading" title="正在读取执行节点" />
+        <StatePanel v-else-if="!nodes.length" title="暂无执行节点" />
+        <article v-for="node in nodes" :key="node.id" class="admin-node">
+          <div class="admin-node-header">
+            <div><div class="row"><h3>{{ node.name }}</h3><small class="muted mono">#{{ node.id }}</small>
+              <StatusBadge :status="node.enabled ? node.status : 'DEGRADED'" :label="node.enabled ? undefined : '暂停准入'" /></div>
+              <p class="muted"><code>{{ node.endpoint }}</code></p></div>
+            <div class="row">
+              <button :disabled="!!busy" @click="syncNode(node)">同步能力</button>
+              <button :disabled="!!busy" @click="reconcileNode(node)">对账</button>
+              <button :disabled="!!busy" @click="changeAdmission(node)">{{ node.enabled ? '暂停准入' : '恢复准入' }}</button>
+            </div>
+          </div>
+          <dl class="admin-node-facts">
+            <div><dt>架构</dt><dd>{{ node.arch || node.capabilities?.arch || '待同步' }}</dd></div>
+            <div><dt>KVM</dt><dd>{{ node.capabilities?.kvm ? '可用' : '未确认可用' }}</dd></div>
+            <div><dt>内存上限</dt><dd>{{ node.capabilities?.limits?.max_memory_mb ? node.capabilities.limits.max_memory_mb + ' MiB' : '待同步' }}</dd></div>
+            <div><dt>最近同步</dt><dd>{{ formatTime(node.capabilities?.capabilities_synced_at || node.last_seen_at) }}</dd></div>
+          </dl>
+          <details class="admin-node-details">
+            <summary>查看执行能力</summary>
+            <dl class="admin-node-facts">
+              <div><dt>vCPU / 域上限</dt><dd>{{ node.capabilities?.limits?.max_vcpu || '—' }} / {{ node.capabilities?.limits?.max_domains || '—' }}</dd></div>
+              <div><dt>TCG 架构</dt><dd>{{ node.capabilities?.tcg_arches?.join('、') || '—' }}</dd></div>
+              <div><dt>CPU 基线</dt><dd>{{ node.capabilities?.allowed_cpu_baselines?.join('、') || '—' }}</dd></div>
+              <div><dt>可选 CPU 型号</dt><dd>{{ node.capabilities?.allowed_cpu_models?.length ?? '—' }}</dd></div>
+              <div><dt>允许镜像</dt><dd>{{ node.capabilities?.allowed_images?.join('、') || '—' }}</dd></div>
+              <div><dt>中继端口 / 单域上限</dt><dd>{{ node.capabilities?.relay_port_range?.join('–') || '—' }} / {{ node.capabilities?.max_relays_per_domain ?? '—' }}</dd></div>
+            </dl>
+          </details>
+        </article>
+      </section>
 
       <ProjectAdministration v-if="section === 'project'" :key="projectId" :project-id="projectId" :users="users" />
 
@@ -624,3 +630,14 @@ onMounted(loadAll)
     </template>
   </div>
 </template>
+
+<style scoped>
+.admin-node { padding: var(--space-4); overflow-wrap: anywhere; }
+.admin-node + .admin-node { border-top: 1px solid var(--line); }
+.admin-node-header { display: flex; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3); }
+.admin-node-header > div { min-width: 0; }
+.admin-node-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr)); gap: var(--space-3); margin-block: var(--space-4); }
+.admin-node-facts dt { color: var(--muted); font-size: 12px; }
+.admin-node-facts dd { margin: 4px 0 0; }
+.admin-node-details summary { cursor: pointer; color: var(--brand-text); }
+</style>

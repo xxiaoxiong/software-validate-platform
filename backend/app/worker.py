@@ -17,7 +17,7 @@ from app.jobs.queue import (
     recover_expired_leases,
     start_running,
 )
-from app.models import Job, WorkerHeartbeat, utcnow
+from app.models import DeploymentRun, Job, WorkerHeartbeat, utcnow
 from app.observability import bind_job, clear_job, setup_logging
 
 logger = logging.getLogger("app.worker")
@@ -138,7 +138,14 @@ def process_job(job: Job) -> None:
             )
             from app.jobs.queue import requeue_after_failure
 
-            if fresh.cancel_requested:
+            deployment_id = payload.get("deployment_run_id")
+            run = session.get(DeploymentRun, deployment_id) if job.type == "deployment.execute" and isinstance(deployment_id, int) else None
+            if error["error_code"] == "DEPLOYMENT_RECOVERY_REQUIRED" or (run is not None and run.state == "UNKNOWN"):
+                outcome = "NEEDS_MANUAL_RECOVERY"
+                if isinstance(exc, ApiError) and error["error_code"] == "DEPLOYMENT_RECOVERY_REQUIRED":
+                    error["details"] = exc.details
+                finish(session, fresh, fencing_token=job.fencing_token, status=outcome, error=error)
+            elif fresh.cancel_requested:
                 finish(session, fresh, fencing_token=job.fencing_token, status="CANCELLED", error=error)
             elif getattr(exc, "error_code", "") == "TIMED_OUT":
                 finish(session, fresh, fencing_token=job.fencing_token, status="TIMED_OUT", error=error)

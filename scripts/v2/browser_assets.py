@@ -10,6 +10,7 @@ from playwright.sync_api import expect, sync_playwright
 from browser_workbench import EVIDENCE, ROOT, login, screenshot
 
 ENV_REPORT = ROOT / "artifacts/test-evidence/p0-collector/repeat-1.json"
+ARM_REPORT = ROOT / "artifacts/test-evidence/p0-04-arm64-tcg/guest-environment-report.json"
 
 
 def main():
@@ -45,6 +46,43 @@ def main():
         assert snapshot["id"] and snapshot["summary"]["fact_count"] > 0
         result["snapshot_id"] = snapshot["id"]
         expect(page.get_by_text("报告已导入", exact=True)).to_be_visible()
+        expect(dialog).to_be_hidden()
+
+        def import_again(upload):
+            page.get_by_role("button", name="导入报告").click()
+            form = page.get_by_role("dialog", name="导入环境报告")
+            form.get_by_label("环境报告 JSON").set_input_files(upload)
+            with page.expect_response("**/environment-reports/import") as received:
+                form.get_by_role("button", name="导入报告").click()
+            return form, received.value
+
+        dialog, repeated = import_again(ENV_REPORT)
+        assert repeated.ok and repeated.json()["duplicate"] and repeated.json()["id"] == snapshot["id"]
+        expect(dialog).to_be_hidden()
+        result["duplicate_reuses_snapshot"] = True
+        dialog, arm = import_again(ARM_REPORT)
+        assert arm.ok and arm.json()["id"] != snapshot["id"]
+        result["arm_snapshot_id"] = arm.json()["id"]
+        expect(dialog).to_be_hidden()
+        dialog, invalid = import_again({"name": "invalid.json", "mimeType": "application/json", "buffer": b"invalid JSON"})
+        assert invalid.status in (400, 422)
+        expect(dialog).to_be_visible()
+        result["invalid_report_status"] = invalid.status
+        result["invalid_upload_image"] = screenshot(page, "1440x900", "import-invalid-report")
+        dialog.get_by_role("button", name="取消").click()
+
+        page.get_by_role("button", name="快照差异", exact=True).click()
+        page.get_by_label("基准快照", exact=True).select_option(str(snapshot["id"]))
+        page.get_by_label("目标快照", exact=True).select_option(str(result["arm_snapshot_id"]))
+        with page.expect_response("**/environment-diffs") as comparison:
+            page.get_by_role("button", name="比较", exact=True).click()
+        assert comparison.value.ok
+        delta = comparison.value.json()
+        assert delta["summary"]["changed"] > 0
+        assert any(fact["fact_key"] == "cpu.arch" for fact in delta["changed"])
+        expect(page.get_by_role("cell", name="cpu.arch", exact=True).first).to_be_visible()
+        result["diff"] = delta["summary"]
+        result["diff_image"] = screenshot(page, "1440x900", "environment-architecture-diff")
 
         page.get_by_role("navigation", name="主导航").get_by_role("link", name="产品与制品").click()
         page.get_by_role("button", name="新建产品").click()
@@ -125,6 +163,36 @@ def main():
         assert second["id"] != first["id"] and second["version"] == first["version"] + 1
         expect(page.get_by_text(re.compile(r"配方 #" + str(first["id"]))).first).to_be_visible()
         expect(page.get_by_text(re.compile(r"配方 #" + str(second["id"]))).first).to_be_visible()
+
+        page.get_by_role("button", name="制品", exact=True).click()
+        upload = page.locator(".card").filter(has=page.get_by_role("heading", name="上传制品", exact=True))
+        docker_asset = ROOT / "artifacts/bin/nginx-1.27-alpine.tar"
+        upload.get_by_label("选择制品文件").set_input_files(docker_asset)
+        upload.locator("select").nth(0).select_option("docker-archive")
+        upload.locator("select").nth(1).select_option("docker")
+        upload.locator("select").nth(2).select_option(str(version))
+        with page.expect_response(re.compile(r"/upload-sessions/.+/complete$"), timeout=120000) as published_asset:
+            upload.get_by_role("button", name="上传", exact=True).click()
+        assert published_asset.value.status == 201
+        saved = published_asset.value.json()
+        source = hashlib.sha256(docker_asset.read_bytes()).hexdigest()
+        assert saved["sha256"] == source and saved["analysis"]["architecture"] in {"x86_64", "amd64"}
+        row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=docker_asset.name, exact=True))
+        row.get_by_role("button", name="查看分析").click()
+        expect(page.get_by_role("heading", name=re.compile(r"制品分析.*" + re.escape(docker_asset.name)))).to_be_visible()
+        result["docker_artifact"] = {"id": saved["id"], "sha256": source, "architecture": saved["analysis"]["architecture"],
+                                     "image": screenshot(page, "1440x900", "docker-artifact-analysis")}
+
+        page.get_by_role("button", name="人工验收清单", exact=True).click()
+        page.get_by_role("button", name="新建清单", exact=True).click()
+        checklist = page.get_by_role("dialog", name="编辑验收清单")
+        for label, value in (("检查项标识", "nginx-page"), ("检查项名称", "确认样例首页"),
+                             ("操作步骤", "浏览器打开样例预览并刷新"), ("预期结果", "返回 HTTP 200 并显示 Welcome to nginx!")):
+            checklist.get_by_label(label, exact=True).fill(value)
+        with page.expect_response(re.compile(r"/acceptance-checklists$")) as released:
+            checklist.get_by_role("button", name="发布清单", exact=True).click()
+        assert released.value.status == 201 and released.value.json()["items"][0]["required"]
+        result["checklist_id"] = released.value.json()["id"]
         browser.close()
     assert not page_errors, page_errors
     output = EVIDENCE / "browser-assets.json"

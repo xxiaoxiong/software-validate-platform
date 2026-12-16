@@ -242,7 +242,7 @@ export const api = {
   }),
   terminal: (projectId, sandboxId) => post(`/projects/${projectId}/sandboxes/${sandboxId}/terminal-sessions`),
   closeTerminal: (projectId, sessionId) => post(`/projects/${projectId}/terminal-sessions/${sessionId}/close`),
-  previews: (projectId) => get(`/projects/${projectId}/preview-sessions`),
+  previews: (projectId, sandboxId) => get(`/projects/${projectId}/preview-sessions${sandboxId ? `?sandbox_id=${sandboxId}` : ''}`),
   createPreview: (projectId, sandboxId, body) => post(`/projects/${projectId}/sandboxes/${sandboxId}/preview-sessions`, body),
   revokePreview: (projectId, id) => del(`/projects/${projectId}/preview-sessions/${id}`),
 

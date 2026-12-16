@@ -477,7 +477,7 @@ class JobAttempt(Base):
     attempt_no: Mapped[int] = mapped_column(Integer, nullable=False)
     worker_id: Mapped[str] = mapped_column(String(64), default="")
     fencing_token: Mapped[int] = mapped_column(Integer, default=0)
-    status: Mapped[str] = mapped_column(String(16), default="RUNNING")
+    status: Mapped[str] = mapped_column(String(24), default="RUNNING")
     started_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[dict] = mapped_column(JSONB, default=dict)

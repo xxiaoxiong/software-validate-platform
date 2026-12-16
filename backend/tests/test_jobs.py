@@ -5,8 +5,8 @@ import datetime as dt
 from sqlalchemy import select
 
 from app.db import SessionLocal
-from app.jobs.queue import claim_next, enqueue, recover_expired_leases
-from app.models import Job, JobEvent
+from app.jobs.queue import claim_next, enqueue, finish, recover_expired_leases
+from app.models import Job, JobAttempt, JobEvent
 
 
 def test_enqueue_is_idempotent(project_id):
@@ -91,6 +91,25 @@ def test_job_events_are_ordered(project_id):
         ).all()
         assert [e.seq for e in events] == sorted(e.seq for e in events)
         assert events[0].type == "queued"
+
+
+def test_cancelled_deployment_can_record_manual_recovery_with_live_lease(project_id):
+    with SessionLocal() as session:
+        job = Job(project_id=project_id, type="deployment.execute", status="CANCEL_REQUESTED",
+                  cancel_requested=True, fencing_token=7, lease_expires_at=dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=60))
+        session.add(job)
+        session.flush()
+        attempt = JobAttempt(job_id=job.id, attempt_no=1, fencing_token=7, status="RUNNING")
+        session.add(attempt)
+        session.commit()
+        error = {"error_code": "DEPLOYMENT_RECOVERY_REQUIRED", "details": {"unit_stopped": True}}
+        assert not finish(session, job, status="SUCCEEDED", fencing_token=7)
+        assert not finish(session, job, status="NEEDS_MANUAL_RECOVERY", fencing_token=6, error=error)
+        assert finish(session, job, status="NEEDS_MANUAL_RECOVERY", fencing_token=7, error=error)
+        session.refresh(job)
+        session.refresh(attempt)
+        assert job.status == "NEEDS_MANUAL_RECOVERY" and job.error == error
+        assert attempt.status == job.status and attempt.error == error
 
 
 def test_once_worker_deregisters_heartbeat(monkeypatch):

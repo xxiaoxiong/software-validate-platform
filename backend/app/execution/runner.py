@@ -149,8 +149,10 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         session.commit()
 
     try:
+        before_step()
         connector.wait_ready(timeout=120)
         # 上传采集器用于部署前后事实比对
+        before_step()
         connector.upload(local_collector, collector_path)
         before = collect_key_facts(connector, collector_path)
         remote_dir = "/opt/vvp-artifacts"
@@ -161,7 +163,9 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         connector.exec(
             f"sudo mkdir -p {remote_dir} && sudo chown $(id -u):$(id -g) {remote_dir}", timeout=60
         )
+        before_step()
         connector.upload(storage.object_path(artifact.storage_path), remote_path)
+        before_step()
         hash_check = connector.exec(f"sha256sum {shlex.quote(remote_path)} | awk '{{print $1}}'", timeout=180)
         remote_sha = hash_check.stdout.strip().split()[0] if hash_check.stdout.strip() else ""
         if artifact.sha256 and remote_sha != artifact.sha256:
@@ -184,6 +188,10 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
 
         executor.before_step = before_step
         executor.on_step = persist_step
+        if job:
+            executor.run_command = lambda command, *, timeout: connector.exec_deployment_step(
+                run_id, command, timeout=timeout, checkpoint=before_step,
+            )
 
         def upload_assets() -> None:
             """离线资产（Docker 静态包、离线镜像等）只允许从配置目录取，落 Guest 后校验哈希。"""
@@ -193,6 +201,7 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
             asset_dir = Path(get_settings().runtime_assets_dir).resolve()
             connector.exec("sudo mkdir -p /opt/vvp-assets && sudo chown $(id -u):$(id -g) /opt/vvp-assets", timeout=60)
             for entry in names:
+                before_step()
                 name = entry if isinstance(entry, str) else str(entry.get("name", ""))
                 local = (asset_dir / name).resolve()
                 if local.parent != asset_dir or not local.is_file():
@@ -248,6 +257,7 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
             assert execution is not None
             # 自动检查必须由编排层统一执行：适配器只负责部署动作，检查清单在 Guest 内真实跑一遍。
             check_specs = list((recipe.spec or {}).get("checks") or [])
+            before_step()
             check_results = (
                 run_checks(connector, check_specs, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)))
                 if check_specs

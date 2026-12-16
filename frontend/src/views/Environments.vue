@@ -592,13 +592,15 @@ onMounted(refresh)
     <div v-if="!detailId && section === 'diff'" class="card">
       <h3>快照差异</h3>
       <div class="row" style="margin-bottom: 8px">
-        <select v-model="diffBaseId">
+        <label for="snapshot-diff-base">基准快照</label>
+        <select id="snapshot-diff-base" v-model="diffBaseId">
           <option value="">选择基准快照</option>
           <option v-for="s in snapshots" :key="`base-${s.id}`" :value="String(s.id)">
             #{{ s.id }} · {{ s.anonymous_host_alias }} · {{ s.collected_at }}
           </option>
         </select>
-        <select v-model="diffTargetId">
+        <label for="snapshot-diff-target">目标快照</label>
+        <select id="snapshot-diff-target" v-model="diffTargetId">
           <option value="">选择目标快照</option>
           <option v-for="s in snapshots" :key="`target-${s.id}`" :value="String(s.id)">
             #{{ s.id }} · {{ s.anonymous_host_alias }} · {{ s.collected_at }}

@@ -197,9 +197,10 @@ def finish(
         values["stage"] = stage
     if status == "SUCCEEDED":
         values["progress"] = 100
+    eligible = (*ACTIVE_STATUSES, "CANCEL_REQUESTED") if status in {"CANCELLED", "NEEDS_MANUAL_RECOVERY"} else ACTIVE_STATUSES
     res = session.execute(
         update(Job).where(Job.id == job.id, Job.fencing_token == fencing_token,
-                          Job.status.in_(("RUNNING", "CLAIMED", "CANCEL_REQUESTED") if status == "CANCELLED" else ACTIVE_STATUSES),
+                          Job.status.in_(eligible),
                           Job.lease_expires_at > _now()).values(**values)
     )
     if res.rowcount != 1:
@@ -287,7 +288,7 @@ def recover_expired_leases(session: Session) -> int:
             update(JobAttempt).where(JobAttempt.job_id == job.id, JobAttempt.fencing_token == old_token)
             .values(status="LEASE_EXPIRED", finished_at=now, error=job.error)
         )
-        append_event(session, job, "lease_recovered", message, {"status": job.status, "old_token": old_token})
+        append_event(session, job, "lease_recovered", message, {"status": job.status})
     session.commit()
     if jobs:
         logger.warning("jobs.leases_recovered", extra={"status": "RECOVERED", "event": "lease_recovered"})

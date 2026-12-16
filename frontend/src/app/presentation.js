@@ -9,10 +9,18 @@ const jobTypes = {
   'sandbox.create': '创建沙箱', 'sandbox.start': '启动沙箱', 'sandbox.stop': '停止沙箱',
   'sandbox.delete': '删除沙箱', 'sandbox.reset': '重置沙箱', 'sandbox.snapshot': '创建快照',
   'deployment.execute': '执行部署', 'deployment.checks': '运行检查', 'report.generate': '生成报告',
+  'image.validate': '系统镜像实测', 'node.reconcile': '执行节点对账', 'sandbox.reap': '清理过期沙箱',
 }
 
 export function jobLabel(type) {
   return jobTypes[type] || type || '任务'
+}
+
+const finishedJobs = new Set(['SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED', 'NEEDS_MANUAL_RECOVERY'])
+const stageLabels = { started: '正在执行', initializing: '初始化', cleanup: '正在清理' }
+
+export function jobStage(job) {
+  return finishedJobs.has(job.status) ? '任务结束' : (stageLabels[job.stage] || job.stage || '—')
 }
 
 export function errorMessage(error) {

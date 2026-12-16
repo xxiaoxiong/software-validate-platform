@@ -4,7 +4,7 @@ import { ArrowLeft, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api } from '../api'
 import { confirmAction } from '../app/confirm'
-import { errorMessage, formatTime, jobLabel } from '../app/presentation'
+import { errorMessage, formatTime, jobLabel, jobStage } from '../app/presentation'
 import PageHeader from '../components/ui/PageHeader.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import DataTable from '../components/ui/DataTable.vue'
@@ -114,7 +114,7 @@ onBeforeUnmount(() => {
       <section class="surface job-summary">
         <div><span class="muted">任务类型</span><strong>{{ jobLabel(detail.type) }}</strong></div>
         <div><span class="muted">状态</span><StatusBadge :status="detail.status" /></div>
-        <div><span class="muted">阶段</span><strong>{{ detail.stage || '—' }}</strong></div>
+        <div><span class="muted">阶段</span><strong>{{ jobStage(detail) }}</strong></div>
         <div><span class="muted">开始时间</span><strong>{{ formatTime(detail.started_at) }}</strong></div>
         <div><span class="muted">完成时间</span><strong>{{ formatTime(detail.finished_at) }}</strong></div>
         <div v-if="Number.isFinite(detail.progress)"><span class="muted">服务端进度</span><progress :value="detail.progress" max="100" :aria-label="'任务进度 ' + detail.progress + '%'">{{ detail.progress }}%</progress></div>
@@ -146,7 +146,7 @@ onBeforeUnmount(() => {
           <thead><tr><th scope="col">任务</th><th scope="col">状态</th><th scope="col">执行阶段</th><th scope="col">创建时间</th></tr></thead>
           <tbody><tr v-for="item in list.items" :key="item.id">
             <td><RouterLink :to="{ name: 'jobs', params: { projectId, jobId: item.id } }">{{ jobLabel(item.type) }} <code>#{{ item.id }}</code></RouterLink></td>
-            <td><StatusBadge :status="item.status" /></td><td>{{ item.stage || '—' }}</td><td><time :datetime="item.created_at">{{ formatTime(item.created_at) }}</time></td>
+            <td><StatusBadge :status="item.status" /></td><td>{{ jobStage(item) }}</td><td><time :datetime="item.created_at">{{ formatTime(item.created_at) }}</time></td>
           </tr></tbody>
         </DataTable>
         <StatePanel v-else-if="busy" kind="loading" title="正在载入任务" />

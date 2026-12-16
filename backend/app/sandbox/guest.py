@@ -12,6 +12,7 @@ import shlex
 import stat
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -136,11 +137,14 @@ class GuestConnector:
             self._client.close()
             self._client = None
 
-    def exec(self, command: str, *, timeout: int = 300, sudo: bool = False) -> CommandResult:
+    def exec(self, command: str, *, timeout: int = 300, sudo: bool = False,
+             checkpoint: Callable[[], None] | None = None) -> CommandResult:
         """执行命令并返回真实退出码；超时会中断并报告。"""
         client = self._client or self._connect()
         if sudo:
             command = f"sudo -n bash -lc {_shell_quote(command)}"
+        if checkpoint:
+            checkpoint()
         started = time.time()
         stdin, stdout, stderr = client.exec_command(command, timeout=timeout, get_pty=False)
         channel = stdout.channel
@@ -148,10 +152,15 @@ class GuestConnector:
         limit = get_settings().job_log_max_bytes
         stdin.channel.shutdown_write()
         deadline = time.monotonic() + timeout
+        next_checkpoint = time.monotonic() + 1
         try:
             while True:
-                if time.monotonic() >= deadline:
+                now = time.monotonic()
+                if now >= deadline:
                     raise TimeoutError(f"Guest 执行超过 {timeout}s，需核对实际进程状态")
+                if checkpoint and now >= next_checkpoint:
+                    checkpoint()
+                    next_checkpoint = now + 2
                 if channel.recv_ready():
                     out.extend(channel.recv(65536))
                 if channel.recv_stderr_ready():
@@ -173,6 +182,52 @@ class GuestConnector:
             stderr=err.decode("utf-8", "replace"),
             duration_seconds=round(time.time() - started, 3),
         )
+
+    def exec_deployment_step(self, run_id: int, command: str, *, timeout: int,
+                             checkpoint: Callable[[], None]) -> CommandResult:
+        unit = f"vvp-deploy-{run_id}-{uuid.uuid4().hex[:16]}"
+        path = f"/tmp/{unit}.sh"
+        checkpoint()
+        self.upload_bytes(command.encode("utf-8"), path, mode=0o600)
+        arguments = [
+            "sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect", f"--unit={unit}",
+            f"--uid={self.username}", f"--working-directory=/home/{self.username}",
+            "--slice=system.slice", "--property=KillMode=process", f"--property=RuntimeMaxSec={timeout + 15}s", "--property=TimeoutStopSec=5s",
+            "/bin/bash", path,
+        ]
+        try:
+            return self.exec(shlex.join(arguments), timeout=timeout, checkpoint=checkpoint)
+        except Exception as failure:
+            # A job may have lost SSH or its lease after making changes. Stop the named unit and
+            # leave the deployment blocked for reconciliation even when termination can be verified.
+            try:
+                verified = self._stop_deployment_unit(unit)
+            except (ApiError, OSError, paramiko.SSHException):
+                verified = False
+            if getattr(failure, "error_code", "") == "FENCED":
+                raise
+            status = "已停止并复核执行单元" if verified else "无法确认执行单元是否完全停止"
+            raise ApiError("DEPLOYMENT_RECOVERY_REQUIRED", f"{status}（{unit}），请核对安装副作用", status_code=409,
+                           details={"unit": unit, "unit_stopped": verified,
+                                    "cause": getattr(failure, "error_code", type(failure).__name__)}) from failure
+        finally:
+            try:
+                self.exec(shlex.join(["rm", "-f", "--", path]), timeout=10)
+            except (ApiError, OSError, paramiko.SSHException):
+                pass
+
+    def _stop_deployment_unit(self, unit: str) -> bool:
+        service = shlex.quote(f"{unit}.service")
+        events = shlex.quote(f"/sys/fs/cgroup/system.slice/{unit}.service/cgroup.events")
+        check = self.exec(
+            f"sudo -n systemctl kill --kill-who=all --signal=TERM {service} 2>/dev/null || true; "
+            "sleep 1; "
+            f"sudo -n systemctl kill --kill-who=all --signal=KILL {service} 2>/dev/null || true; "
+            f"sudo -n systemctl stop {service} 2>/dev/null || true; "
+            f"if test -e {events}; then grep -qx 'populated 0' {events} || exit 1; fi; "
+            f"sudo -n systemctl show -p ActiveState --value {service}", timeout=20,
+        )
+        return check.exit_code == 0 and check.stdout.strip() in {"inactive", "failed"}
 
     def upload(self, local_path: Path, remote_path: str) -> None:
         client = self._client or self._connect()

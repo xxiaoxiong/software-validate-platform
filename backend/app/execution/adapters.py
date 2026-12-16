@@ -47,6 +47,7 @@ class DeploymentExecutor:
         self.spec = recipe.spec or {}
         self.before_step = None
         self.on_step = None  # 由编排层注入，用于逐步持久化
+        self.run_command = connector.exec
 
     def run(self, context: dict[str, Any]) -> ExecutionResult:
         raise NotImplementedError
@@ -55,7 +56,7 @@ class DeploymentExecutor:
     def _run_step(self, name: str, command: str, *, timeout: int = 600, required: bool = True) -> StepResult:
         if self.before_step:
             self.before_step()
-        result = self.connector.exec(command, timeout=timeout)
+        result = self.run_command(command, timeout=timeout)
         step = StepResult(
             name=name,
             command=command,
@@ -128,6 +129,8 @@ class DockerAdapter(DeploymentExecutor):
         )
         if self.spec.get("compose_content"):
             content = str(self.spec["compose_content"])
+            if self.before_step:
+                self.before_step()
             self.connector.write_text(f"{remote_dir}/{compose_file}", content)
             steps.append(StepResult("write-compose", "write compose file", 0, f"{len(content)} bytes", "", 0.0, "file"))
         steps.append(
