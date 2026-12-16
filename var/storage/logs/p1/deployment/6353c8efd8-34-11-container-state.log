@@ -1,7 +1,0 @@
-$ sudo docker ps --format '{{.Names}}	{{.Image}}	{{.Status}}	{{.Ports}}'
---- stdout ---
-vvp-web	nginx:1.27-alpine	Up 8 seconds	0.0.0.0:8080->80/tcp, [::]:8080->80/tcp
-
---- stderr ---
-
-exit=0

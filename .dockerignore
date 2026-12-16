@@ -20,3 +20,9 @@ frontend/dist
 backend/.env
 backend/.env.example
 backend/tests
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/*.log
+**/.venv

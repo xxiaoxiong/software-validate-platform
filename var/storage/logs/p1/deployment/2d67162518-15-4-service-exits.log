@@ -1,7 +1,0 @@
-$ sudo systemctl stop vvp-demo.service 2>/dev/null; /bin/true && echo service-would-exit
---- stdout ---
-service-would-exit
-
---- stderr ---
-
-exit=0

@@ -1,0 +1,14 @@
+{
+  "rules": [
+    {
+      "id": "R-GLIBC",
+      "title": "glibc 最低版本",
+      "scheme": "deb",
+      "expected": "2.31",
+      "fact_key": "lib.glibc",
+      "fidelity": "EXACT",
+      "operator": "version_gte",
+      "severity": "blocker"
+    }
+  ]
+}

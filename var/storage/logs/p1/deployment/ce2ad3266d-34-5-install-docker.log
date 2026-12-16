@@ -1,7 +1,0 @@
-$ set -e; sudo tar -xzf /opt/vvp-assets/docker-27.5.1.tgz -C /usr/local/bin --strip-components=1 --wildcards 'docker/*'; sudo mkdir -p /usr/local/lib/docker/cli-plugins; sudo install -m 0755 /opt/vvp-assets/docker-compose-linux-x86_64 /usr/local/lib/docker/cli-plugins/docker-compose; sudo mkdir -p /etc/docker; echo '{"log-driver":"json-file","log-opts":{"max-size":"10m"}}' | sudo tee /etc/docker/daemon.json >/dev/null; sudo sh -c 'nohup dockerd --host=unix:///var/run/docker.sock >/var/log/dockerd.log 2>&1 &'; for i in $(seq 1 40); do sudo docker info >/dev/null 2>&1 && break; sleep 2; done; sudo docker version --format '{{.Server.Version}}'
---- stdout ---
-27.5.1
-
---- stderr ---
-
-exit=0

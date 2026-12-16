@@ -1,0 +1,135 @@
+{
+  "plan": {
+    "cpu": {
+      "arch": "x86_64",
+      "mode": "baseline",
+      "model": "",
+      "baseline": "x86-64-v3",
+      "features": [],
+      "warnings": [
+        "目标基线 x86-64-v3 需要 15 项能力，需在 Guest 内实测确认"
+      ],
+      "supported": true,
+      "baseline_exact": true,
+      "baseline_reason": "节点已确认支持目标基线",
+      "dictionary_model": "x86-64-v3",
+      "allowed_baselines": [
+        "x86-64-v2",
+        "x86-64-v3"
+      ],
+      "baseline_required": "x86-64-v3",
+      "baseline_selected": "x86-64-v3",
+      "allowed_named_models": [
+        "486",
+        "Broadwell",
+        "Broadwell-IBRS",
+        "Broadwell-noTSX",
+        "Broadwell-noTSX-IBRS",
+        "Cascadelake-Server",
+        "Cascadelake-Server-noTSX",
+        "Conroe",
+        "Cooperlake",
+        "Dhyana",
+        "EPYC",
+        "EPYC-IBPB",
+        "EPYC-Milan",
+        "EPYC-Rome",
+        "Haswell",
+        "Haswell-IBRS",
+        "Haswell-noTSX",
+        "Haswell-noTSX-IBRS",
+        "Icelake-Client",
+        "Icelake-Client-noTSX"
+      ],
+      "allowed_named_model_count": 60
+    },
+    "image": {
+      "id": 1,
+      "arch": "x86_64",
+      "name": "ubuntu-22.04-amd64",
+      "source": "https://cloud-images.ubuntu.com/jammy/",
+      "os_match": true,
+      "verified": true,
+      "registered_on_node": true
+    },
+    "items": [],
+    "notes": "计划配置不能替代 Guest 实测；未实测组合不得标注为已支持",
+    "route": "L2",
+    "backend": "kvm",
+    "excluded": [
+      "GPU/NPU 仿真、物理设备直通与固件行为",
+      "真实性能指标与硬件认证（TCG 不用于性能结论）"
+    ],
+    "target_os": {
+      "id": "ubuntu",
+      "version_id": "22.04"
+    },
+    "deviations": [],
+    "target_arch": "x86_64",
+    "route_reason": "同架构 KVM 可验证真实内核与运行时",
+    "blocking_reasons": [],
+    "environment_spec": {
+      "kernel": {
+        "note": "内核由镜像选择决定；不一致时门禁标记差异，不修改客户目标结论",
+        "release": "5.15.0-208-generic",
+        "fidelity": "EXACT"
+      },
+      "runtime": {
+        "note": "运行库目标版本以客户事实为准；平台不预装依赖，安装仅来自交付包离线制品并在 Guest 内复核",
+        "targets": {
+          "lib.glibc": "2.35",
+          "lib.openssl": "3.0.2",
+          "lib.libstdcpp": "3.4.30",
+          "lib.runtime.python3": "3.10.12"
+        },
+        "fidelity": "EXACT",
+        "packages": []
+      },
+      "storage": [
+        {
+          "fs_type": "ext4",
+          "mount_point": "/tmp",
+          "source_fact": "storage.path./tmp.fs"
+        },
+        {
+          "fs_type": "ext4",
+          "mount_point": "/var",
+          "source_fact": "storage.path./var.fs"
+        },
+        {
+          "fs_type": "tmpfs",
+          "mount_point": "/dev/shm",
+          "source_fact": "storage.path./dev/shm.fs"
+        }
+      ],
+      "security": {
+        "note": "安全策略按客户实测状态配置；是否真正生效必须由 Guest 内 getenforce/aa-status 实测确认",
+        "source": {
+          "selinux": "security.selinux/security.selinux_mode",
+          "apparmor": "security.apparmor"
+        },
+        "apparmor": "enabled",
+        "fidelity": "CONTROLLED",
+        "selinux_mode": ""
+      },
+      "filesystem": {
+        "gib": 5,
+        "note": "客户 /tmp 为 ext4；沙箱用独立数据盘 /data 复现同一文件系统",
+        "fs_type": "ext4",
+        "fidelity": "EQUIVALENT",
+        "mount_point": "/data",
+        "source_fact": "storage.path./tmp.fs",
+        "source_mount": "/tmp"
+      }
+    },
+    "pre_deploy_probes": [
+      "在 Guest 内运行同一采集器并生成 Guest 快照",
+      "执行 CPU advertised_features 与 instruction_probe 两类探针",
+      "比较客户快照与 Guest 快照的关键事实"
+    ],
+    "post_deploy_probes": [
+      "重新采集关键事实，区分预期变更与意外漂移",
+      "自动检查服务、端口、HTTP 响应与磁盘"
+    ]
+  }
+}

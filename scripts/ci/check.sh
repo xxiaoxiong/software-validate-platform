@@ -4,6 +4,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PYTHON="${PYTHON:-python3}"
+cd "$ROOT"
+: "${VVP_TEST_DATABASE_URL:?Set VVP_TEST_DATABASE_URL to a disposable vvp_test database}"
 
 step() { echo "==> $1"; }
 
@@ -13,13 +15,12 @@ step "ruff 静态检查"
 step "pytest"
 (cd "$ROOT/backend" && PYTHONPATH=. "$PYTHON" -m pytest -q)
 
-step "collector go vet/build"
-(cd "$ROOT/collector" && GOOS=linux GOARCH=amd64 go vet ./... && GOOS=linux GOARCH=amd64 go build ./...)
+for module in collector host-agent; do
+  step "$module vet/test"
+  (cd "$module" && go vet ./... && go test ./...)
+done
 
-step "host-agent go vet/build"
-(cd "$ROOT/host-agent" && GOOS=linux GOARCH=amd64 go vet ./... && GOOS=linux GOARCH=amd64 go build ./...)
-
-step "frontend build"
-(cd "$ROOT/frontend" && npm run build)
+step "build Linux binaries and workbench"
+bash scripts/ci/build.sh
 
 echo "全部检查通过"

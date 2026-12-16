@@ -1,6 +1,0 @@
-$ upload docker-27.5.1.tgz -> /opt/vvp-assets/docker-27.5.1.tgz
---- stdout ---
-sha256=4f798b3ee1e0140eab5bf30b0edc4e84f4cdb53255a429dc3bbae9524845d640 size=76186310
---- stderr ---
-
-exit=0

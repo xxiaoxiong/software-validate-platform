@@ -2,6 +2,28 @@
 
 当前状态为工程样例验证，正式业务验收受阻。请先读 [交付报告](docs/FINAL_DELIVERY.md)、[任务进度](docs/PROGRESS.md)、[证据说明](docs/TEST_EVIDENCE.md) 和 [支持矩阵](docs/SUPPORT_MATRIX.md)。源码库包含任务书，离线包仅含运行所需素材与部署、用户指南。
 
+## 从 GitHub 源码构建
+
+仓库保留源码、依赖清单、迁移、配置示例和可公开复用的测试输入。运行库、实验记录、私钥、基础镜像、离线包、编译结果和 node_modules 仅在本机保留。文档中指向 artifacts 的链接需要配套的授权归档。请勿将开发机上的 .env 或 var 目录复制进新部署。
+
+在 Linux AMD64 使用 Bash、Go 1.24、Node.js 22 和 npm，从仓库根目录运行以下命令。构建脚本通过 npm ci 按锁文件重装依赖，并生成 frontend/dist、Linux amd64 与 arm64 采集器以及 amd64 Host Agent。Compose 网关依赖构建后的静态目录。
+
+```bash
+bash scripts/ci/build.sh
+cp -n backend/.env.example backend/.env
+# 在 backend/.env 中设置独立的随机密钥、数据库凭据及本机端口
+docker compose --env-file backend/.env config --quiet
+docker compose --env-file backend/.env up -d --build --wait
+```
+
+执行节点、镜像、产品制品及离线依赖需要按 [部署指南](docs/DEPLOY.md) 单独准备。构建脚本不启动特权容器。Windows 开发机可在 WSL2 中使用上述 Linux 构建流程。
+
+### 自动检查
+
+GitHub Actions 在 push 和 pull request 时使用独立 PostgreSQL 16 服务运行检查。手动复测使用 Python 3.12 虚拟环境，安装 `python -m pip install -r backend/requirements-dev.txt`，将 `VVP_TEST_DATABASE_URL` 设为独立临时库的 `postgresql+psycopg://用户:密码@主机:端口/vvp_test`，然后运行 `bash scripts/ci/check.sh`。测试会重建该库的 public schema。禁止指向业务数据库。
+
+fixtures/schema 仅保留本轮真实契约规则与复现计划的测试字段，移除了执行节点详情和容量记录。常规 CI 不需要私有实验归档。真实 KVM、隔离 TCG 和业务验收另见 [实测说明](docs/TEST_EVIDENCE.md)。
+
 ## 在干净的 Linux AMD64 主机安装
 
 使用专用主机。目标端需 Python 3、tar、sha256sum、systemd 以及支持容器网络的内核。在可信渠道核对发行摘要后，将 artifacts/offline 中的四个文件一起传至目标机，在该目录执行以下命令。

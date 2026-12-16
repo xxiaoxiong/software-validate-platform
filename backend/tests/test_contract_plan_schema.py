@@ -5,28 +5,25 @@ import json
 from pathlib import Path
 
 import jsonschema
-import pytest
 
 from app.compatibility.engine import validate_rules
 
 ROOT = Path(__file__).resolve().parents[2]
-EVID = ROOT / "artifacts/test-evidence/p5-deployment"
+SAMPLES = ROOT / "fixtures/schema"
 
 
 def _load(path: Path) -> dict:
-    if not path.is_file():
-        pytest.skip(f"缺少证据文件 {path}")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 def test_contract_schema_accepts_real_published_contract() -> None:
-    contract = _load(EVID / "contract-published.json")
+    contract = _load(SAMPLES / "contract-published.json")
     schema = _load(ROOT / "schemas/deployment-contract.schema.json")
     jsonschema.Draft7Validator(schema).validate({"rules": contract["rules"]})
 
 
 def test_plan_schema_accepts_real_generated_plan() -> None:
-    plan = _load(EVID / "native-plan.json")
+    plan = _load(SAMPLES / "native-plan.json")
     schema = _load(ROOT / "schemas/reproduction-plan.schema.json")
     jsonschema.Draft7Validator(schema).validate(plan["plan"])
 

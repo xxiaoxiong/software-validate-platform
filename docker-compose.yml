@@ -13,6 +13,7 @@
 #   3. 镜像为固定版本；离线部署先用 `docker save` 导出，目标机 `docker load` 导入（见 docs/DEPLOY.md）。
 #
 # 使用：
+#   bash scripts/ci/build.sh              # 从源码构建前端、采集器和 Agent
 #   cp backend/.env.example backend/.env   # 填 VVP_JWT_SECRET、POSTGRES_PASSWORD 等
 #   docker compose --env-file backend/.env -f docker-compose.yml config          # 先校验
 #   docker compose --env-file backend/.env -f docker-compose.yml up -d --build

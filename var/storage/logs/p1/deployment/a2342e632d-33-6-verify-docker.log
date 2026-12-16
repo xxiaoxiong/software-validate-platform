@@ -1,7 +1,0 @@
-$ sudo docker version --format '{{.Server.Version}}'
---- stdout ---
-27.5.1
-
---- stderr ---
-
-exit=0

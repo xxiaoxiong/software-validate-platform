@@ -1,6 +1,0 @@
-$ sudo mkdir -p /opt/vvp-app && sudo cp /opt/vvp-artifacts/app.py /opt/vvp-app/app.py
---- stdout ---
-
---- stderr ---
-
-exit=0

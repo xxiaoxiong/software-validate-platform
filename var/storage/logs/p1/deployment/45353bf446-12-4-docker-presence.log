@@ -1,7 +1,0 @@
-$ if command -v docker >/dev/null 2>&1; then docker version --format '{{.Server.Version}}'; docker compose version --short 2>/dev/null || docker-compose --version; else echo DOCKER_ABSENT; exit 3; fi
---- stdout ---
-DOCKER_ABSENT
-
---- stderr ---
-
-exit=3
