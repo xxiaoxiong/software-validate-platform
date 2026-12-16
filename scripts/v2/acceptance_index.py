@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROGRESS = ROOT / "docs/v2/PROGRESS.md"
 OUT = ROOT / "artifacts/v2/acceptance-index.json"
 V1 = ROOT / "artifacts/test-evidence/p8-acceptance/acceptance-index.json"
+V2_EVIDENCE = ROOT / "artifacts/v2/test-evidence"
 ROW = re.compile(r"^\|(V2-\d{2})\|([A-Z_]+)\|([^|]+)\|([^|]+)\|$", re.MULTILINE)
 LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 STATUSES = {"PASS", "FAIL", "BLOCKED", "TODO", "IN_PROGRESS"}
@@ -48,9 +49,39 @@ def read_v1():
         item = f"AT-{number:02}"
         history = previous.get(item, {})
         historical_evidence = [file_reference((ROOT / path).resolve()) for path in history.get("evidence", [])]
-        items.append({"id": item, "title": history.get("title"), "v2_full_regression_status": "IN_PROGRESS",
-                      "v1_status": history.get("status"), "v1_evidence": historical_evidence})
+        updated, current_evidence = regression_evidence(item)
+        items.append({"id": item, "title": history.get("title"), "v2_full_regression_status": updated,
+                      "v2_evidence": current_evidence, "v1_status": history.get("status"), "v1_evidence": historical_evidence})
     return items
+
+
+def regression_evidence(item):
+    known = {
+        "AT-04": ("cpu-baselines.json",),
+        "AT-05": ("arm64-tcg/result.json", "arm64-tcg/outer-cleanup.json"),
+        "AT-07": ("browser-docker.json",),
+        "AT-08": ("browser-validation.json",),
+        "AT-10": ("browser-guest.json", "browser-validation.json"),
+        "AT-14": ("clean-linux-browser/result.json", "clean-linux-noble/result.json"),
+    }
+    paths = [V2_EVIDENCE / name for name in known.get(item, ())]
+    evidence = [file_reference(path) for path in paths]
+    if item in {"AT-07", "AT-08", "AT-10"}:
+        return "BLOCKED", evidence
+    if not paths or not all(ref["present"] for ref in evidence):
+        return "IN_PROGRESS", evidence
+    records = [json.loads(path.read_text(encoding="utf8")) for path in paths]
+    if item == "AT-04":
+        v2, v3 = records[0]["v2"], records[0]["v3"]
+        passed = (v2["avx2"]["executed"] is False and v2["aes"]["advertised"] is False
+                  and v2["aes"]["executed"] is True and v3["avx2"]["executed"] is True
+                  and v2["cleanup"] == v3["cleanup"] == "SUCCEEDED")
+    elif item == "AT-05":
+        passed = (records[0].get("status") == "PASS" and records[0].get("reproduction") == "DEGRADED"
+                  and records[1].get("cleanup") == "DONE")
+    else:
+        passed = all(data.get("status") == "PASS" and data.get("checks", {}).get("web_e2e") for data in records)
+    return "PASS" if passed else "IN_PROGRESS", evidence
 
 
 def main():

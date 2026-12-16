@@ -1,12 +1,14 @@
 <script setup>
 import PageHeader from "../components/ui/PageHeader.vue"
+import CompatibilityGrid from '../components/domain/CompatibilityGrid.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 
-const props = defineProps({ projectId: Number })
+const props = defineProps({ projectId: Number, projectRole: String })
 
-const matrix = ref(null)
-const matrixLoading = ref(false)
+const section = ref('matrix')
+const grid = ref(null)
+const canConfirm = computed(() => ['delivery', 'engineer', 'admin'].includes(props.projectRole))
 
 const runs = ref([])
 const runsLoading = ref(false)
@@ -20,7 +22,6 @@ const planBusyId = ref(null)
 const planMessage = ref('')
 
 const error = ref('')
-const message = ref('')
 
 const CONCLUSION_CATEGORY = {
   PASS: 'VERIFIED',
@@ -69,25 +70,6 @@ function categoryText(conclusion) {
   return `${category} · ${CATEGORY_LABEL[category]}`
 }
 
-function countText(counts) {
-  const data = counts || {}
-  return `PASS ${data.PASS || 0} / FAIL ${data.FAIL || 0} / RISK ${data.RISK || 0} / UNVERIFIED ${
-    data.UNVERIFIED || 0
-  } / N/A ${data.NOT_APPLICABLE || 0}`
-}
-
-const planByRun = computed(() => {
-  const map = {}
-  for (const plan of plans.value) {
-    map[plan.run_id] = plan
-  }
-  return map
-})
-
-function matrixBackend(entry) {
-  return entry.backend || '—'
-}
-
 function formatList(value) {
   if (!value) return '无'
   if (Array.isArray(value)) return value.length ? value.join(', ') : '无'
@@ -110,17 +92,6 @@ function planTargetOs(plan) {
 
 function planBlocking(plan) {
   return formatList(((plan || {}).plan || {}).blocking_reasons)
-}
-
-async function loadMatrix() {
-  matrixLoading.value = true
-  try {
-    matrix.value = await api.compatibilityMatrix(props.projectId)
-  } catch (e) {
-    handleError(e)
-  } finally {
-    matrixLoading.value = false
-  }
 }
 
 async function loadRuns() {
@@ -149,8 +120,7 @@ async function loadPlans() {
 
 async function loadAll() {
   error.value = ''
-  message.value = ''
-  await Promise.all([loadMatrix(), loadRuns(), loadPlans()])
+  await Promise.all([grid.value?.load(), loadRuns(), loadPlans()])
 }
 
 async function openRun(row) {
@@ -175,7 +145,7 @@ async function confirmPlan(plan) {
     const data = await api.confirmPlan(props.projectId, plan.id, note)
     planMessage.value = `计划 #${data.id} 已确认为 ${data.state}`
     await loadPlans()
-    await loadMatrix()
+    await grid.value?.load()
   } catch (e) {
     planMessage.value = `确认计划 #${plan.id} 失败：${describeError(e)}`
   } finally {
@@ -183,7 +153,12 @@ async function confirmPlan(plan) {
   }
 }
 
-onMounted(loadAll)
+function showRun(row) {
+  section.value = 'runs'
+  return openRun(row)
+}
+
+onMounted(() => Promise.all([loadRuns(), loadPlans()]))
 </script>
 
 <template>
@@ -192,43 +167,14 @@ onMounted(loadAll)
       <template #actions><button @click="loadAll">刷新</button></template>
     </PageHeader>
     <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
-    <p v-if="message" class="muted">{{ message }}</p>
+    <nav class="section-nav" aria-label="兼容性栏目">
+      <button :aria-pressed="section === 'matrix'" @click="section = 'matrix'">矩阵</button>
+      <button :aria-pressed="section === 'runs'" @click="section = 'runs'">预检历史</button>
+      <button :aria-pressed="section === 'plans'" @click="section = 'plans'">复现计划</button>
+    </nav>
+    <CompatibilityGrid v-show="section === 'matrix'" ref="grid" :project-id="projectId" @open-run="showRun" />
 
-    <div class="card">
-      <h3>矩阵</h3>
-      <p class="muted">
-        状态含义：已验证（VERIFIED）、条件通过（CONDITIONAL）、失败（FAILED）、未验证（UNVERIFIED）。
-        按制品、环境和实际后端查看预检与验收结果。
-      </p>
-      <div style="overflow-x: auto">
-        <table>
-          <tr>
-            <th>运行</th><th>产品版本</th><th>制品</th><th>制品架构</th><th>环境</th>
-            <th>目标架构</th><th>预检</th><th>最新报告</th><th>计数</th><th>后端</th><th>时间</th><th>操作</th>
-          </tr>
-          <tr v-for="entry in (matrix || {}).entries || []" :key="entry.compatibility_run_id">
-            <td>#{{ entry.compatibility_run_id }}</td>
-            <td>{{ entry.product_version_id }}</td>
-            <td :title="entry.artifact_sha256">{{ entry.artifact || '未关联' }}</td>
-            <td class="muted">{{ entry.artifact_arch || '—' }}</td>
-            <td>{{ entry.environment || '—' }}</td>
-            <td>{{ entry.target_arch || '—' }}</td>
-            <td><span class="badge" :style="categoryStyle(entry.conclusion)">{{ entry.conclusion }}</span></td>
-            <td><span class="badge" :class="entry.verdict">{{ entry.verdict }}</span>
-              <small v-if="entry.report_id"> #{{ entry.report_id }}</small></td>
-            <td class="muted">{{ countText(entry.counts) }}</td>
-            <td>{{ matrixBackend(entry) }}</td>
-            <td class="muted">{{ entry.created_at }}</td>
-            <td><button @click="openRun({ id: entry.compatibility_run_id })">查看</button></td>
-          </tr>
-        </table>
-      </div>
-      <p v-if="matrixLoading" class="muted">加载中…</p>
-      <p v-else-if="!((matrix || {}).entries || []).length" class="muted">暂无兼容性结论，请先执行兼容性分析</p>
-      <p v-if="(matrix || {}).note" class="muted">{{ matrix.note }}</p>
-    </div>
-
-    <div class="card">
+    <div v-show="section === 'runs'" class="card">
       <h3>运行历史</h3>
       <div style="overflow-x: auto">
         <table>
@@ -254,8 +200,8 @@ onMounted(loadAll)
       <p v-else-if="!runs.length" class="muted">暂无兼容性运行记录</p>
     </div>
 
-    <div v-if="runDetailLoading" class="card"><p class="muted">运行详情加载中…</p></div>
-    <div v-else-if="runDetail" class="card">
+    <div v-if="section === 'runs' && runDetailLoading" class="card"><p class="muted">运行详情加载中…</p></div>
+    <div v-else-if="section === 'runs' && runDetail" class="card">
       <div class="row" style="justify-content: space-between">
         <h3>运行 #{{ runDetail.id }}</h3>
         <button @click="runDetail = null">关闭</button>
@@ -304,7 +250,7 @@ onMounted(loadAll)
       <p v-if="(runDetail.summary || {}).note" class="muted">{{ runDetail.summary.note }}</p>
     </div>
 
-    <div class="card">
+    <div v-show="section === 'plans'" class="card">
       <h3>复现计划</h3>
       <p class="muted">确认计划需填写确认说明；存在阻断项/偏离项时说明为必填，确认不代表阻断项消失。</p>
       <p v-if="planMessage" class="muted">{{ planMessage }}</p>
@@ -325,7 +271,7 @@ onMounted(loadAll)
             <td class="muted" style="word-break: break-all; max-width: 220px">{{ planBlocking(plan) }}</td>
             <td class="muted">{{ plan.confirm_note || '—' }}</td>
             <td>
-              <template v-if="plan.state !== 'CONFIRMED'">
+              <template v-if="canConfirm && plan.state !== 'CONFIRMED'">
                 <input v-model="planNotes[plan.id]" placeholder="确认说明（必填）" style="width: 180px" />
                 <button
                   class="primary"

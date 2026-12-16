@@ -1,0 +1,65 @@
+"""Use Chrome against the V2 workbench forwarded from a clean Linux Guest."""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+from browser_workbench import ROOT, VIEWS, no_overflow
+
+
+def main():
+    destination = Path(sys.argv[1])
+    browser_base = os.environ["VVP_TEST_PAGE"]
+    result = {"checks": {}}
+    checks = result["checks"]
+    with sync_playwright() as automation:
+        browser = automation.chromium.launch(channel=os.environ.get("VVP_BROWSER", "chrome"))
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        errors = []
+        page.on("pageerror", lambda failure: errors.append(type(failure).__name__))
+        page.goto(browser_base)
+        expect(page.get_by_role("heading", name="登录工作台")).to_be_visible()
+        page.get_by_label("用户名", exact=True).fill("admin")
+        page.get_by_label("密码", exact=True).fill(os.environ["VVP_ADMIN_PASSWORD"])
+        page.get_by_role("button", name="登录", exact=True).click()
+        expect(page.get_by_role("heading", level=1, name="总览", exact=True)).to_be_visible()
+        checks["login_to_rebooted_linux_workbench"] = True
+        nav = page.get_by_role("navigation", name="主导航")
+        for _, title in VIEWS:
+            nav.get_by_role("link", name=title, exact=True).click()
+            expect(page.get_by_role("heading", level=1, name=title, exact=True)).to_be_visible()
+            no_overflow(page)
+        checks["all_sections_on_packaged_frontend"] = len(VIEWS)
+
+        page.get_by_label(re.compile("账号菜单")).click()
+        page.get_by_role("button", name="新建项目").click()
+        dialog = page.get_by_role("dialog", name="新建项目")
+        dialog.get_by_label("项目名称").fill("干净 Linux 浏览器验收")
+        dialog.get_by_label("项目标识").fill("v2-clean-linux-browser")
+        with page.expect_response(re.compile(r"/api/v1/projects$")) as created:
+            dialog.get_by_role("button", name="创建项目").click()
+        assert created.value.status == 201
+        result["project_id"] = created.value.json()["id"]
+        nav.get_by_role("link", name="客户环境").click()
+        page.get_by_role("button", name="导入报告").click()
+        dialog = page.get_by_role("dialog", name="导入环境报告")
+        dialog.get_by_label("环境报告 JSON").set_input_files(ROOT / "artifacts/test-evidence/p0-collector/repeat-1.json")
+        with page.expect_response("**/environment-reports/import") as imported:
+            dialog.get_by_role("button", name="导入报告").click()
+        assert imported.value.status in (200, 201)
+        result["fact_count"] = imported.value.json()["summary"]["fact_count"]
+        assert result["fact_count"] > 0
+        expect(dialog).to_be_hidden()
+        expect(page.get_by_text("报告已导入", exact=True)).to_be_visible()
+        page.screenshot(path=destination / "clean-workbench-import.jpg", quality=87, animations="disabled")
+        assert not errors, errors
+        browser.close()
+    result.update(status="PASS", detail="Packaged workbench opened through local SSH forwarding after the Guest reboot")
+    (destination / "web-e2e-result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf8")
+
+
+if __name__ == "__main__":
+    main()

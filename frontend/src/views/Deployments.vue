@@ -1,14 +1,25 @@
 <script setup>
 import AcceptancePanel from '../components/domain/AcceptancePanel.vue'
 import PageHeader from "../components/ui/PageHeader.vue"
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 import { delay } from '../app/request-scope'
 import JobActivity from '../components/domain/JobActivity.vue'
+import DataTable from '../components/ui/DataTable.vue'
+import StatePanel from '../components/ui/StatePanel.vue'
+import StatusBadge from '../components/ui/StatusBadge.vue'
 
 const props = defineProps({ projectId: Number, user: Object, projectRole: String })
+const route = useRoute()
 const runs = ref([])
+const filters = reactive({ state: '', mode: '' })
+const currentPage = ref(1)
+const total = ref(0)
+const loading = ref(false)
+const limit = 20
+let listRequest = 0
+const canOperate = computed(() => ['delivery', 'engineer', 'admin'].includes(props.projectRole))
 const detail = ref(null)
 const error = ref('')
 const events = ref([])
@@ -18,13 +29,20 @@ const reportInfo = ref(null)
 const streamNotice = ref('')
 const activeJob = ref(null)
 
-async function load() {
+async function load(target = currentPage.value) {
+  const request = ++listRequest
+  loading.value = true
   error.value = ''
   try {
-    const data = await api.deploymentRuns(props.projectId)
-    runs.value = data.items || data
+    const data = await api.deploymentRuns(props.projectId, { ...filters, page: target, page_size: limit })
+    if (request !== listRequest) return
+    runs.value = data.items
+    total.value = data.total
+    currentPage.value = data.page
   } catch (e) {
-    error.value = e.message
+    if (request === listRequest) error.value = e.message
+  } finally {
+    if (request === listRequest) loading.value = false
   }
 }
 
@@ -110,16 +128,18 @@ async function makeReport() {
   }
 }
 
-onMounted(async () => {
-  await load()
-})
-onBeforeUnmount(stopStream)
+onMounted(() => load())
+watch(() => route.query.run, (value) => {
+  const id = Number(value)
+  if (Number.isInteger(id) && id > 0) select({ id })
+}, { immediate: true })
+onBeforeUnmount(() => { listRequest++; stopStream() })
 </script>
 
 <template>
   <div>
     <PageHeader title="部署与检查" description="跟踪真实安装任务，复核自动检查与环境漂移。">
-      <template #actions><button @click="load">刷新</button></template>
+      <template #actions><button @click="load()">刷新</button></template>
     </PageHeader>
     <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
     <p v-if="streamNotice" class="muted" role="status">{{ streamNotice }}</p>
@@ -128,28 +148,46 @@ onBeforeUnmount(stopStream)
       <RouterLink :to="{ name: 'reports', params: { projectId }, query: { report: reportInfo.report_id } }">打开报告 #{{ reportInfo.report_id }}</RouterLink>
     </div>
 
-    <div class="card">
-      <table>
-        <tr><th>ID</th><th>模式</th><th>状态</th><th>漂移</th><th>报告</th><th>操作</th></tr>
+    <section class="surface" aria-labelledby="deployment-list-title">
+      <header class="section-heading"><h2 id="deployment-list-title">部署运行</h2><span class="muted">{{ total }} 条</span></header>
+      <div class="toolbar">
+        <label>执行模式<select v-model="filters.mode" @change="load(1)"><option value="">全部模式</option><option value="docker">Docker</option><option value="native">原生</option></select></label>
+        <label>部署状态<select v-model="filters.state" @change="load(1)"><option value="">全部状态</option>
+          <option v-for="value in ['CREATED', 'QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CHECKS_FAILED', 'CANCELLED', 'UNKNOWN']" :key="value" :value="value">{{ value }}</option>
+        </select></label>
+      </div>
+      <StatePanel v-if="loading" kind="loading" title="正在读取部署运行" />
+      <StatePanel v-else-if="!runs.length" title="暂无匹配的部署运行" />
+      <DataTable v-else label="部署运行列表">
+        <thead><tr><th scope="col">运行</th><th scope="col">模式</th><th scope="col">状态</th><th scope="col">漂移</th><th scope="col">沙箱</th></tr></thead>
+        <tbody>
         <tr v-for="r in runs" :key="r.id">
-          <td>{{ r.id }}</td>
+          <td><RouterLink :to="{ query: { run: r.id } }">运行 #{{ r.id }}</RouterLink></td>
           <td>{{ r.mode }}</td>
-          <td><span class="badge" :class="r.state">{{ r.state }}</span></td>
-          <td><span class="badge" :class="(r.drift || {}).status">{{ (r.drift || {}).status }}</span></td>
-          <td>{{ r.report_id || '-' }}</td>
-          <td><button @click="select(r)">查看</button></td>
+          <td><StatusBadge :status="r.state" /></td>
+          <td><StatusBadge v-if="r.drift?.status" :status="r.drift.status" /><span v-else class="muted">—</span></td>
+          <td><RouterLink :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: r.sandbox_id } }">沙箱 #{{ r.sandbox_id }}</RouterLink></td>
         </tr>
-      </table>
-      <p v-if="!runs.length" class="muted">暂无部署运行</p>
-    </div>
+        </tbody>
+      </DataTable>
+      <nav v-if="total > limit" class="pagination" aria-label="部署分页">
+        <button :disabled="loading || currentPage === 1" @click="load(currentPage - 1)">上一页</button>
+        <span>第 {{ currentPage }} / {{ Math.ceil(total / limit) }} 页</span>
+        <button :disabled="loading || currentPage * limit >= total" @click="load(currentPage + 1)">下一页</button>
+      </nav>
+    </section>
 
     <div v-if="detail" class="card">
       <div class="row" style="justify-content: space-between">
         <h3>运行 #{{ detail.id }} · {{ detail.mode }}</h3>
-        <div class="row">
+        <div v-if="canOperate" class="row">
           <button :disabled="busy" @click="rerun">重新执行检查</button>
           <button :disabled="busy" @click="makeReport">生成报告</button>
         </div>
+      </div>
+      <div class="row">
+        <RouterLink v-if="detail.validation_task_id" :to="{ name: 'validation-task', params: { projectId, taskId: detail.validation_task_id }, query: { attempt: detail.validation_attempt_id } }">验证任务 #{{ detail.validation_task_id }}</RouterLink>
+        <RouterLink :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: detail.sandbox_id } }">沙箱 #{{ detail.sandbox_id }}</RouterLink>
       </div>
       <p>
         状态 <span class="badge" :class="detail.state">{{ detail.state }}</span>
@@ -186,7 +224,7 @@ onBeforeUnmount(stopStream)
 
       <h4>人工验收</h4>
       <AcceptancePanel :project-id="projectId" :run="detail"
-        :editable="['delivery', 'engineer', 'admin'].includes(user?.role) && ['delivery', 'engineer', 'admin'].includes(projectRole)"
+        :editable="canOperate"
         @updated="reloadDetail" />
       <h4>漂移明细</h4>
       <pre v-if="detail.drift">{{ JSON.stringify(detail.drift, null, 2) }}</pre>

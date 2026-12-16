@@ -1,6 +1,6 @@
 """Database regression for task idempotency, asset bindings, and stale revisions."""
 from app.db import SessionLocal
-from app.models import Artifact, Customer, EnvironmentProfile, EnvironmentSnapshot, utcnow
+from app.models import Artifact, Customer, DeploymentRun, EnvironmentProfile, EnvironmentSnapshot, Report, Sandbox, ValidationAttempt, utcnow
 
 
 def test_validation_revisions_bind_project_assets_and_reject_stale_requests(client, auth, project_id):
@@ -20,6 +20,7 @@ def test_validation_revisions_bind_project_assets_and_reject_stale_requests(clie
         customer = Customer(project_id=project_id, name="workflow-fixture")
         session.add(customer)
         session.flush()
+        customer_id = customer.id
         profile = EnvironmentProfile(project_id=project_id, customer_id=customer.id, host_alias="workflow-fixture")
         session.add(profile)
         session.flush()
@@ -64,3 +65,27 @@ def test_validation_revisions_bind_project_assets_and_reject_stale_requests(clie
         **precheck, "snapshot_id": snapshot_id + 1, "validation_attempt_id": second.json()["id"],
     })
     assert mismatch.status_code == 409 and mismatch.json()["error_code"] == "ATTEMPT_BINDING_MISMATCH"
+    with SessionLocal() as session:
+        sandbox = Sandbox(project_id=project_id, name="traceability-fixture")
+        session.add(sandbox)
+        session.flush()
+        run = DeploymentRun(project_id=project_id, sandbox_id=sandbox.id, product_version_id=version_id,
+                            artifact_id=artifact_id, recipe_id=recipe_id, snapshot_id=snapshot_id,
+                            mode="native", state="SUCCEEDED")
+        session.add(run)
+        session.flush()
+        attempt = session.get(ValidationAttempt, second.json()["id"])
+        attempt.deployment_run_id = run.id
+        report = Report(project_id=project_id, deployment_run_id=run.id, verdict="INCOMPLETE")
+        session.add(report)
+        session.flush()
+        run_id, report_id = run.id, report.id
+        session.commit()
+    detail = client.get(f"{root}/deployment-runs/{run_id}", headers=auth).json()
+    assert detail["validation_task_id"] == task_id and detail["validation_attempt_id"] == second.json()["id"]
+    archive = client.get(f"{root}/reports/{report_id}", headers=auth).json()
+    assert archive["validation_task_id"] == task_id and archive["revisions"][0]["id"] == report_id
+    listed = client.get(f"{root}/reports", params={
+        "customer_id": customer_id, "product_id": product["id"], "version_id": version_id, "verdict": "INCOMPLETE",
+    }, headers=auth).json()
+    assert listed["total"] == 1 and listed["items"][0]["id"] == report_id

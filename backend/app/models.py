@@ -64,6 +64,7 @@ class Project(Base, TimestampMixin):
     description: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    sandbox_quota: Mapped[dict[str, int]] = mapped_column(JSONB, default=dict, nullable=False)
 
 
 class ProjectMember(Base, TimestampMixin):

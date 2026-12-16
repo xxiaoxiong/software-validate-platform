@@ -1,14 +1,18 @@
 # 第二轮支持与证据范围
 
-|平台与组合|已有本轮证据|待完成的部分|
-|---|---|---|
-|Windows 11 + Docker Desktop/WSL2|Chrome 三分辨率、新工作台、真实 PostgreSQL 和 Worker|Firefox 与 Edge、完整浏览器缩放、平台长期观测|
-|AMD64 Ubuntu 22.04 KVM|启动、SSH、采集、PTY、清理、时区和 vm.swappiness 配置与重启复核|验证所有配置适配器、独立物理机、客户镜像|
-|AMD64 Ubuntu 24.04 KVM|镜像已在本机登记，V1 历史证据在单独归档|本轮系统与适配器全组合复测|
-|ARM64 TCG|V1 仅在隔离外层跑完诊断路径|本轮隔离及新流程复测，限定可信制品|
-|Docker Compose 样例|已有 V1 nginx 证据|本轮完整样例回归及公司多容器制品|
-|原生 Python/SQLite 样例|本轮从验证任务创建 Guest，部署后从预览实际写入并刷新|最终完整签验和报告复测，以当前索引为准|
-|国产 Linux、真实 ARM/KVM、RPM 和客户硬件|外部材料未提供|合法镜像、型号、授权节点和产品版本|
-|实际客户产品签验|外部材料未提供|两类交付包、对应契约、脱敏报告及指定验收人员|
+当前工程环境为 Windows 11、Docker Desktop/WSL2、PostgreSQL 16 以及授权的 libvirt/KVM 执行节点。三种桌面尺寸通过实际 Chrome 操作。源镜像、运行记录与下载摘要保存在项目的可审查证据目录。
 
-版本根据真实构建、在线节点与镜像证据标记。V1 两个 Ubuntu 干净控制面离线部署、ARM64 和双部署证据保留，未直接计入 V2 验收。[本轮证据](TEST_EVIDENCE.md)
+|系统与后端|启动与复采|配置与执行|范围|
+|---|---|---|---|
+|Ubuntu 22.04.5，AMD64 KVM|核验镜像 SHA-256、启动、固定 SSH 身份、采集快照和清理，内核 5.15.0-208-generic|x86-64-v2/v3 CPU 指令实测。时区及 vm.swappiness 重启后保持。原生与 Docker 独立 Guest 样例|本机授权 KVM 节点。[镜像校验](../../artifacts/v2/test-evidence/browser-image.json) · [CPU](../../artifacts/v2/test-evidence/cpu-baselines.json)|
+|Ubuntu 24.04.5，AMD64 KVM|真实启动及复采，内核 6.8.0-155-generic。干净控制面离线安装、重启和实际 Chrome 共 29 项通过|实测迁移头 2ab7f360c239、备份恢复、替换端口、十个入口与实际环境导入。样例应用的签验依赖 Ubuntu 22.04 链路|受控虚拟化 Linux。[本轮 Ubuntu 24.04 证据](../../artifacts/v2/test-evidence/clean-linux-noble/result.json)|
+|Ubuntu 22.04.5，ARM64 TCG|独立隔离容器及外层 KVM，内层实测 aarch64 和 5.15.0-208-generic，SSH、采集、启动、停止、重置与清理|受信 Python 样例 HTTP 和实际持久写入通过，始终标记 DEGRADED|功能诊断。物理 ARM、性能与硬件能力仍需独立实测。[隔离诊断](../../artifacts/v2/test-evidence/arm64-tcg/result.json)|
+|国产 Linux、物理 ARM、客户硬件|等待合法镜像、授权节点、CPU/内核与环境采集|等待实际包管理生态与交付适配实测|正式客户范围 BLOCKED|
+
+|交付方式|运行与网络边界|实际签验|
+|---|---|---|
+|离线 Docker Compose|Ubuntu AMD64 KVM 通过离线 Docker 引擎和镜像加载，Nginx 样例的自动检查和受控预览访问通过|工程样例签验 PASS_IN_SCOPE。[报告证据](../../artifacts/v2/test-evidence/browser-docker.json)|
+|原生 Python/SQLite|Ubuntu AMD64 KVM 独立部署，实际浏览器写入计数并刷新保留|工程样例签验 PASS_IN_SCOPE。[报告证据](../../artifacts/v2/test-evidence/browser-validation.json)|
+|实际客户 Docker/原生包|待两类交付包、离线依赖、对应契约与脱敏报告；RPM 与公司多容器生产组合尚需实测|待指定验收人员和真实业务步骤，正式发布 BLOCKED|
+
+干净 Ubuntu 22.04.5 Linux Guest 的控制面离线安装、备份恢复、改端口、重启和 Chrome 复测共 29 项通过。生产目标为独立物理 Linux 节点，部署与授权独立验收。[清洁部署](../../artifacts/v2/test-evidence/clean-linux-browser/result.json) · [复测入口](TEST_EVIDENCE.md)

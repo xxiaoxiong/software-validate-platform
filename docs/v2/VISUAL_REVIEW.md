@@ -8,5 +8,9 @@ Chrome 158 首批浏览器执行包含登录、十个功能入口、环境快照
 |总览|[统计和原始任务数据](../../artifacts/v2/screenshots/before/01-dashboard.jpg)|[资源准备入口与异常定位](../../artifacts/v2/screenshots/after/1440x900/dashboard.jpg)|
 |验证|[九步平铺](../../artifacts/v2/screenshots/before/04-wizard.jpg)|[四阶段、当前工作区与关联对象](../../artifacts/v2/screenshots/after/1440x900/validation-context.jpg)|
 |配方|[产品页只读展示](../../artifacts/v2/screenshots/before/03-product-artifacts.jpg)|[实际创建与编辑为新版本](../../artifacts/v2/screenshots/after/1440x900/recipe-editor.jpg)|
+|部署契约|原产品页输入原始规则|[双列字段、事实字典与固定保存区](../../artifacts/v2/screenshots/after/1440x900/contract-editor.jpg)|
+|兼容性矩阵|运行记录表|[环境×制品矩阵](../../artifacts/v2/screenshots/after/1440x900/compatibility-grid.jpg) · [单元格追溯](../../artifacts/v2/screenshots/after/1440x900/compatibility-cell.jpg)|
+|项目管理|系统管理集中展示|[生效权限与配额](../../artifacts/v2/screenshots/after/1440x900/project-members-quota.jpg) · [查看者权限反馈](../../artifacts/v2/screenshots/after/1440x900/admin-viewer-permission.jpg)|
+|常见问题|同页新增与长字段列表|[独立列表、详情和证据链接](../../artifacts/v2/screenshots/after/1440x900/knowledge-evidence.jpg)|
 
-已目视审查新登录、总览和验证上下文。首批总览中两列卡片被较长失败列表拉齐，空白过多，随后将区块设置为顶部对齐。其他资产详情、复杂长文本、键盘与缩放组合、空态和权限态仍需完整复查。尚未获得指定评审人的确认，未出具 85 分以上的视觉通过结论。
+已目视审查新登录、总览、验证上下文、项目管理、契约和兼容性矩阵等界面。首批总览卡片因失败列表较长产生多余空白，调整为顶部对齐。契约窗口从单列长表单调整为双列，并保持保存区可见。复杂长文本、键盘与缩放组合、所有空态和权限态仍需完整复查。待指定评审人员确认视觉分数。

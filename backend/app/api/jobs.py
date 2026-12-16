@@ -2,19 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
+from starlette.concurrency import run_in_threadpool
 
 from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.db import SessionLocal
 from app.errors import ApiError
-from app.models import DeploymentRun, Job, JobEvent, Sandbox, utcnow
-from app.security import decode_access_token
-from app.models import User
+from app.models import DeploymentRun, Job, JobEvent, Sandbox, User, utcnow
 
 router = APIRouter(tags=["jobs"])
 
@@ -105,77 +105,67 @@ def list_events(
     }
 
 
-def _authenticate_sse(token: str) -> User:
-    try:
-        payload = decode_access_token(token)
-    except Exception as exc:
-        raise ApiError("UNAUTHORIZED", f"访问令牌无效: {exc}", status_code=401) from exc
-    session = SessionLocal()
-    try:
-        user = session.get(User, int(payload["sub"]))
+def _stream_event_batch(job_id: int, user_id: int, seq: int):
+    with SessionLocal() as session:
+        user = session.get(User, user_id)
         if user is None or not user.is_active:
             raise ApiError("UNAUTHORIZED", "账号不存在或已禁用", status_code=401)
-        session.expunge(user)
-        return user
-    finally:
-        session.close()
+        job = session.get(Job, job_id)
+        if job is None:
+            raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
+        ensure_project_access(session, user, job.project_id)
+        rows = session.scalars(select(JobEvent).where(JobEvent.job_id == job_id, JobEvent.seq > seq)
+                               .order_by(JobEvent.seq).limit(200)).all()
+        return job.status, [{"seq": row.seq, "type": row.type, "message": row.message, "payload": row.payload or {}} for row in rows]
 
 
 @router.get("/jobs/{job_id}/stream")
 async def stream_events(
     job_id: int,
     request: Request,
-    token: str = Query(..., description="SSE 无法携带 Header，使用访问令牌"),
+    user: CurrentUser,
+    session: DbSession,
     last_seq: int = Query(default=0, ge=0),
 ) -> StreamingResponse:
-    user = _authenticate_sse(token)
+    job = session.get(Job, job_id)
+    if job is None:
+        raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
+    ensure_project_access(session, user, job.project_id)
+    user_id = user.id
+    session.close()
 
     async def generator():
         seq = last_seq
-        idle = 0.0
-        while True:
+        idle = 0
+        until = time.monotonic() + 90
+        while time.monotonic() < until:
             if await request.is_disconnected():
-                break
-            with SessionLocal() as session:
-                job = session.get(Job, job_id)
-                if job is None:
-                    yield "event: error\ndata: " + json.dumps({"error_code": "NOT_FOUND"}) + "\n\n"
-                    break
-                if job.project_id not in _project_ids(session, user):
-                    yield "event: error\ndata: " + json.dumps({"error_code": "FORBIDDEN"}) + "\n\n"
-                    break
-                rows = session.scalars(
-                    select(JobEvent).where(JobEvent.job_id == job_id, JobEvent.seq > seq).order_by(JobEvent.seq).limit(200)
-                ).all()
-                status = job.status
-            for e in rows:
-                seq = e.seq
-                data = {"seq": e.seq, "type": e.type, "message": e.message, "payload": e.payload or {}}
-                yield f"event: job-event\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-            if status in TERMINAL and not rows:
+                return
+            try:
+                status, events = await run_in_threadpool(_stream_event_batch, job_id, user_id, seq)
+            except ApiError as exc:
+                yield "event: error\ndata: " + json.dumps({"error_code": exc.error_code}) + "\n\n"
+                return
+            for event in events:
+                seq = event["seq"]
+                yield f"id: {seq}\nevent: job-event\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+            if status in TERMINAL and not events:
                 yield f"event: end\ndata: {json.dumps({'status': status, 'last_seq': seq})}\n\n"
-                break
-            if not rows:
-                idle += 1.0
+                return
+            if not events:
+                idle += 1
                 if idle % 15 == 0:
                     yield ": heartbeat\n\n"
             else:
-                idle = 0.0
+                idle = 0
             await asyncio.sleep(1.0)
+        yield f"event: reconnect\ndata: {json.dumps({'last_seq': seq})}\n\n"
 
     return StreamingResponse(
         generator(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
-
-
-def _project_ids(session, user: User) -> set[int]:
-    from app.models import Project, ProjectMember
-
-    if user.role == "admin":
-        return set(session.scalars(select(Project.id)).all())
-    return set(session.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id == user.id)).all())
 
 
 @router.post("/jobs/{job_id}/cancel")

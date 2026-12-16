@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/p8"))
 if len(sys.argv) == 1:
     sys.argv.append(str(ROOT / "artifacts/test-evidence/p4-tcg-arm64"))
-from at14_clean_guest_deploy import API, EVID, Guest, log, save, wait_job  # noqa: E402
+from at14_clean_guest_deploy import API, EVID, OFFLINE_DIR, Guest, log, save, wait_job  # noqa: E402
 
 project = int(os.environ["VVP_PROJECT_ID"])
 client = httpx.Client(timeout=90, base_url=API+"/", trust_env=False)
@@ -41,7 +41,7 @@ try:
     log("Uploading verified offline assets")
     assets = ROOT / "artifacts"
     for name in ("platform-images.tar", "platform-bundle.tar.gz", "offline-deploy.sh", "SHA256SUMS"):
-        guest.upload(folder, assets / "offline" / name)
+        guest.upload(folder, OFFLINE_DIR / name)
     image = assets / "images/jammy-server-cloudimg-arm64.img"
     with image.open("rb") as src:
         arm_hash = hashlib.file_digest(src, "sha256").hexdigest()

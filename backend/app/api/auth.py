@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -124,7 +124,6 @@ def update_user(
     payload: dict[str, Any],
     user: CurrentUser,
     session: DbSession,
-    page_size: int = Query(default=50, ge=1, le=200),
 ) -> UserOut:
     require_admin(user)
     target = session.get(User, user_id)
@@ -138,6 +137,8 @@ def update_user(
         raise ApiError("INVALID_FIELD", "非法角色", status_code=400)
     if "is_active" in payload and not isinstance(payload["is_active"], bool):
         raise ApiError("INVALID_FIELD", "is_active 必须为布尔值", status_code=400)
+    if target.id == user.id and (payload.get("is_active") is False or payload.get("role", "admin") != "admin"):
+        raise ApiError("ADMIN_SELF_UPDATE", "管理员无法停用或降级当前账号", status_code=409)
     for key, value in payload.items():
         setattr(target, key, value)
     record_audit(session, action="user.update", user=user, object_type="user", object_id=target.id, detail=payload)

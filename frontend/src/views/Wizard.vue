@@ -585,6 +585,7 @@ async function restore() {
     let view = null
     try { view = JSON.parse(sessionStorage.getItem(storeKey()) || 'null') } catch { /* use server stage */ }
     activeStep.value = view?.attemptId === current.id && Number.isInteger(view.step) && view.step >= 1 && view.step <= 9 ? view.step : suggested
+    if (Number(route.query.attempt) === current.id && route.query.stage === 'acceptance' && deployRun.value) activeStep.value = 8
   } catch (failure) {
     if (failure.name !== 'AbortError') error.value = '恢复验证任务失败：' + failure.message
   }
@@ -1010,10 +1011,11 @@ onMounted(async () => {
           <div v-if="attempt"><dt>当前尝试</dt><dd>v{{ attempt.revision }}</dd></div>
           <div v-if="reportInfo"><dt>报告</dt><dd><RouterLink :to="{ name: 'reports', params: { projectId }, query: { report: reportInfo.report_id } }">#{{ reportInfo.report_id }}</RouterLink></dd></div>
         </dl>
-        <details v-if="task?.attempts.length" class="validation-history">
+        <details v-if="task?.attempts.length" class="validation-history" :open="Boolean(route.query.attempt)">
           <summary>尝试历史（{{ task.attempts.length }}）</summary>
-          <ul><li v-for="row in task.attempts" :key="row.id">
+          <ul><li v-for="row in task.attempts" :key="row.id" :aria-current="Number(route.query.attempt) === row.id ? 'true' : undefined">
             <span>v{{ row.revision }} · {{ row.binding.version_name }}</span>
+            <RouterLink v-if="row.deployment_run_id" :to="{ name: 'deployments', params: { projectId }, query: { run: row.deployment_run_id } }">部署 #{{ row.deployment_run_id }}</RouterLink>
             <RouterLink v-if="row.report_id" :to="{ name: 'reports', params: { projectId }, query: { report: row.report_id } }">报告 #{{ row.report_id }}</RouterLink>
           </li></ul>
         </details>

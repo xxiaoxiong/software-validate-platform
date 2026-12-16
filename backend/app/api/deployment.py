@@ -6,11 +6,12 @@ from typing import Any
 from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
+from sqlalchemy.orm import defer
 
 from app.acceptance import ChecklistCreate, acceptance_coverage, checklist_out, latest_acceptance, latest_checklist, validate_checklist
 from app.audit import record_audit
-from app.deps import CurrentUser, DbSession, ensure_project_access
+from app.deps import CurrentUser, DbSession, ensure_project_access, ensure_project_capability
 from app.errors import ApiError
 from app.jobs.queue import enqueue
 from app.models import (
@@ -19,14 +20,19 @@ from app.models import (
     Artifact,
     CheckRun,
     CompatibilityRun,
+    Customer,
     DeploymentContractVersion,
     DeploymentRecipe,
     DeploymentRun,
+    EnvironmentProfile,
+    EnvironmentSnapshot,
     Product,
     ProductVersion,
     Report,
     ReproductionPlan,
     Sandbox,
+    ValidationAttempt,
+    ValidationTask,
     utcnow,
 )
 from app.storage.local import storage
@@ -66,6 +72,14 @@ def _checklist_version(session: DbSession, project_id: int, version_id: int, *, 
     product = session.get(Product, version.product_id) if version else None
     if not product or product.project_id != project_id:
         raise ApiError("NOT_FOUND", "产品版本不存在", status_code=404)
+
+
+def _validation_origin(session: DbSession, project_id: int, run_id: int | None):
+    if run_id is None:
+        return None
+    return session.execute(select(ValidationAttempt.task_id, ValidationAttempt.id)
+                           .join(ValidationTask, ValidationTask.id == ValidationAttempt.task_id)
+                           .where(ValidationTask.project_id == project_id, ValidationAttempt.deployment_run_id == run_id)).first()
 
 
 @router.get("/projects/{project_id}/product-versions/{version_id}/acceptance-checklists")
@@ -269,14 +283,19 @@ def list_deployment_runs(
     session: DbSession,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    state: str = Query(default="", max_length=24),
+    mode: str = Query(default="", pattern=r"^(native|docker|)$"),
 ) -> dict:
     ensure_project_access(session, user, project_id)
-    total = session.scalar(
-        select(func.count(DeploymentRun.id)).where(DeploymentRun.project_id == project_id)
-    ) or 0
+    scope = [DeploymentRun.project_id == project_id]
+    if state:
+        scope.append(DeploymentRun.state == state)
+    if mode:
+        scope.append(DeploymentRun.mode == mode)
+    total = session.scalar(select(func.count(DeploymentRun.id)).where(*scope)) or 0
     rows = session.scalars(
         select(DeploymentRun)
-        .where(DeploymentRun.project_id == project_id)
+        .where(*scope)
         .order_by(DeploymentRun.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
@@ -291,6 +310,9 @@ def get_deployment_run(project_id: int, run_id: int, user: CurrentUser, session:
     if run is None or run.project_id != project_id:
         raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
     data = run_to_dict(run, include_steps=True)
+    link = _validation_origin(session, project_id, run.id)
+    if link:
+        data["validation_task_id"], data["validation_attempt_id"] = link
     checks = session.scalars(
         select(CheckRun).where(CheckRun.deployment_run_id == run_id).order_by(CheckRun.id.desc())
     ).all()
@@ -366,7 +388,7 @@ def trigger_checks(project_id: int, run_id: int, user: CurrentUser, session: DbS
 def submit_acceptance(
     project_id: int, run_id: int, payload: AcceptanceSubmit, user: CurrentUser, session: DbSession
 ) -> dict:
-    ensure_project_access(session, user, project_id, "delivery")
+    ensure_project_capability(session, user, project_id, "acceptance.sign" if payload.sign else "acceptance.record")
     run = session.get(DeploymentRun, run_id, with_for_update=True)
     if run is None or run.project_id != project_id:
         raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
@@ -425,7 +447,7 @@ def submit_acceptance(
 
 @router.post("/projects/{project_id}/deployment-runs/{run_id}/reports", status_code=201)
 def create_report(project_id: int, run_id: int, user: CurrentUser, session: DbSession) -> dict:
-    ensure_project_access(session, user, project_id, "delivery")
+    ensure_project_capability(session, user, project_id, "report.publish")
     run = session.get(DeploymentRun, run_id)
     if run is None or run.project_id != project_id:
         raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
@@ -447,17 +469,32 @@ def create_report(project_id: int, run_id: int, user: CurrentUser, session: DbSe
 
 @router.get("/projects/{project_id}/reports")
 def list_reports(
-    project_id: int, user: CurrentUser, session: DbSession, page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100)
+    project_id: int, user: CurrentUser, session: DbSession, page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),
+    customer_id: int | None = Query(default=None, ge=1), product_id: int | None = Query(default=None, ge=1),
+    version_id: int | None = Query(default=None, ge=1), verdict: str = Query(default="", max_length=24),
 ) -> dict:
     ensure_project_access(session, user, project_id)
-    total = session.scalar(select(func.count(Report.id)).where(Report.project_id == project_id)) or 0
-    rows = session.scalars(
-        select(Report)
+    scoped = (
+        select(Report, Customer.name, Product.name, ProductVersion.version)
+        .outerjoin(DeploymentRun, and_(DeploymentRun.id == Report.deployment_run_id, DeploymentRun.project_id == project_id))
+        .outerjoin(EnvironmentSnapshot, and_(EnvironmentSnapshot.id == DeploymentRun.snapshot_id, EnvironmentSnapshot.project_id == project_id))
+        .outerjoin(EnvironmentProfile, and_(EnvironmentProfile.id == EnvironmentSnapshot.profile_id, EnvironmentProfile.project_id == project_id))
+        .outerjoin(Customer, and_(Customer.id == EnvironmentProfile.customer_id, Customer.project_id == project_id))
+        .outerjoin(ProductVersion, ProductVersion.id == DeploymentRun.product_version_id)
+        .outerjoin(Product, and_(Product.id == ProductVersion.product_id, Product.project_id == project_id))
         .where(Report.project_id == project_id)
-        .order_by(Report.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    ).all()
+    )
+    if customer_id is not None:
+        scoped = scoped.where(Customer.id == customer_id)
+    if product_id is not None:
+        scoped = scoped.where(Product.id == product_id)
+    if version_id is not None:
+        scoped = scoped.where(ProductVersion.id == version_id, Product.id.is_not(None))
+    if verdict:
+        scoped = scoped.where(Report.verdict == verdict)
+    total = session.scalar(select(func.count()).select_from(scoped.with_only_columns(Report.id).subquery())) or 0
+    rows = session.execute(scoped.options(defer(Report.content)).order_by(Report.id.desc())
+                           .offset((page - 1) * page_size).limit(page_size)).all()
     return {
         "items": [
             {
@@ -466,9 +503,12 @@ def list_reports(
                 "version": r.version,
                 "verdict": r.verdict,
                 "deployment_run_id": r.deployment_run_id,
+                "customer": customer,
+                "product": product,
+                "product_version": version,
                 "created_at": r.created_at.isoformat(),
             }
-            for r in rows
+            for r, customer, product, version in rows
         ],
         "total": total,
         "page": page,
@@ -482,6 +522,10 @@ def get_report(project_id: int, report_id: int, user: CurrentUser, session: DbSe
     report = session.get(Report, report_id)
     if report is None or report.project_id != project_id:
         raise ApiError("NOT_FOUND", "报告不存在", status_code=404)
+    attempt = _validation_origin(session, project_id, report.deployment_run_id)
+    revisions = session.execute(select(Report.id, Report.version, Report.verdict).where(
+        Report.project_id == project_id, Report.deployment_run_id == report.deployment_run_id,
+    ).order_by(Report.version.desc())).all() if report.deployment_run_id else []
     return {
         "id": report.id,
         "title": report.title,
@@ -490,6 +534,10 @@ def get_report(project_id: int, report_id: int, user: CurrentUser, session: DbSe
         "content": report.content,
         "sha256": report.sha256,
         "created_at": report.created_at.isoformat(),
+        "deployment_run_id": report.deployment_run_id,
+        "validation_task_id": attempt.task_id if attempt else None,
+        "validation_attempt_id": attempt.id if attempt else None,
+        "revisions": [{"id": row.id, "version": row.version, "verdict": row.verdict} for row in revisions],
     }
 
 

@@ -7,7 +7,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.audit import record_audit
-from app.deps import CurrentUser, DbSession, ensure_project_access, require_admin
+from app.deps import (
+    CurrentUser,
+    DbSession,
+    effective_member_role,
+    ensure_project_access,
+    ensure_project_capability,
+    project_role,
+    require_admin,
+)
 from app.errors import ApiError
 from app.models import Project, ProjectMember, User
 
@@ -53,9 +61,9 @@ def list_projects(user: CurrentUser, session: DbSession) -> list[ProjectOut]:
     members = session.scalars(select(ProjectMember).where(ProjectMember.user_id == user.id)).all()
     role_by_project = {m.project_id: m.role for m in members}
     projects = session.scalars(
-        select(Project).where(Project.id.in_(list(role_by_project) or [-1])).order_by(Project.id)
+        select(Project).where(Project.id.in_(list(role_by_project) or [-1]), Project.archived.is_(False)).order_by(Project.id)
     ).all()
-    return [ProjectOut.of(p, role_by_project[p.id]) for p in projects]
+    return [ProjectOut.of(p, effective_member_role(user.role, role_by_project[p.id])) for p in projects]
 
 
 @router.post("/projects", response_model=ProjectOut, status_code=201)
@@ -75,8 +83,6 @@ def create_project(payload: ProjectCreate, user: CurrentUser, session: DbSession
 @router.get("/projects/{project_id}", response_model=ProjectOut)
 def get_project_detail(project_id: int, user: CurrentUser, session: DbSession) -> ProjectOut:
     project = ensure_project_access(session, user, project_id)
-    from app.deps import project_role
-
     return ProjectOut.of(project, project_role(session, user, project_id) or "viewer")
 
 
@@ -94,8 +100,6 @@ def update_project(project_id: int, payload: dict[str, Any], user: CurrentUser, 
         project.archived = bool(payload["archived"])
     record_audit(session, action="project.update", user=user, project_id=project_id, object_type="project", object_id=project_id, detail=payload)
     session.commit()
-    from app.deps import project_role
-
     return ProjectOut.of(project, project_role(session, user, project_id) or "viewer")
 
 
@@ -106,14 +110,15 @@ def list_members(project_id: int, user: CurrentUser, session: DbSession) -> list
         select(ProjectMember, User).join(User, User.id == ProjectMember.user_id).where(ProjectMember.project_id == project_id)
     ).all()
     return [
-        {"id": m.id, "user_id": u.id, "username": u.username, "display_name": u.display_name, "role": m.role}
+        {"id": m.id, "user_id": u.id, "username": u.username, "display_name": u.display_name, "role": m.role,
+         "effective_role": "admin" if u.role == "admin" else effective_member_role(u.role, m.role)}
         for m, u in rows
     ]
 
 
 @router.post("/projects/{project_id}/members", status_code=201)
 def add_member(project_id: int, payload: MemberAdd, user: CurrentUser, session: DbSession) -> dict[str, Any]:
-    ensure_project_access(session, user, project_id, "engineer")
+    ensure_project_capability(session, user, project_id, "project.members")
     target = session.get(User, payload.user_id)
     if target is None:
         raise ApiError("NOT_FOUND", "用户不存在", status_code=404)
@@ -141,7 +146,7 @@ def add_member(project_id: int, payload: MemberAdd, user: CurrentUser, session: 
 
 @router.delete("/projects/{project_id}/members/{user_id}", status_code=204)
 def remove_member(project_id: int, user_id: int, user: CurrentUser, session: DbSession) -> Response:
-    ensure_project_access(session, user, project_id, "engineer")
+    ensure_project_capability(session, user, project_id, "project.members")
     member = session.scalar(
         select(ProjectMember).where(ProjectMember.project_id == project_id, ProjectMember.user_id == user_id)
     )

@@ -9,14 +9,23 @@
 |真实资产准备|scripts/v2/browser_assets.py|test-evidence/browser-assets.json，真实采集报告、契约草稿编辑与发布摘要、版本及配方历史|
 |系统镜像实测|scripts/v2/browser_image.py|test-evidence/browser-image.json，任务 134 在节点 1 校验实际镜像摘要、启动 Ubuntu KVM、实测快照 77 并清理|
 |真实 KVM 与 PTY|scripts/v2/browser_guest.py|test-evidence/browser-guest.json，实际域、交互输出、切页清理和撤销删除断言|
+|验证证据界面|scripts/v2/browser_evidence_views.py|test-evidence/browser-evidence-views.json。实际矩阵单元格、未知组合，问题记录写入、编辑、复制和证据跳转|
+|项目角色与配额|scripts/v2/browser_admin.py|test-evidence/browser-admin.json。管理员与三个不同项目角色通过 Chrome 实测，临时账号停用，项目沙箱 0 配额在实际 Worker 准入时拒绝并清理|
 |大文件分片|scripts/v2/browser_transfer.py、scripts/v2/browser_transfer.py 5|test-evidence/browser-transfer.json、browser-transfer-5gib.json。1 GiB 与 5 GiB 随机数据暂停、刷新、续传及流式下载校验|
 |Guest 文件往返|scripts/v2/guest_transfer.py|test-evidence/guest-transfer.json，1 GiB 从制品库复制入 Guest，再经 SFTP 流式下载。双方摘要一致；写入 7.42 秒，下载 225.06 秒，已清理 Guest|
+|Guest 大文件读优化|scripts/v2/guest_transfer.py 5|test-evidence/guest-transfer-5gib.json。512 KiB 有界读取及最多 16 个并行块请求；5 GiB 写入 37.08 秒，下载 255.56 秒，摘要一致，Guest 已清理|
 |Guest 配置实测|scripts/v2/guest_profile.py|test-evidence/guest-system-profile.json，目标/应用/测量/重启/清理|
+|同架构 CPU 基线|scripts/v2/cpu_baselines.py|test-evidence/cpu-baselines.json。V2 实际规划 v2/v3，执行 AVX2 与 AES，两个独立 Guest 中分别采集真实快照并清理|
+|隔离跨架构诊断|scripts/p4/tcg_platform.py|test-evidence/arm64-tcg。实测独立隔离容器无默认路由、真实 ARM64 Guest 应用写入、生命周期与清理，维持 DEGRADED|
 |真实原生部署|scripts/v2/browser_validation.py|test-evidence/browser-validation.json，任务 5，Guest 60，浏览器写入后刷新保留，必测签验、报告 5 的 HTML 下载摘要与清理均通过|
 |真实 Docker 部署|scripts/v2/browser_validation.py docker|test-evidence/browser-docker.json，任务 4，Guest 59，离线 Compose 启动、浏览器访问 Nginx、必测签验、报告 4 的 HTML 下载摘要与清理均通过|
+|原生故障与重验|scripts/v2/validation_recovery.py|test-evidence/validation-recovery.json。任务 8 的第一个 Guest 服务真实退出并保留 FAILED 报告。第二个 Guest 使用相同摘要和修正配方实际部署成功，报告保持 INCOMPLETE，旧版本重放返回 409|
 |源码检查|scripts/ci/local.ps1 的 Check、npm run typecheck|test-evidence/current-ci.log、current-typecheck.log、current-frontend-build.log|
 |迁移与运行|Compose 专用栈上构建并重启 backend 与 worker|test-evidence/current-local-compose.log，数据库迁移增量已执行|
 |真实升级回滚|scripts/p7/upgrade_rollback_evidence.py，环境参数 VVP_DRILL_EXPECTED_HEAD=f1a84ce30d7b|test-evidence/upgrade/result.json。独立栈由 d4e6f8a1b2c3 升至 f1a84ce30d7b，回退旧镜像并恢复升级前快照，14 项通过|
+|干净 Ubuntu 离线部署|scripts/p8/at14_clean_guest_deploy.py 配合 scripts/v2/browser_clean_linux.py|test-evidence/clean-linux-browser/result.json，Ubuntu 22.04.5 虚拟主机 29/29，复启后 Chrome 登录、十功能入口、真实快照导入 95 项事实。演练使用独立 KVM Guest|
+|节点并发|scripts/p7/concurrency_capacity.py|test-evidence/concurrency/result.json，1/2/4 沙箱约 36/62/129 秒。5 个 2 vCPU 沙箱提交时 4 个启动，第 5 个据 8 vCPU 配额拒绝。节点统计按任务结束取样|
+|离线发行清单|scripts/p8/package_offline.py 与 scripts/v2/release_inventory.py|test-evidence/offline-inventory.json。依据归档 manifest 校验 3 个镜像 ID、43 个 Python 运行包、30 个前端运行包、Go 二进制构建元数据及 3 个发行组件摘要|
 |强制验收索引|scripts/v2/acceptance_index.py|artifacts/v2/acceptance-index.json。0 全部通过，1 有失败，2 未完成或有明确阻塞。历史 AT 结果不计本轮回归通过|
 
 ## 保留的失败
@@ -25,5 +34,7 @@
 - PTY 首轮请求已返回真实 Guest 输出，测试直接匹配控制字符中的换行失败。校验改为按终端控制序列还原可见字符。
 - 1 GiB 首轮收到全部分片，二进制分析把 NUL 字节写入 PostgreSQL JSONB，归档事务无法提交。修复后二进制不保留文本预览，文件入库前保留暂存链接，新轮按真实摘要复核。
 - 验证工作区首次恢复时阶段切换过早可用，修复后恢复期间暂停阶段切换。两次尝试的虚机均清理，过程证据保留。
+- 首轮干净部署执行时关闭了浏览器段，记录 27/28。下一轮现场转发真实网关并补跑浏览器，验收 29/29。[初轮](../../artifacts/v2/test-evidence/clean-linux/result.json) · [复测](../../artifacts/v2/test-evidence/clean-linux-browser/result.json)
+- 初轮稳定性实验在十次成功循环后，因与其他授权实验共用 8192 MiB 节点配额，第十一次任务 #175 正确报 `CAPACITY_EXCEEDED`，清理任务 #176 成功。该批不计连续两小时通过。[时间线](../../artifacts/v2/test-evidence/kvm-soak.log)
 
 本文件中的浏览器通过范围具体到列出的场景。完整 V2-01～19 与 V1 回归状态以 [逐项进度](PROGRESS.md) 为准。

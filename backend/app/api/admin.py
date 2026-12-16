@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import Header
 from fastapi import APIRouter, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from app.audit import record_audit
@@ -26,6 +26,7 @@ from app.models import (
     Job,
     PreviewSession,
     Product,
+    ProductVersion,
     Project,
     ProjectMember,
     Report,
@@ -46,6 +47,19 @@ class NodeCreate(BaseModel):
     relay_host: str = Field(default="", max_length=253, pattern=r"^([a-zA-Z0-9][a-zA-Z0-9.-]*)?$")
     agent_token: str = Field(default="", max_length=256, description="节点侧 Agent Bearer token（tcp:// 必填）")
     notes: str = ""
+
+
+class NodeAdmission(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+
+
+class ProjectSandboxQuota(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    count: int | None = Field(default=None, ge=0, le=10000)
+    vcpu: int | None = Field(default=None, ge=0, le=1_000_000)
+    memory_mb: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    disk_gb: int | None = Field(default=None, ge=0, le=1_000_000_000)
 
 
 @router.get("/dashboard")
@@ -230,6 +244,20 @@ def sync_node(node_id: int, user: CurrentUser, session: DbSession) -> dict:
     return _node_to_dict(node)
 
 
+@router.patch("/execution-nodes/{node_id}/admission")
+def update_node_admission(node_id: int, payload: NodeAdmission, user: CurrentUser, session: DbSession) -> dict:
+    require_admin(user)
+    node = session.get(ExecutionNode, node_id, with_for_update=True)
+    if node is None:
+        raise ApiError("NOT_FOUND", "执行节点不存在", status_code=404)
+    if node.enabled != payload.enabled:
+        node.enabled = payload.enabled
+        record_audit(session, action="node.admission", user=user, object_type="execution_node", object_id=node.id,
+                     detail={"enabled": node.enabled})
+    session.commit()
+    return _node_to_dict(node)
+
+
 @router.post("/execution-nodes/{node_id}/reconcile", status_code=202)
 def reconcile(node_id: int, user: CurrentUser, session: DbSession) -> dict:
     require_admin(user)
@@ -252,7 +280,7 @@ def reconcile(node_id: int, user: CurrentUser, session: DbSession) -> dict:
 
 @router.get("/projects/{project_id}/resources")
 def project_resources(project_id: int, user: CurrentUser, session: DbSession) -> dict:
-    ensure_project_access(session, user, project_id)
+    project = ensure_project_access(session, user, project_id)
     rows = session.execute(
         select(Reservation.state, func.count(Reservation.id), func.coalesce(func.sum(Reservation.vcpu), 0), func.coalesce(func.sum(Reservation.memory_mb), 0), func.coalesce(func.sum(Reservation.disk_gb), 0))
         .where(Reservation.project_id == project_id)
@@ -260,6 +288,7 @@ def project_resources(project_id: int, user: CurrentUser, session: DbSession) ->
     ).all()
     nodes = session.scalars(select(ExecutionNode).where(ExecutionNode.enabled.is_(True))).all()
     return {
+        "sandbox_quota": project.sandbox_quota,
         "reservations": [
             {"state": r[0], "count": r[1], "vcpu": r[2], "memory_mb": r[3], "disk_gb": r[4]} for r in rows
         ],
@@ -276,6 +305,20 @@ def project_resources(project_id: int, user: CurrentUser, session: DbSession) ->
     }
 
 
+@router.put("/projects/{project_id}/sandbox-quota")
+def update_sandbox_quota(project_id: int, payload: ProjectSandboxQuota, user: CurrentUser, session: DbSession) -> dict:
+    require_admin(user)
+    ensure_project_access(session, user, project_id)
+    project = session.get(Project, project_id, with_for_update=True, populate_existing=True)
+    values = payload.model_dump(exclude_none=True)
+    if project.sandbox_quota != values:
+        record_audit(session, action="project.sandbox_quota", user=user, project_id=project_id, object_type="project",
+                     object_id=project_id, detail={"previous": project.sandbox_quota, "current": values})
+        project.sandbox_quota = values
+    session.commit()
+    return {"sandbox_quota": values}
+
+
 @router.get("/projects/{project_id}/audit-logs")
 def audit_logs(
     project_id: int,
@@ -286,8 +329,11 @@ def audit_logs(
     page_size: int = Query(default=50, ge=1, le=200),
 ) -> dict:
     ensure_project_access(session, user, project_id, "delivery")
-    stmt = select(AuditLog).where((AuditLog.project_id == project_id) | (AuditLog.project_id.is_(None)))
-    count_stmt = select(func.count(AuditLog.id)).where((AuditLog.project_id == project_id) | (AuditLog.project_id.is_(None)))
+    scope = AuditLog.project_id == project_id
+    if user.role == "admin":
+        scope = scope | AuditLog.project_id.is_(None)
+    stmt = select(AuditLog).where(scope)
+    count_stmt = select(func.count(AuditLog.id)).where(scope)
     if action:
         stmt = stmt.where(AuditLog.action == action)
         count_stmt = count_stmt.where(AuditLog.action == action)
@@ -372,19 +418,30 @@ def compatibility_matrix(project_id: int, user: CurrentUser, session: DbSession)
         .where(CompatibilityRun.project_id == project_id)
         .order_by(CompatibilityRun.id.desc())
     ).all()
-    history = session.execute(
+    entries = _compatibility_matrix_entries(session, project_id, rows)
+    return {"entries": entries, "note": "预检和最新部署报告分别列示。未归档的成功部署仍为 INCOMPLETE。"}
+
+
+def _compatibility_matrix_entries(session, project_id, rows, backend_filter=""):
+    if not rows:
+        return []
+    statement = (
         select(ReproductionPlan.run_id, DeploymentRun, Sandbox.backend, Report)
         .join(DeploymentRun, DeploymentRun.plan_id == ReproductionPlan.id)
         .join(Sandbox, DeploymentRun.sandbox_id == Sandbox.id)
         .outerjoin(Report, Report.deployment_run_id == DeploymentRun.id)
         .where(ReproductionPlan.project_id == project_id, DeploymentRun.project_id == project_id,
-               Sandbox.project_id == project_id)
+               Sandbox.project_id == project_id, ReproductionPlan.run_id.in_([run.id for run, _, _ in rows]))
         .order_by(DeploymentRun.id.desc(), Report.version.desc())
-    ).all()
+    )
+    if backend_filter:
+        statement = statement.where(Sandbox.backend == backend_filter)
+    history = session.execute(statement).all()
     deployments = {}
     for run_id, deploy, backend, report in history:
         deployments.setdefault(run_id, {
             "backend": backend, "deployment_id": deploy.id, "deployment_state": deploy.state,
+            "reproduction": (deploy.result or {}).get("repro_status"), "signed": bool(deploy.acceptance_signed_at),
             "report_id": report.id if report else None,
             "verdict": report.verdict if report else ("FAILED" if deploy.state in {"FAILED", "CHECKS_FAILED"} else "INCOMPLETE"),
         })
@@ -395,6 +452,7 @@ def compatibility_matrix(project_id: int, user: CurrentUser, session: DbSession)
             {
                 "compatibility_run_id": run.id,
                 "snapshot_id": snapshot.id,
+                "artifact_id": run.artifact_id,
                 "artifact_sha256": artifact.sha256 if artifact else "",
                 **deployments.get(run.id, {"backend": "", "verdict": "UNVERIFIED"}),
                 "product_version_id": run.product_version_id,
@@ -407,4 +465,73 @@ def compatibility_matrix(project_id: int, user: CurrentUser, session: DbSession)
                 "created_at": run.created_at.isoformat(),
             }
         )
-    return {"entries": entries, "note": "预检和最新部署报告分别列示。未归档的成功部署仍为 INCOMPLETE。"}
+    return entries
+
+
+@router.get("/projects/{project_id}/compatibility-matrix/grid")
+def compatibility_grid(
+    project_id: int, user: CurrentUser, session: DbSession,
+    snapshot_page: int = Query(default=1, ge=1), asset_page: int = Query(default=1, ge=1),
+    os_id: str = Query(default="", max_length=40), arch: str = Query(default="", max_length=40),
+    backend: str = Query(default="", pattern=r"^(kvm|tcg|)$"), version_id: int | None = Query(default=None, ge=1),
+) -> dict:
+    ensure_project_access(session, user, project_id)
+    snapshot_size, asset_size = 8, 4
+    facts = EnvironmentSnapshot.summary["key_facts"]
+    os_column = facts["os.id"]["value"].astext
+    arch_column = facts["cpu.arch"]["value"].astext
+    environment_scope = (EnvironmentSnapshot.project_id == project_id, EnvironmentSnapshot.origin == "customer")
+    environments = select(EnvironmentSnapshot.id, EnvironmentSnapshot.anonymous_host_alias, os_column.label("os"),
+                          arch_column.label("arch")).where(*environment_scope)
+    if os_id:
+        environments = environments.where(os_column == os_id)
+    if arch:
+        environments = environments.where(arch_column == arch)
+    artifacts = (
+        select(Artifact.id, Artifact.name, Artifact.sha256, Artifact.arch, ProductVersion.id.label("version_id"),
+               ProductVersion.version, Product.name.label("product"))
+        .join(ProductVersion, ProductVersion.id == Artifact.product_version_id)
+        .join(Product, Product.id == ProductVersion.product_id)
+        .where(Artifact.project_id == project_id, Product.project_id == project_id)
+    )
+    if version_id:
+        artifacts = artifacts.where(ProductVersion.id == version_id)
+    snapshots_total = session.scalar(select(func.count()).select_from(environments.subquery())) or 0
+    assets_total = session.scalar(select(func.count()).select_from(artifacts.subquery())) or 0
+    snapshots = session.execute(environments.order_by(EnvironmentSnapshot.id.desc()).limit(snapshot_size)
+                                .offset((snapshot_page - 1) * snapshot_size)).mappings().all()
+    assets = session.execute(artifacts.order_by(Artifact.id.desc()).limit(asset_size)
+                             .offset((asset_page - 1) * asset_size)).mappings().all()
+
+    entries = []
+    if snapshots and assets:
+        ranked = select(CompatibilityRun.id, func.row_number().over(
+            partition_by=(CompatibilityRun.snapshot_id, CompatibilityRun.artifact_id), order_by=CompatibilityRun.id.desc(),
+        ).label("position")).where(CompatibilityRun.project_id == project_id,
+                                   CompatibilityRun.snapshot_id.in_([row["id"] for row in snapshots]),
+                                   CompatibilityRun.artifact_id.in_([row["id"] for row in assets]))
+        if backend:
+            ranked = ranked.where(select(ReproductionPlan.id).where(
+                ReproductionPlan.run_id == CompatibilityRun.id, ReproductionPlan.project_id == project_id,
+                ReproductionPlan.plan["backend"].astext == backend,
+            ).exists())
+        ranked = ranked.subquery()
+        rows = session.execute(
+            select(CompatibilityRun, EnvironmentSnapshot, Artifact)
+            .join(ranked, ranked.c.id == CompatibilityRun.id)
+            .join(EnvironmentSnapshot, EnvironmentSnapshot.id == CompatibilityRun.snapshot_id)
+            .join(Artifact, Artifact.id == CompatibilityRun.artifact_id)
+            .where(ranked.c.position <= 5)
+            .order_by(CompatibilityRun.id.desc())
+        ).all()
+        entries = _compatibility_matrix_entries(session, project_id, rows, backend)
+    versions = session.execute(select(ProductVersion.id, ProductVersion.version, Product.name.label("product"))
+                               .join(Product, Product.id == ProductVersion.product_id).where(Product.project_id == project_id)
+                               .order_by(Product.name, ProductVersion.id.desc())).mappings().all()
+    values = session.execute(select(os_column, arch_column).where(*environment_scope).distinct()).all()
+    return {
+        "snapshots": [dict(row) for row in snapshots], "assets": [dict(row) for row in assets], "entries": entries,
+        "snapshot_total": snapshots_total, "snapshot_size": snapshot_size, "asset_total": assets_total, "asset_size": asset_size,
+        "filters": {"os": sorted({row[0] for row in values if row[0]}), "arch": sorted({row[1] for row in values if row[1]}),
+                    "versions": [dict(row) for row in versions]},
+    }

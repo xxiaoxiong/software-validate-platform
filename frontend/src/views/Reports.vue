@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ArrowLeft, Download, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api, downloadReport } from '../api'
@@ -19,7 +19,14 @@ const current = ref(null)
 const error = ref('')
 const busy = ref(false)
 const downloading = ref(false)
+const filters = reactive({ customer_id: '', product_id: '', version_id: '', verdict: '' })
+const customers = ref([])
+const products = ref([])
+const versions = ref([])
+const optionsError = ref('')
+const hasFilters = computed(() => Object.values(filters).some(Boolean))
 let requestNumber = 0
+let productRequest = 0
 
 async function load() {
   const request = ++requestNumber
@@ -32,7 +39,7 @@ async function load() {
       const result = await api.report(props.projectId, id)
       if (request === requestNumber) current.value = result
     } else {
-      const data = await api.reports(props.projectId, page.value)
+      const data = await api.reports(props.projectId, page.value, filters)
       if (request !== requestNumber) return
       rows.value = data.items
       total.value = data.total
@@ -62,7 +69,32 @@ function go(next) {
   load()
 }
 
-onMounted(load)
+async function loadOptions() {
+  try {
+    const [customerRows, productRows] = await Promise.all([api.customers(props.projectId), api.products(props.projectId)])
+    customers.value = customerRows
+    products.value = productRows
+  } catch (failure) {
+    optionsError.value = failure.message
+  }
+}
+
+async function selectProduct() {
+  const capture = ++productRequest
+  filters.version_id = ''
+  versions.value = []
+  optionsError.value = ''
+  go(1)
+  if (!filters.product_id) return
+  try {
+    const product = await api.product(props.projectId, Number(filters.product_id))
+    if (capture === productRequest) versions.value = product.versions || []
+  } catch (failure) {
+    if (capture === productRequest) optionsError.value = failure.message
+  }
+}
+
+onMounted(() => { load(); loadOptions() })
 watch(selection, load)
 </script>
 
@@ -84,6 +116,17 @@ watch(selection, load)
         <div><span class="muted">版本</span><strong>v{{ current.version }}</strong></div>
         <div><span class="muted">生成时间</span><time :datetime="current.created_at">{{ formatTime(current.created_at) }}</time></div>
         <div><span class="muted">SHA-256</span><code>{{ current.sha256 || '—' }}</code></div>
+      </section>
+      <section v-if="current.content?.acceptance_coverage" class="surface">
+        <header class="section-heading"><div><h2>人工验收</h2>
+          <p v-if="current.content.acceptance_coverage.legacy">历史报告未绑定版本化验收清单。</p>
+          <p v-else>{{ current.content.acceptance_coverage.completed_count }} / {{ current.content.acceptance_coverage.required_count }} 项必测 · {{ current.content.acceptance_signed_at ? '已签验' : '尚未签验' }}</p></div>
+          <RouterLink v-if="current.validation_task_id && !current.content.acceptance_signed_at"
+            :to="{ name: 'validation-task', params: { projectId, taskId: current.validation_task_id }, query: { attempt: current.validation_attempt_id, stage: 'acceptance' } }">打开验收步骤</RouterLink>
+        </header>
+        <ul v-if="current.content.acceptance_coverage.missing?.length" class="evidence-list">
+          <li v-for="item in current.content.acceptance_coverage.missing" :key="item">{{ item }} · 待完成</li>
+        </ul>
       </section>
       <section class="surface">
         <header class="section-heading"><div><h2>归档内容</h2><p>{{ current.content?.verdict_reason }}</p></div></header>
@@ -108,23 +151,40 @@ watch(selection, load)
         <header class="section-heading"><h2>未验证范围</h2></header>
         <ul class="evidence-list"><li v-for="(item, index) in current.content.limitations" :key="index">{{ item }}</li></ul>
       </section>
+      <section v-if="current.deployment_run_id || current.revisions?.length" class="surface">
+        <header class="section-heading"><h2>关联运行与归档版本</h2></header>
+        <div class="toolbar">
+          <RouterLink v-if="current.deployment_run_id" :to="{ name: 'deployments', params: { projectId }, query: { run: current.deployment_run_id } }">部署 #{{ current.deployment_run_id }}</RouterLink>
+          <RouterLink v-if="current.validation_task_id" :to="{ name: 'validation-task', params: { projectId, taskId: current.validation_task_id }, query: { attempt: current.validation_attempt_id } }">验证任务 #{{ current.validation_task_id }}</RouterLink>
+          <RouterLink v-for="row in current.revisions" :key="row.id" class="button" :aria-current="row.id === current.id ? 'page' : undefined"
+            :to="{ query: { report: row.id } }">v{{ row.version }} · <StatusBadge :status="row.verdict" /></RouterLink>
+        </div>
+      </section>
     </template>
-    <section v-else-if="!selection && rows.length" class="surface">
-      <DataTable label="报告列表">
-        <thead><tr><th scope="col">报告</th><th scope="col">最终结论</th><th scope="col">版本</th><th scope="col">生成时间</th></tr></thead>
+    <section v-else-if="!selection" class="surface" aria-label="归档报告">
+      <div class="toolbar">
+        <div class="row"><label for="report-customer">客户</label><select id="report-customer" v-model="filters.customer_id" @change="go(1)"><option value="">全部客户</option><option v-for="row in customers" :key="row.id" :value="row.id">{{ row.name }}</option></select></div>
+        <div class="row"><label for="report-product">产品</label><select id="report-product" v-model="filters.product_id" @change="selectProduct"><option value="">全部产品</option><option v-for="row in products" :key="row.id" :value="row.id">{{ row.name }}</option></select></div>
+        <div class="row"><label for="report-product-version">产品版本</label><select id="report-product-version" v-model="filters.version_id" :disabled="!versions.length" @change="go(1)"><option value="">全部版本</option><option v-for="row in versions" :key="row.id" :value="row.id">{{ row.version }}</option></select></div>
+        <div class="row"><label for="report-verdict">最终结论</label><select id="report-verdict" v-model="filters.verdict" @change="go(1)"><option value="">全部结论</option><option v-for="value in ['PASS_IN_SCOPE', 'CONDITIONAL', 'FAILED', 'BLOCKED', 'INCOMPLETE', 'UNVERIFIED']" :key="value">{{ value }}</option></select></div>
+      </div>
+      <StatePanel v-if="optionsError" kind="error" title="部分筛选项不可用" :detail="optionsError" />
+      <DataTable v-if="rows.length && !busy" label="报告列表">
+        <thead><tr><th scope="col">报告</th><th scope="col">客户与产品</th><th scope="col">最终结论</th><th scope="col">版本</th><th scope="col">生成时间</th></tr></thead>
         <tbody><tr v-for="row in rows" :key="row.id">
           <td><RouterLink :to="{ name: 'reports', params: { projectId }, query: { report: row.id } }">{{ row.title || '报告 #' + row.id }}</RouterLink></td>
+          <td>{{ row.customer || '—' }}<div class="muted">{{ row.product || '—' }} {{ row.product_version || '' }}</div></td>
           <td><StatusBadge :status="row.verdict" /></td><td>v{{ row.version }}</td><td><time :datetime="row.created_at">{{ formatTime(row.created_at) }}</time></td>
         </tr></tbody>
       </DataTable>
-      <footer class="pagination">
+      <footer v-if="rows.length && !busy" class="pagination">
         <span>共 {{ total }} 条 · 第 {{ page }} 页</span>
         <button :disabled="page === 1 || busy" @click="go(page - 1)">上一页</button>
         <button :disabled="page * 20 >= total || busy" @click="go(page + 1)">下一页</button>
       </footer>
+      <StatePanel v-if="!rows.length && !busy && !error" :title="hasFilters ? '暂无匹配的归档报告' : '暂无归档报告'">
+        <RouterLink v-if="!hasFilters" class="button" :to="{ name: 'wizard', params: { projectId } }">进入验证任务</RouterLink>
+      </StatePanel>
     </section>
-    <StatePanel v-else-if="!selection && !busy && !error" title="暂无归档报告" detail="完成验证后，可在验收与报告阶段生成首份报告。">
-      <RouterLink class="button" :to="{ name: 'wizard', params: { projectId } }">进入验证任务</RouterLink>
-    </StatePanel>
   </div>
 </template>

@@ -72,6 +72,7 @@ a.readiness-item:hover { background: var(--panel-muted); }
 .task-context dl { display: grid; gap: 8px; padding: 12px 16px; margin: 0; }
 .task-context dl > div { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; }
 .task-context dt { color: var(--muted); font-size: 12px; }
+.validation-history li[aria-current=true] { background: var(--brand-soft); }
 .task-context dd { margin: 0; }
 .validation-history { padding: 10px 16px; border-top: 1px solid var(--line); }
 .validation-history li { padding-block: 3px; }

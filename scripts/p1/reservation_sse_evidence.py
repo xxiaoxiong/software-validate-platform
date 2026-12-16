@@ -65,7 +65,7 @@ def consume_sse(token: str, job_id: int, timeout: float = 90) -> dict:
     url = f"{API}/jobs/{job_id}/stream"
     deadline = time.time() + timeout
     with httpx.Client(timeout=None) as client:
-        with client.stream("GET", url, params={"token": token}) as resp:
+        with client.stream("GET", url, headers={"Authorization": f"Bearer {token}"}) as resp:
             if resp.status_code != 200:
                 return {"status": resp.status_code, "events": [], "end": None}
             buffer = ""

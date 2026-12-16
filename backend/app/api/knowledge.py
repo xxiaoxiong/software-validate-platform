@@ -121,6 +121,8 @@ def list_notes(
 @router.post("/projects/{project_id}/knowledge-notes", status_code=201)
 def create_note(project_id: int, payload: NoteCreate, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
+    if not payload.title.strip():
+        raise ApiError("INVALID_TITLE", "问题标题不能为空", status_code=422)
     _check_links(session, project_id, payload.report_id, payload.deployment_run_id)
     note = KnowledgeNote(
         project_id=project_id,
@@ -164,6 +166,10 @@ def update_note(project_id: int, note_id: int, payload: NoteUpdate, user: Curren
     if note is None or note.project_id != project_id:
         raise ApiError("NOT_FOUND", "记录不存在", status_code=404)
     data = payload.model_dump(exclude_unset=True)
+    if "title" in data:
+        if not (data["title"] or "").strip():
+            raise ApiError("INVALID_TITLE", "问题标题不能为空", status_code=422)
+        data["title"] = data["title"].strip()
     if "report_id" in data or "deployment_run_id" in data:
         _check_links(
             session,
@@ -171,10 +177,11 @@ def update_note(project_id: int, note_id: int, payload: NoteUpdate, user: Curren
             data.get("report_id", note.report_id),
             data.get("deployment_run_id", note.deployment_run_id),
         )
-    if "tags" in data and data["tags"] is not None:
-        data["tags"] = _clean_tags(data["tags"])
-    if "title" in data and data["title"] is not None:
-        data["title"] = data["title"].strip()
+    if "tags" in data:
+        data["tags"] = _clean_tags(data["tags"] or [])
+    for key in ("symptom", "cause", "remediation"):
+        if key in data and data[key] is None:
+            data[key] = ""
     for key, value in data.items():
         setattr(note, key, value)
     record_audit(

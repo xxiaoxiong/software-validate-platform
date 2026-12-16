@@ -139,6 +139,7 @@ export const api = {
   changePassword: (body) => post('/auth/password', body),
   users: () => get('/users'),
   createUser: (body) => post('/users', body),
+  updateUser: (id, body) => request(`/users/${id}`, { method: 'PATCH', body }),
 
   projects: (signal) => get('/projects', signal),
   createProject: (body) => post('/projects', body),
@@ -149,11 +150,17 @@ export const api = {
   createValidationAttempt: (projectId, id, body) => post(`/projects/${projectId}/validation-tasks/${id}/attempts`, body),
   members: (projectId) => get(`/projects/${projectId}/members`),
   addMember: (projectId, body) => post(`/projects/${projectId}/members`, body),
+  removeMember: (projectId, userId) => del(`/projects/${projectId}/members/${userId}`),
+  updateSandboxQuota: (projectId, body) => put(`/projects/${projectId}/sandbox-quota`, body),
 
   dashboard: (projectId) => get(`/dashboard?project_id=${projectId}`),
   resources: (projectId) => get(`/projects/${projectId}/resources`),
   auditLogs: (projectId) => get(`/projects/${projectId}/audit-logs?page_size=50`),
   compatibilityMatrix: (projectId) => get(`/projects/${projectId}/compatibility-matrix`),
+  compatibilityGrid: (projectId, options) => {
+    const params = new URLSearchParams(Object.entries(options).filter(([, value]) => value !== ''))
+    return get(`/projects/${projectId}/compatibility-matrix/grid?${params}`)
+  },
 
   customers: (projectId) => get(`/projects/${projectId}/customers`),
   createCustomer: (projectId, body) => post(`/projects/${projectId}/customers`, body),
@@ -239,14 +246,19 @@ export const api = {
   createPreview: (projectId, sandboxId, body) => post(`/projects/${projectId}/sandboxes/${sandboxId}/preview-sessions`, body),
   revokePreview: (projectId, id) => del(`/projects/${projectId}/preview-sessions/${id}`),
 
-  deploymentRuns: (projectId) => get(`/projects/${projectId}/deployment-runs?page_size=30`),
+  deploymentRuns: (projectId, { page = 1, page_size = 30, state = '', mode = '' } = {}) =>
+    get(`/projects/${projectId}/deployment-runs?${new URLSearchParams({ page, page_size, state, mode })}`),
   deploymentRun: (projectId, id) => get(`/projects/${projectId}/deployment-runs/${id}`),
   createDeployment: (projectId, body) => post(`/projects/${projectId}/deployment-runs`, body),
   rerunChecks: (projectId, id) => post(`/projects/${projectId}/deployment-runs/${id}/checks`),
   submitAcceptance: (projectId, id, body) => post(`/projects/${projectId}/deployment-runs/${id}/acceptance`, body),
   createReport: (projectId, id) => post(`/projects/${projectId}/deployment-runs/${id}/reports`),
 
-  reports: (projectId, page = 1) => get(`/projects/${projectId}/reports?page=${page}&page_size=20`),
+  reports: (projectId, page = 1, filters = {}) => {
+    const query = new URLSearchParams({ page, page_size: 20 })
+    for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value)
+    return get(`/projects/${projectId}/reports?${query}`)
+  },
   report: (projectId, id) => get(`/projects/${projectId}/reports/${id}`),
   reportDownloadUrl: (projectId, id) => `${BASE}/projects/${projectId}/reports/${id}/download`,
 
@@ -255,6 +267,7 @@ export const api = {
     if (params.q) query.set('q', params.q)
     if (params.tag) query.set('tag', params.tag)
     if (params.report_id) query.set('report_id', params.report_id)
+    if (params.page) query.set('page', String(params.page))
     query.set('page_size', String(params.page_size || 50))
     return get(`/projects/${projectId}/knowledge-notes?${query.toString()}`)
   },
@@ -264,6 +277,7 @@ export const api = {
   deleteKnowledgeNote: (projectId, id) => del(`/projects/${projectId}/knowledge-notes/${id}`),
 
   nodes: () => get('/execution-nodes'),
+  updateNodeAdmission: (id, enabled) => request(`/execution-nodes/${id}/admission`, { method: 'PATCH', body: { enabled } }),
   createNode: (body) => post('/execution-nodes', body),
   syncNode: (id) => post(`/execution-nodes/${id}/sync`),
   reconcileNode: (id) => post(`/execution-nodes/${id}/reconcile`),

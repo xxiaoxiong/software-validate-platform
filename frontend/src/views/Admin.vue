@@ -1,6 +1,7 @@
 <script setup>
 import { confirmAction } from "../app/confirm"
 import PageHeader from "../components/ui/PageHeader.vue"
+import ProjectAdministration from "../components/domain/ProjectAdministration.vue"
 import { computed, onMounted, ref } from 'vue'
 import { api, waitJob } from '../api'
 import { RouterLink } from 'vue-router'
@@ -22,6 +23,9 @@ const resources = ref(null)
 const auditLogs = ref([])
 const auditTotal = ref(0)
 const users = ref([])
+const userDialog = ref(null)
+const userForm = ref({ username: '', password: '', display_name: '', role: 'viewer' })
+const userError = ref('')
 const section = ref('nodes')
 const nodeDialog = ref(null)
 const imageProbeDialog = ref(null)
@@ -30,7 +34,7 @@ const probeNode = ref('')
 const imageProbeJob = ref(null)
 const suitableProbeNodes = computed(() => {
   const arch = { amd64: 'x86_64', arm64: 'aarch64' }
-  return nodes.value.filter(node => node.status === 'ONLINE' && node.capabilities?.kvm &&
+  return nodes.value.filter(node => node.enabled && node.status === 'ONLINE' && node.capabilities?.kvm &&
     (arch[node.arch] || node.arch) === probeTarget.value?.arch)
 })
 const submittingNode = ref(false)
@@ -38,7 +42,8 @@ const nodeForm = ref({ name: '', endpoint: '', relay_host: '', agent_token: '' }
 const nodeError = ref('')
 const sections = [
   { id: 'nodes', label: '执行节点' }, { id: 'images', label: '系统镜像' }, { id: 'templates', label: '环境模板' },
-  { id: 'resources', label: '项目资源' }, { id: 'audit', label: '审计日志' }, { id: 'users', label: '用户' },
+  { id: 'project', label: '项目与成员' }, { id: 'resources', label: '项目资源' },
+  { id: 'audit', label: '审计日志' }, { id: 'users', label: '用户' },
 ]
 async function registerNode() {
   if (submittingNode.value) return
@@ -95,6 +100,43 @@ async function loadAudit() {
 
 async function loadUsers() {
   users.value = await api.users()
+}
+
+async function registerUser() {
+  if (busy.value) return
+  busy.value = '新建账号'
+  userError.value = ''
+  try {
+    const created = await api.createUser(userForm.value)
+    users.value = [...users.value, created]
+    userForm.value = { username: '', password: '', display_name: '', role: 'viewer' }
+    userDialog.value.close()
+    notice.value = '已创建账号 ' + created.username
+  } catch (failure) {
+    userError.value = failure.message
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function toggleUser(row) {
+  if (busy.value || row.id === props.user.id) return
+  const enabling = !row.is_active
+  const action = enabling ? '启用账号' : '停用账号'
+  if (!await confirmAction(`账号 ${row.username} ${enabling ? '将恢复登录权限。' : '及其现有会话将失去访问权限。'}`, {
+    title: action, confirmLabel: action,
+  })) return
+  busy.value = action
+  error.value = ''
+  try {
+    const updated = await api.updateUser(row.id, { is_active: enabling })
+    users.value = users.value.map(user => user.id === updated.id ? updated : user)
+    notice.value = action + '已生效'
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    busy.value = ''
+  }
 }
 
 async function loadAll() {
@@ -241,6 +283,27 @@ async function reconcileNode(node) {
     await loadNodes()
   } catch (e) {
     error.value = e.message
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function changeAdmission(node) {
+  if (busy.value) return
+  const enabling = !node.enabled
+  const action = enabling ? '恢复节点准入' : '暂停节点准入'
+  if (!await confirmAction(enabling ? `${node.name} 可接收符合条件的新沙箱。` : `${node.name} 将停止接收新的沙箱，现有沙箱仍可操作。`, {
+    title: action, confirmLabel: action,
+  })) return
+  busy.value = action
+  error.value = ''
+  try {
+    const updated = await api.updateNodeAdmission(node.id, enabling)
+    nodes.value = nodes.value.map(row => row.id === updated.id ? updated : row)
+    notice.value = `${action}已生效`
+    await loadResources()
+  } catch (failure) {
+    error.value = failure.message
   } finally {
     busy.value = ''
   }
@@ -452,7 +515,7 @@ onMounted(loadAll)
               <td>{{ node.id }}</td>
               <td>{{ node.name }}</td>
               <td class="muted">{{ node.endpoint }}</td>
-              <td><span class="badge" :class="node.status">{{ node.status }}</span></td>
+              <td><span class="badge" :class="node.enabled ? node.status : 'DEGRADED'">{{ node.enabled ? node.status : '暂停准入' }}</span></td>
               <td>{{ node.arch || (node.capabilities || {}).arch || '-' }}</td>
               <td>{{ (node.capabilities || {}).kvm ? '是' : '否' }}</td>
               <td>
@@ -467,12 +530,15 @@ onMounted(loadAll)
               <td>
                 <button :disabled="!!busy" @click="syncNode(node)">同步能力</button>
                 <button style="margin-left: 6px" :disabled="!!busy" @click="reconcileNode(node)">对账</button>
+                <button style="margin-left: 6px" :disabled="!!busy" @click="changeAdmission(node)">{{ node.enabled ? '暂停准入' : '恢复准入' }}</button>
               </td>
             </tr>
           </table>
           <p v-if="!nodes.length" class="muted">暂无执行节点</p>
         </div>
       </div>
+
+      <ProjectAdministration v-if="section === 'project'" :key="projectId" :project-id="projectId" :users="users" />
 
       <div v-show="section === 'resources'" class="card">
         <h3>项目资源</h3>
@@ -522,16 +588,34 @@ onMounted(loadAll)
       </div>
 
       <div v-show="section === 'users'" class="card">
-        <h3>用户列表</h3>
+        <div class="row"><h3>用户列表</h3><button class="primary" type="button" @click="userDialog.showModal()">新建账号</button></div>
+        <dialog ref="userDialog" class="confirm-dialog" aria-labelledby="admin-user-title" @close="userForm.password = ''; userError = ''">
+          <form class="dialog-form" @submit.prevent="registerUser">
+            <h2 id="admin-user-title">新建平台账号</h2>
+            <label for="admin-user-name">用户名</label><input id="admin-user-name" v-model.trim="userForm.username" required minlength="3" maxlength="64" />
+            <label for="admin-user-display">显示名</label><input id="admin-user-display" v-model.trim="userForm.display_name" maxlength="128" />
+            <label for="admin-user-role">账号角色</label>
+            <select id="admin-user-role" v-model="userForm.role">
+              <option value="viewer">查看者</option><option value="delivery">交付人员</option>
+              <option value="engineer">工程师</option><option value="admin">管理员</option>
+            </select>
+            <label for="admin-user-password">初始密码</label><input id="admin-user-password" type="password" minlength="10" maxlength="256" v-model="userForm.password" autocomplete="new-password" required />
+            <p v-if="userError" role="alert" class="inline-error">{{ userError }}</p>
+            <div class="dialog-actions"><button type="button" @click="userDialog.close()" :disabled="!!busy">取消</button>
+              <button class="primary" :disabled="!!busy">创建账号</button></div>
+          </form>
+        </dialog>
         <div style="overflow-x: auto">
           <table>
-            <tr><th>ID</th><th>用户名</th><th>显示名</th><th>角色</th><th>启用</th></tr>
+            <tr><th>ID</th><th>用户名</th><th>显示名</th><th>角色</th><th>启用</th><th>操作</th></tr>
             <tr v-for="u in users" :key="u.id">
               <td>{{ u.id }}</td>
               <td>{{ u.username }}</td>
               <td>{{ u.display_name }}</td>
               <td>{{ u.role }}</td>
               <td>{{ u.is_active ? '是' : '否' }}</td>
+              <td><button v-if="u.id !== user.id" type="button" :disabled="!!busy" @click="toggleUser(u)">{{ u.is_active ? '停用' : '启用' }}</button>
+                <span v-else class="muted">当前账号</span></td>
             </tr>
           </table>
           <p v-if="!users.length" class="muted">暂无用户</p>

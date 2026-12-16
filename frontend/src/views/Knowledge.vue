@@ -1,163 +1,252 @@
 <script setup>
-import PageHeader from "../components/ui/PageHeader.vue"
-import { confirmAction } from "../app/confirm"
-import { onMounted, reactive, ref, watch } from 'vue'
+import { ClipboardCopy, Plus, Search } from '@lucide/vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
+import { confirmAction } from '../app/confirm'
+import { formatTime } from '../app/presentation'
+import PageHeader from '../components/ui/PageHeader.vue'
+import StatePanel from '../components/ui/StatePanel.vue'
 
-const props = defineProps({ projectId: Number })
-
-const notes = ref([])
+const props = defineProps({ projectId: Number, projectRole: String })
+const route = useRoute()
+const router = useRouter()
+const mayEdit = computed(() => ['admin', 'engineer'].includes(props.projectRole))
+const rows = ref([])
+const detail = ref(null)
+const detailsLoading = ref(false)
 const loading = ref(false)
 const error = ref('')
-const message = ref('')
+const detailError = ref('')
+const notice = ref('')
 const filters = reactive({ q: '', tag: '' })
-const form = reactive({ title: '', symptom: '', cause: '', remediation: '', tags: '', report_id: '', deployment_run_id: '' })
-const creating = ref(false)
+const page = ref(1)
+const pageSize = 16
+const total = ref(0)
+const editor = ref(null)
+const formError = ref('')
+const saving = ref(false)
+const optionalLinks = ref({ reports: [], runs: [] })
+const editing = ref(null)
+const empty = { title: '', symptom: '', cause: '', remediation: '', tags: '', report_id: '', deployment_run_id: '' }
+const form = reactive({ ...empty })
+const selected = computed(() => Number(route.query.note) || null)
+let listRequest = 0
+let detailRequest = 0
 
-const tagList = (value) =>
-  String(value || '')
-    .split(/[,，\s]+/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-
-async function load() {
-  if (!props.projectId) return
+async function load(target = page.value) {
+  const request = ++listRequest
   loading.value = true
   error.value = ''
   try {
-    const data = await api.knowledgeNotes(props.projectId, filters)
-    notes.value = data.items
-  } catch (e) {
-    error.value = e.message
+    const data = await api.knowledgeNotes(props.projectId, { ...filters, page: target, page_size: pageSize })
+    if (request === listRequest) {
+      rows.value = data.items
+      page.value = data.page
+      total.value = data.total
+    }
+  } catch (failure) {
+    if (request === listRequest) error.value = failure.message
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
 }
 
-async function create() {
-  if (!form.title.trim()) {
-    error.value = '标题不能为空'
-    return
-  }
-  creating.value = true
-  error.value = ''
-  message.value = ''
+async function loadDetail(noteId) {
+  const request = ++detailRequest
+  detail.value = null
+  detailError.value = ''
+  detailsLoading.value = Boolean(noteId)
+  if (!noteId) return
   try {
-    await api.createKnowledgeNote(props.projectId, {
-      title: form.title,
-      symptom: form.symptom,
-      cause: form.cause,
-      remediation: form.remediation,
-      tags: tagList(form.tags),
-      report_id: form.report_id ? Number(form.report_id) : null,
-      deployment_run_id: form.deployment_run_id ? Number(form.deployment_run_id) : null
-    })
-    form.title = ''
-    form.symptom = ''
-    form.cause = ''
-    form.remediation = ''
-    form.tags = ''
-    form.report_id = ''
-    form.deployment_run_id = ''
-    message.value = '已保存'
-    await load()
-  } catch (e) {
-    error.value = e.message
+    const found = await api.knowledgeNote(props.projectId, noteId)
+    if (request === detailRequest) detail.value = found
+  } catch (failure) {
+    if (request === detailRequest) detailError.value = failure.message
   } finally {
-    creating.value = false
+    if (request === detailRequest) detailsLoading.value = false
+  }
+}
+
+async function openEditor(note = null) {
+  editing.value = note?.id ?? null
+  Object.assign(form, note ? { ...note, tags: note.tags.join('，'), report_id: note.report_id ?? '',
+    deployment_run_id: note.deployment_run_id ?? '' } : empty)
+  formError.value = ''
+  editor.value.showModal()
+  try {
+    const [reports, runs] = await Promise.all([api.reports(props.projectId), api.deploymentRuns(props.projectId)])
+    optionalLinks.value = { reports: reports.items || reports, runs: runs.items || runs }
+  } catch (failure) {
+    formError.value = '无法读取可关联的证据。' + failure.message
+  }
+}
+
+async function save() {
+  if (saving.value) return
+  formError.value = ''
+  saving.value = true
+  try {
+    const payload = {
+      title: form.title.trim(), symptom: form.symptom, cause: form.cause, remediation: form.remediation,
+      tags: form.tags.split(/[,，]/).map(tag => tag.trim()).filter(Boolean),
+      report_id: Number(form.report_id) || null, deployment_run_id: Number(form.deployment_run_id) || null,
+    }
+    if (!payload.title) throw new Error('请输入问题标题。')
+    const note = editing.value ? await api.updateKnowledgeNote(props.projectId, editing.value, payload)
+      : await api.createKnowledgeNote(props.projectId, payload)
+    notice.value = '问题记录已保存'
+    editor.value.close()
+    await load(1)
+    if (selected.value === note.id) await loadDetail(note.id)
+    else await router.push({ query: { ...route.query, note: note.id } })
+  } catch (failure) {
+    formError.value = failure.message
+  } finally {
+    saving.value = false
   }
 }
 
 async function remove(note) {
-  if (!await confirmAction(`删除记录「${note.title}」？`)) return
+  const accepted = await confirmAction('「' + note.title + '」将从常见问题中移除。', { title: '删除问题记录', confirmLabel: '删除记录' })
+  if (!accepted) return
   try {
     await api.deleteKnowledgeNote(props.projectId, note.id)
-    message.value = '已删除'
-    await load()
-  } catch (e) {
-    error.value = e.message
+    await router.replace({ query: {} })
+    notice.value = '问题记录已删除'
+    await load(1)
+  } catch (failure) {
+    detailError.value = failure.message
   }
 }
 
-onMounted(load)
-watch(() => props.projectId, load)
+async function copyRemediation() {
+  try {
+    await navigator.clipboard.writeText(detail.value.remediation)
+    notice.value = '修复步骤已复制'
+  } catch {
+    notice.value = '浏览器无法访问剪贴板，可直接选择下方修复步骤。'
+  }
+}
+
+function searchTag(tag) {
+  filters.tag = tag
+  load(1)
+}
+
+onMounted(() => load(1))
+watch(selected, loadDetail, { immediate: true })
+onBeforeUnmount(() => { listRequest++; detailRequest++ })
 </script>
 
 <template>
-  <div>
-    <PageHeader title="常见问题" description="查找与实际验证证据关联的故障原因及修复方案。" />
-    <div class="card">
-      <div class="row" style="margin-top: 10px">
-        <input v-model="filters.q" placeholder="搜索症状 / 原因 / 修复方案" @keyup.enter="load" />
-        <input v-model="filters.tag" placeholder="标签（精确匹配）" style="max-width: 180px" @keyup.enter="load" />
-        <button @click="load">搜索</button>
-      </div>
-      <p v-if="error" style="color: var(--fail)">{{ error }}</p>
-      <p v-if="message" style="color: var(--pass)">{{ message }}</p>
-    </div>
+  <PageHeader title="常见问题" description="按症状查找修复步骤和关联的验证证据。">
+    <template #actions><button v-if="mayEdit" class="primary" type="button" @click="openEditor()"><Plus :size="16" />新建记录</button></template>
+  </PageHeader>
+  <p v-if="notice" class="operation-summary" role="status">{{ notice }}</p>
 
-    <div class="card" style="margin-top: 12px">
-      <h3>新增记录</h3>
-      <div class="grid2">
-        <input v-model="form.title" placeholder="标题（必填）" />
-        <input v-model="form.tags" placeholder="标签，用逗号分隔" />
-        <input v-model="form.report_id" placeholder="关联报告 id（可选）" />
-        <input v-model="form.deployment_run_id" placeholder="关联部署运行 id（可选）" />
-      </div>
-      <textarea v-model="form.symptom" rows="2" placeholder="症状" style="width: 100%; margin-top: 8px"></textarea>
-      <textarea v-model="form.cause" rows="2" placeholder="原因" style="width: 100%; margin-top: 8px"></textarea>
-      <textarea v-model="form.remediation" rows="2" placeholder="修复方案" style="width: 100%; margin-top: 8px"></textarea>
-      <button class="primary" style="margin-top: 8px" :disabled="creating" @click="create">保存</button>
-    </div>
+  <div class="knowledge-workspace" :class="{ 'has-detail': selected }">
+    <section class="surface" aria-labelledby="knowledge-title">
+      <header class="section-heading"><h2 id="knowledge-title">问题记录</h2><span class="muted">{{ total }} 条</span></header>
+      <form class="toolbar knowledge-filters" @submit.prevent="load(1)">
+        <div><label for="knowledge-query">关键字</label><input id="knowledge-query" v-model.trim="filters.q" maxlength="200" placeholder="标题、症状或修复步骤" /></div>
+        <div><label for="knowledge-tag">标签</label><input id="knowledge-tag" v-model.trim="filters.tag" maxlength="40" placeholder="精确标签" /></div>
+        <button type="submit"><Search :size="15" />搜索</button>
+      </form>
+      <StatePanel v-if="error" kind="error" title="无法读取问题记录" :detail="error"><button @click="load()">重试</button></StatePanel>
+      <StatePanel v-else-if="loading" kind="loading" title="正在读取问题记录" />
+      <StatePanel v-else-if="!rows.length" title="没有匹配的问题记录" />
+      <ul v-else class="knowledge-list">
+        <li v-for="row in rows" :key="row.id" :class="{ selected: row.id === selected }">
+          <RouterLink :to="{ query: { ...route.query, note: row.id } }"><strong>{{ row.title }}</strong><span class="muted mono">#{{ row.id }}</span></RouterLink>
+          <p v-if="row.symptom">{{ row.symptom }}</p>
+          <div v-if="row.tags.length" class="knowledge-tags">
+            <button v-for="tag in row.tags" :key="tag" type="button" class="text-button badge" :aria-label="'按标签筛选 ' + tag" @click="searchTag(tag)">{{ tag }}</button>
+          </div>
+          <time class="muted" :datetime="row.updated_at || row.created_at">{{ formatTime(row.updated_at || row.created_at) }}</time>
+        </li>
+      </ul>
+      <nav v-if="total > pageSize" class="pagination" aria-label="问题分页">
+        <button :disabled="page <= 1 || loading" type="button" @click="load(page - 1)">上一页</button>
+        <span>第 {{ page }} / {{ Math.ceil(total / pageSize) }} 页</span>
+        <button :disabled="page * pageSize >= total || loading" type="button" @click="load(page + 1)">下一页</button>
+      </nav>
+    </section>
 
-    <div class="card" style="margin-top: 12px">
-      <h3>记录（{{ notes.length }}）</h3>
-      <p v-if="loading" class="muted">加载中…</p>
-      <table v-else>
-        <thead>
-          <tr>
-            <th>标题</th>
-            <th>标签</th>
-            <th>症状</th>
-            <th>修复方案</th>
-            <th>关联</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="note in notes" :key="note.id">
-            <td>{{ note.title }}</td>
-            <td>
-              <span v-for="tag in note.tags" :key="tag" class="tag">{{ tag }}</span>
-            </td>
-            <td>{{ note.symptom }}</td>
-            <td>{{ note.remediation }}</td>
-            <td>
-              <span v-if="note.report_id">报告 #{{ note.report_id }}（{{ note.report_verdict }}）</span>
-              <span v-if="note.deployment_run_id"> 运行 #{{ note.deployment_run_id }}（{{ note.deployment_run_state }}）</span>
-              <span v-if="!note.report_id && !note.deployment_run_id" class="muted">未关联</span>
-            </td>
-            <td><button @click="remove(note)">删除</button></td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    <section v-if="selected" class="surface" aria-label="问题详情">
+      <header class="section-heading"><h2>{{ detail?.title || '问题详情' }}</h2>
+        <div class="row">
+          <button v-if="detail && mayEdit" type="button" @click="openEditor(detail)">编辑</button>
+          <RouterLink class="button" :to="{ query: {} }">关闭详情</RouterLink>
+        </div>
+      </header>
+      <StatePanel v-if="detailError" kind="error" title="问题详情不可用" :detail="detailError" />
+      <StatePanel v-else-if="detailsLoading" kind="loading" title="正在读取问题详情" />
+      <div v-if="detail" class="knowledge-detail">
+        <section v-if="detail.symptom"><h3>症状</h3><p>{{ detail.symptom }}</p></section>
+        <section v-if="detail.cause"><h3>原因</h3><p>{{ detail.cause }}</p></section>
+        <section v-if="detail.remediation">
+          <div class="row"><h3>修复步骤</h3><button type="button" @click="copyRemediation"><ClipboardCopy :size="15" />复制步骤</button></div>
+          <p>{{ detail.remediation }}</p>
+        </section>
+        <section v-if="detail.report_id || detail.deployment_run_id"><h3>关联证据</h3>
+          <div class="row">
+            <RouterLink v-if="detail.report_id" :to="{ name: 'reports', params: { projectId }, query: { report: detail.report_id } }">报告 #{{ detail.report_id }}</RouterLink>
+            <RouterLink v-if="detail.deployment_run_id" :to="{ name: 'deployments', params: { projectId }, query: { run: detail.deployment_run_id } }">部署 #{{ detail.deployment_run_id }}</RouterLink>
+          </div>
+        </section>
+        <button v-if="mayEdit" type="button" class="danger-outline" @click="remove(detail)">删除记录</button>
+      </div>
+    </section>
   </div>
+
+  <dialog v-if="mayEdit" ref="editor" class="confirm-dialog recipe-dialog" aria-labelledby="knowledge-editor-title" @cancel.prevent="!saving && editor.close()">
+    <form class="dialog-form" @submit.prevent="save">
+      <h2 id="knowledge-editor-title">{{ editing ? '编辑问题记录' : '新建问题记录' }}</h2>
+      <div class="form-grid">
+        <label>问题标题<input v-model="form.title" maxlength="200" required /></label>
+        <label>标签<input v-model="form.tags" placeholder="多个标签以逗号分隔" /></label>
+      </div>
+      <label>症状<textarea v-model="form.symptom" rows="2" /></label>
+      <label>原因<textarea v-model="form.cause" rows="2" /></label>
+      <label>修复步骤<textarea v-model="form.remediation" rows="4" /></label>
+      <div class="form-grid">
+        <label>关联报告<select v-model="form.report_id">
+          <option value="">选择报告</option>
+          <option v-if="form.report_id && !optionalLinks.reports.some(row => row.id === form.report_id)" :value="form.report_id">报告 #{{ form.report_id }}</option>
+          <option v-for="row in optionalLinks.reports" :key="row.id" :value="row.id">报告 #{{ row.id }} · {{ row.title || row.verdict }}</option>
+        </select></label>
+        <label>关联部署<select v-model="form.deployment_run_id">
+          <option value="">选择部署</option>
+          <option v-if="form.deployment_run_id && !optionalLinks.runs.some(row => row.id === form.deployment_run_id)" :value="form.deployment_run_id">部署 #{{ form.deployment_run_id }}</option>
+          <option v-for="row in optionalLinks.runs" :key="row.id" :value="row.id">部署 #{{ row.id }} · {{ row.state }}</option>
+        </select></label>
+      </div>
+      <p v-if="formError" class="inline-error" role="alert">{{ formError }}</p>
+      <div class="dialog-actions">
+        <button type="button" :disabled="saving" @click="editor.close()">取消</button>
+        <button class="primary" :disabled="saving">保存问题</button>
+      </div>
+    </form>
+  </dialog>
 </template>
 
 <style scoped>
-.tag {
-  display: inline-block;
-  padding: 1px 6px;
-  margin: 0 4px 4px 0;
-  border-radius: 999px;
-  background: #1e293b;
-  color: #cbd5f5;
-  font-size: 12px;
-}
-.grid2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
+.knowledge-workspace { display: grid; align-items: start; gap: var(--space-4); }
+.knowledge-workspace.has-detail { grid-template-columns: minmax(0, .95fr) minmax(0, 1.2fr); }
+.knowledge-filters { align-items: end; border-bottom: 1px solid var(--line); }
+.knowledge-filters > div { display: grid; gap: 4px; }
+.knowledge-list { padding: 0; margin: 0; list-style: none; }
+.knowledge-list li { padding: var(--space-3) var(--space-4); }
+.knowledge-list li + li { border-top: 1px solid var(--line); }
+.knowledge-list li.selected { background: var(--brand-soft); }
+.knowledge-list a { display: flex; justify-content: space-between; gap: var(--space-3); text-decoration: none; overflow-wrap: anywhere; }
+.knowledge-list p { color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.knowledge-tags { display: flex; gap: 4px; flex-wrap: wrap; }
+.knowledge-tags button { min-height: 25px; }
+.knowledge-detail { display: grid; gap: var(--space-4); padding: var(--space-4); }
+.knowledge-detail h3 { font-size: 14px; }
+.knowledge-detail p { margin-block-start: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.knowledge-detail > button { justify-self: start; }
+@media (max-width: 980px) { .knowledge-workspace.has-detail { grid-template-columns: minmax(0, 1fr); } }
 </style>

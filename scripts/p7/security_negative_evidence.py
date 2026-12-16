@@ -218,7 +218,6 @@ def section_idor(
     pid_b: int,
     ids_a: dict[str, int | None],
     job_a: int,
-    attacker_token: str,
 ) -> None:
     log("=== 2) 跨项目越权（IDOR）===")
     evidence: dict[str, Any] = {"project_a": pid_a, "project_b": pid_b, "resources_in_a": ids_a}
@@ -265,11 +264,11 @@ def section_idor(
     job_cancel = attacker.post(f"{API}/jobs/{job_a}/cancel")
     expect(checks, "idor_job_cancel_denied", job_cancel, {403, 404})
 
-    with attacker.stream("GET", f"{API}/jobs/{job_a}/stream", params={"token": attacker_token}) as stream:
+    with attacker.stream("GET", f"{API}/jobs/{job_a}/stream") as stream:
         sse_status = stream.status_code
         sse_body = stream.read().decode("utf-8", "replace")
     evidence["sse"] = {"status": sse_status, "body": sse_body[:1200]}
-    checks["idor_sse_stream_no_data"] = "FORBIDDEN" in sse_body and "job-event" not in sse_body
+    checks["idor_sse_stream_no_data"] = sse_status in {403, 404} and "job-event" not in sse_body
     log(f"{'PASS' if checks['idor_sse_stream_no_data'] else 'FAIL'} idor_sse_stream_no_data → HTTP {sse_status} 仅错误事件")
 
     # 越权不可用 ≠ 整体不可用：该用户在自己所属项目 B 内仍可读
@@ -791,12 +790,11 @@ def main() -> int:
         member_user_id = viewer["id"]
         attacker = login(f"p7_viewer_{STAMP}", password)
         outsider = login(f"p7_outsider_{STAMP}", password)
-        attacker_token = attacker.headers["Authorization"].split(" ", 1)[1]
         log(f"临时用户 viewer id={viewer['id']}（仅属项目 B）、outsider id={outsider_user['id']}（无成员关系）")
 
         audit_before = [audit_snapshot(admin, pid_a), audit_snapshot(admin, pid_b)]
 
-        section_idor(checks, admin, attacker, outsider, pid_a, pid_b, ids_a, int(job_a), attacker_token)
+        section_idor(checks, admin, attacker, outsider, pid_a, pid_b, ids_a, int(job_a))
 
         # 项目 A 的真实沙箱（后续越权、路径穿越、预览、注入都以它为靶）
         template = next(

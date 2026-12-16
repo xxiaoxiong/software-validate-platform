@@ -24,6 +24,7 @@ from app.models import (
     ExecutionNode,
     OSImage,
     PreviewSession,
+    Project,
     Reservation,
     ReproductionPlan,
     Sandbox,
@@ -306,7 +307,7 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
                 _reserve_resources(session, sandbox, node, template)
                 break
             except ApiError as exc:
-                if len(nodes) == 1:
+                if len(nodes) == 1 or exc.error_code == "PROJECT_QUOTA_EXCEEDED":
                     raise
                 rejected.append(f"{node.id}: {exc}")
         else:
@@ -679,8 +680,33 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
 
 
 def _reserve_resources(session: Session, sandbox: Sandbox, node: ExecutionNode, template: SandboxTemplate) -> None:
-    # 准入必须串行化：先锁定节点行，避免多个 Worker 同时通过“已用 + 本次 ≤ 上限”的校验造成超额预留。
-    session.execute(select(ExecutionNode.id).where(ExecutionNode.id == node.id).with_for_update())
+    # Keep a single lock order across workers and quota changes.
+    project = session.get(Project, sandbox.project_id, with_for_update=True, populate_existing=True)
+    node = session.get(ExecutionNode, node.id, with_for_update=True, populate_existing=True)
+    if project is None or project.archived:
+        raise ApiError("NOT_FOUND", "项目不存在", status_code=404)
+    if node is None or not node.enabled or node.status != "ONLINE":
+        raise ApiError("NODE_NOT_ADMITTING", "节点已停止接收新沙箱", status_code=409)
+    if session.scalar(
+        select(Reservation.id).where(Reservation.sandbox_id == sandbox.id, Reservation.state == "RESERVED")
+    ):
+        return
+    vcpu = template.vcpu
+    memory = template.memory_mb
+    disk = template.disk_gb + int(((template.init or {}).get("data_disk") or {}).get("gib") or 0)
+    quota = project.sandbox_quota or {}
+    if quota:
+        project_usage = session.execute(
+            select(func.count(Reservation.id), func.coalesce(func.sum(Reservation.vcpu), 0),
+                   func.coalesce(func.sum(Reservation.memory_mb), 0), func.coalesce(func.sum(Reservation.disk_gb), 0))
+            .where(Reservation.project_id == project.id, Reservation.state == "RESERVED")
+        ).one()
+        requested = {"count": 1, "vcpu": vcpu, "memory_mb": memory, "disk_gb": disk}
+        exceeded = {key: {"used": used, "requested": amount, "limit": quota[key]}
+                    for (key, amount), used in zip(requested.items(), project_usage)
+                    if key in quota and used + amount > quota[key]}
+        if exceeded:
+            raise ApiError("PROJECT_QUOTA_EXCEEDED", "本次沙箱申请超过项目配额", status_code=409, details=exceeded)
     node_caps = node.capabilities or {}
     limits = node_caps.get("limits", {})
     max_vcpu = int(limits.get("max_vcpu", os.cpu_count() or 4))
@@ -693,9 +719,6 @@ def _reserve_resources(session: Session, sandbox: Sandbox, node: ExecutionNode, 
             func.count(Reservation.id),
         ).where(Reservation.state == "RESERVED", Reservation.node_id == node.id)
     ).one()
-    vcpu = template.vcpu
-    memory = template.memory_mb
-    disk = template.disk_gb + int(((template.init or {}).get("data_disk") or {}).get("gib") or 0)
     disk_limit = int(limits.get("max_disk_gb") or node_caps.get("disk_free_gib") or 0)
     per_guest_limit = int(node_caps.get("max_disk_gib") or 0)
     if per_guest_limit and disk > per_guest_limit:
@@ -716,10 +739,6 @@ def _reserve_resources(session: Session, sandbox: Sandbox, node: ExecutionNode, 
             f"节点内存预留超限（已用 {used[1]}MiB，上限 {max_mem}MiB）",
             status_code=409,
         )
-    if session.scalar(
-        select(Reservation).where(Reservation.sandbox_id == sandbox.id, Reservation.state == "RESERVED")
-    ):
-        return
     session.add(
         Reservation(
             project_id=sandbox.project_id,

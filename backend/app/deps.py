@@ -12,6 +12,15 @@ from app.models import Project, ProjectMember, User
 from app.security import decode_access_token
 
 ROLE_ORDER = {"viewer": 1, "delivery": 2, "engineer": 3, "admin": 4}
+_READ = frozenset({"project.read"})
+_DELIVERY = _READ | {"validation.run", "deployment.execute", "acceptance.record", "acceptance.sign", "report.publish"}
+_ENGINEERING = _DELIVERY | {"asset.manage", "sandbox.manage", "project.members"}
+PROJECT_CAPABILITIES = {
+    "viewer": _READ,
+    "delivery": _DELIVERY,
+    "engineer": _ENGINEERING,
+    "admin": _ENGINEERING | {"project.quota", "infrastructure.manage"},
+}
 
 
 def get_current_user(
@@ -50,6 +59,10 @@ def get_project(session: Session, user: User, project_id: int) -> Project:
     return project
 
 
+def effective_member_role(account_role: str, member_role: str) -> str:
+    return min(account_role, member_role, key=lambda role: ROLE_ORDER.get(role, 0))
+
+
 def project_role(session: Session, user: User, project_id: int) -> str | None:
     if user.role == "admin":
         return "admin"
@@ -60,10 +73,7 @@ def project_role(session: Session, user: User, project_id: int) -> str | None:
     )
     if member is None:
         return None
-    # 成员角色不得高于账号全局角色
-    if ROLE_ORDER.get(member.role, 0) > ROLE_ORDER.get(user.role, 0):
-        return user.role
-    return member.role
+    return effective_member_role(user.role, member.role)
 
 
 def ensure_project_access(
@@ -85,3 +95,13 @@ def ensure_project_access(
 
 def ensure_project_role(session: Session, user: User, project_id: int, minimum: str) -> None:
     ensure_project_access(session, user, project_id, minimum)
+
+
+def ensure_project_capability(session: Session, user: User, project_id: int, capability: str) -> Project:
+    project = get_project(session, user, project_id)
+    role = project_role(session, user, project_id)
+    if role is None:
+        raise ApiError("NOT_FOUND", "项目不存在", status_code=404)
+    if capability not in PROJECT_CAPABILITIES.get(role, frozenset()):
+        raise ApiError("FORBIDDEN", "当前项目角色无权执行该操作", status_code=403)
+    return project

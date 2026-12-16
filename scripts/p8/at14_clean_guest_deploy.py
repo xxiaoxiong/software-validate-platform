@@ -46,13 +46,15 @@ TEMPLATE_ID = int(os.environ.get("VVP_TEMPLATE_ID", "2"))
 # 部署宿主 OS 由沙箱模板镜像决定（22.04 / 24.04 等）：断言值必须与本次所用镜像一致，
 # 避免用 22.04 的结论冒充其它发行版。
 EXPECTED_OS = os.environ.get("AT14_EXPECT_OS", "Ubuntu 22.04")
+EXPECTED_HEAD = os.environ.get("AT14_EXPECT_HEAD", "d4e6f8a1b2c3")
 ROOT = Path(__file__).resolve().parents[2]
 EVID = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "artifacts/test-evidence/at14-clean-guest")
 EVID.mkdir(parents=True, exist_ok=True)
 TIMELINE = EVID / "timeline.log"
 STAMP = time.strftime("%H%M%S")
-IMAGES = ROOT / "artifacts/offline/platform-images.tar"
-BUNDLE = ROOT / "artifacts/offline/platform-bundle.tar.gz"
+OFFLINE_DIR = Path(os.environ.get("VVP_OFFLINE_DIR", str(ROOT / "artifacts/offline")))
+IMAGES = OFFLINE_DIR / "platform-images.tar"
+BUNDLE = OFFLINE_DIR / "platform-bundle.tar.gz"
 CHECKS: dict[str, bool] = {}
 GUEST_OS = ""
 ADMIN_PASSWORD = "Aa" + secrets.token_urlsafe(18)
@@ -587,7 +589,7 @@ def main() -> int:
             "cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker-compose.yml exec -T backend alembic current 2>/dev/null | tail -1"
         )
         save("alembic-current.txt", head)
-        check("migration_head", "d4e6f8a1b2c3" in head, head[-100:])
+        check("migration_head", EXPECTED_HEAD in head, head[-100:])
 
         # 部署镜像必须含全部运行时依赖（历史缺陷：手写 pip 清单漏掉 jsonschema/PyYAML）
         deps = guest.run(
@@ -759,7 +761,7 @@ def main() -> int:
             and "at14-before-backup" in rows
             and "at14-after-backup" not in rows
             and restore_health == 200
-            and "d4e6f8a1b2c3" in after_head,
+            and EXPECTED_HEAD in after_head,
             f"dir={backup_dir} rows={rows.strip()} health={restore_health}",
         )
 
@@ -938,7 +940,7 @@ def main() -> int:
                 and reboot_health == 200
                 and post_gateway == 200
                 and "at14-before-reboot" in post_data
-                and "d4e6f8a1b2c3" in post_head,
+                and EXPECTED_HEAD in post_head,
                 json.dumps(reboot_info, ensure_ascii=False)[:400],
             )
 
@@ -946,13 +948,16 @@ def main() -> int:
         web_result: dict[str, Any] = {}
         if os.environ.get("AT14_WEB", "1") == "1":
             tunnel_port = int(os.environ.get("AT14_WEB_PORT", "18088"))
-            start_tunnel(guest.client.get_transport(), tunnel_port, "127.0.0.1", 8088)
-            completed = subprocess.run(
-                [os.environ.get("VVP_BROWSER_PYTHON", sys.executable), str(ROOT / "scripts/p6/browser_acceptance.py"),
-                 str(EVID), "web-e2e"],
-                env={**os.environ, "VVP_TEST_PAGE": f"http://127.0.0.1:{tunnel_port}/", "VVP_ADMIN_PASSWORD": ADMIN_PASSWORD},
-                timeout=180, check=False,
-            )
+            browser_script = os.environ.get("AT14_BROWSER_SCRIPT", str(ROOT / "scripts/p6/browser_acceptance.py"))
+            tunnel = start_tunnel(guest.client.get_transport(), tunnel_port, "127.0.0.1", 8088)
+            try:
+                completed = subprocess.run(
+                    [os.environ.get("VVP_BROWSER_PYTHON", sys.executable), browser_script, str(EVID), "web-e2e"],
+                    env={**os.environ, "VVP_TEST_PAGE": f"http://127.0.0.1:{tunnel_port}/", "VVP_ADMIN_PASSWORD": ADMIN_PASSWORD},
+                    timeout=180, check=False,
+                )
+            finally:
+                tunnel.close()
             if completed.returncode == 0:
                 web_result = json.loads((EVID / "web-e2e-result.json").read_text(encoding="utf-8"))
             else:
