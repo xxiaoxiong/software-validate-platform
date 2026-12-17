@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.access_tickets import purge_expired_read_tickets
 from app.config import get_settings
 from app.compatibility.cpu import normalize_arch
 from app.db import SessionLocal
@@ -1451,6 +1452,7 @@ def reap_expired(session: Session) -> dict[str, Any]:
         except Exception as exc:
             results.append({"sandbox_id": sandbox_id, "result": "FAILED", "error": str(exc)})
     reap_preview_relays()
+    purge_expired_read_tickets()
     return {"processed": len(targets), "results": results}
 
 

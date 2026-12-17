@@ -77,7 +77,7 @@
 |R3-06|IN_PROGRESS|产品、配方、契约、节点登记与项目准备入口；配置能力与全场景未验证|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |R3-07|IN_PROGRESS|Chrome 触发真实 Ubuntu KVM 启动、文件摘要、SSH、实测快照及清理；多节点、镜像变化与 TCG 实测待补|[browser-image.json](../../artifacts/v2/test-evidence/browser-image.json)|
 |R3-08|IN_PROGRESS|新增业务签验、报告和成员能力检查，Chrome 实测四角色与全局角色上限。旧 API 全面迁移及对象级组合尚需补测|[browser-admin.json](../../artifacts/v2/test-evidence/browser-admin.json)|
-|R3-09|IN_PROGRESS|终端短票据、报告 Bearer 下载、部署 REST 事件及旧 SSE 请求头鉴权。实测终端票据重放拒绝，预览停用及到期均拒绝访问；还需专用下载与 SSE 票据及对象权能全矩阵|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json) · [preview-expiry.json](../../artifacts/v2/test-evidence/preview-expiry.json)|
+|R3-09|IN_PROGRESS|Chrome 已使用用途、用户、项目、对象及 Guest 文件路径绑定的单次下载和 SSE 票据。实际到期、撤销、重放和用途不符均拒绝，断网后按序补取事件。WebSocket 一次性票据与受控预览分别验证。完整生产 CSP 与凭据专项待复核|[下载与 SSE](../../artifacts/v2/test-evidence/browser-read-tickets.json) · [终端](../../artifacts/v2/test-evidence/browser-guest.json) · [预览](../../artifacts/v2/test-evidence/preview-expiry.json)|
 |R3-10|PASS|真实原生与 Docker 样例分别绑定不同的固定清单版本，集成测试核对未绑定的旧记录|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json) · [browser-docker.json](../../artifacts/v2/test-evidence/browser-docker.json) · [current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 |R3-11|IN_PROGRESS|真实双样例分别完成两项必测并签验。证据要求、选测跳过及失败状态仍需扩大浏览器覆盖|[browser-docker.json](../../artifacts/v2/test-evidence/browser-docker.json)|
 |R3-12|IN_PROGRESS|报告需清单、签名、复核、摘要与检查一致。全状态覆盖待扩展|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
@@ -133,7 +133,7 @@
 |R6-15|IN_PROGRESS|修复总览项目隔离与部分通用 JWT 暴露，权能全矩阵和遗留入口需专项复测|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 |R6-16|IN_PROGRESS|真实 KVM 1/2/4 均成功，墙钟约 36/62/129 秒，内存采样约 1682/2616/4469 MiB，实际超额拒绝。持续峰值采样与前端长列表专项待补|[concurrency/result.json](../../artifacts/v2/test-evidence/concurrency/result.json)|
 |R6-17|PASS|独立项目连续运行 7233.44 秒，实际创建、复采、运行与删除 76 个 KVM Guest，无欠清理节点域、覆盖盘或活动项目预留。过程采样包含 readiness、磁盘及节点资源|[初轮](../../artifacts/v2/test-evidence/kvm-soak.log) · [复测](../../artifacts/v2/test-evidence/v2-soak-1797406867126.json)|
-|R6-18|IN_PROGRESS|数据库真实停止时存活 200、就绪 503，恢复后就绪 200；隔离 Worker 强制退出后的任务状态实测保留。磁盘水位与指标采样待补|[recovery-faults.json](../../artifacts/v2/test-evidence/recovery-faults.json)|
+|R6-18|IN_PROGRESS|数据库真实停止时存活 200、就绪 503，恢复后就绪 200。隔离 Worker 强制退出后的任务状态实测保留，Chrome 断网重连后按序显示实际事件。磁盘水位与指标采样待补|[恢复](../../artifacts/v2/test-evidence/recovery-faults.json) · [事件](../../artifacts/v2/test-evidence/browser-read-tickets.json)|
 |R6-19|IN_PROGRESS|真实升级回滚 14 项通过，a61fb2d539e4 发行包在 Ubuntu 22.04 和 24.04 干净 Guest 离线安装、恢复、重启及 Chrome 分别通过 29 项。发行清单已生成，正式目标物理节点、完整构建和许可复核尚缺|[升级](../../artifacts/v2/test-evidence/upgrade-a61fb2d539e4/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-a61-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-a61-noble/result.json)|
 |R6-20|IN_PROGRESS|本机 Ruff、pytest、Go 和前端检查通过；CI 远端和许可审查未全|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 

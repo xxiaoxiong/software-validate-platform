@@ -17,13 +17,13 @@
 - Chrome 在不同 KVM Guest 对原生和 Docker 离线样例完成实机部署、应用验证、固定清单签验和报告下载。两份报告为 `PASS_IN_SCOPE`。同一原生部署的三个版次依次保留实际预览失败、只完成一项必测、完整签验，历史摘要逐一核对。另一原生样例失败后用相同制品的新配方重新部署，保留先前失败版本。[测试证据](TEST_EVIDENCE.md)
 - 1 GiB、5 GiB 实测浏览器断点续传、流式下载和 Guest SFTP 往返，SHA-256 一致。并发 1、2、4 的 KVM 沙箱均实际启动并清理，节点按 8 vCPU 配额拒绝超额请求。[测试证据](TEST_EVIDENCE.md)
 - 真实 Agent 重启、Worker 强制退出、数据库断开、SSH 断连及测试盘空间耗尽均在独立栈复测。实际安装取消与超时均确认 Guest 进程已停止，并标记剩余副作用待人工恢复。覆盖盘清理失败时保留配额，成功重试再释放。连续两小时完成 76 次 KVM 创建、运行与清理循环。[故障与稳定性](TEST_EVIDENCE.md)
-- 当前 92 项后端测试通过，Go 检查和前端构建通过。[本轮检查](../../artifacts/v2/test-evidence/lifecycle-ci.log) · [运行说明](USER_GUIDE.md) · [视觉审查](VISUAL_REVIEW.md) · [验收索引](../../artifacts/v2/acceptance-index.json)
+- 当前 94 项后端测试通过，Go 检查和前端构建通过。真实下载使用一次性读取票据，任务事件断网重连后保持序号连续。[本轮检查](../../artifacts/v2/test-evidence/read-tickets-ci-rerun.log) · [浏览器实测](../../artifacts/v2/test-evidence/browser-read-tickets.json) · [验收索引](../../artifacts/v2/acceptance-index.json)
 - 独立 ARM64 TCG 实测应用访问、持久写入和清理。即使完成已固定的必测清单，诊断部署仍禁止签验，实际报告为 `INCOMPLETE`。[诊断和报告门禁](../../artifacts/v2/test-evidence/arm64-tcg-report/report-gate.json)
 - Ubuntu 22.04 和 24.04 的离线部署、备份恢复、重启及 Chrome 验收各通过 29 项。Linux AMD64 从清洁源码构建两种采集器、Agent 和前端通过。[22.04](../../artifacts/v2/test-evidence/clean-linux-a61-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-a61-noble/result.json) · [源码构建](../../artifacts/v2/test-evidence/linux-source-build-retry.log)
 
 ## 启动及回退
 
-当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`，前端由现有网关提供。迁移在控制面启动时执行，最新迁移头为 `a61fb2d539e4`，包含清单、工作区、项目沙箱准入配额及任务尝试人工恢复状态。[本机工作台](http://127.0.0.1:8088/)
+当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`，前端由现有网关提供。迁移在控制面启动时执行，最新迁移头为 `b709a64fd812`，增加一次性读取票据存储。[本机工作台](http://127.0.0.1:8088/)
 
 回退须保留数据库和制品一致备份。原前端入口副本保存在 artifacts/v2/frontend-v1-index.html，本机旧镜像标签为 vvp/platform-backend:v1-local-restore。独立 Compose 栈已验证从 V1 迁移头 `d4e6f8a1b2c3` 升级到 V2 `a61fb2d539e4`，恢复升级前数据库快照并回退旧镜像。先在隔离库验证数据和制品恢复，再安排目标环境回退。[演练结果](../../artifacts/v2/test-evidence/upgrade-a61fb2d539e4/result.json)
 

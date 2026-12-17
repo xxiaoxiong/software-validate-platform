@@ -1,7 +1,7 @@
 <script setup>
 import PageHeader from "../components/ui/PageHeader.vue"
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { api, getToken } from '../api'
+import { api, downloadArtifact } from '../api'
 import { RouterLink, useRoute } from 'vue-router'
 import { Plus, RefreshCw } from '@lucide/vue'
 import ContractEditor from '../components/domain/ContractEditor.vue'
@@ -362,21 +362,9 @@ async function analyze(artifact) {
 async function download(artifact) {
   error.value = ''
   try {
-    const resp = await fetch(api.artifactDownloadUrl(props.projectId, artifact.id), {
-      headers: { Authorization: `Bearer ${getToken()}` }
-    })
-    if (!resp.ok) throw new Error(`${resp.status} 下载失败`)
-    const blob = await resp.blob()
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = artifact.name
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    URL.revokeObjectURL(url)
+    await downloadArtifact(props.projectId, artifact)
   } catch (e) {
-    handleError(e)
+    if (e.name !== 'AbortError') handleError(e)
   }
 }
 
@@ -579,7 +567,7 @@ onMounted(async () => {
             <td class="muted">{{ versionName(a.product_version_id) }}</td>
             <td class="muted">{{ a.created_at }}</td>
             <td>
-              <button :disabled="analyzingId === a.id" @click="analyze(a)">
+              <button v-if="canEdit" :disabled="analyzingId === a.id" @click="analyze(a)">
                 {{ analyzingId === a.id ? '分析中…' : '重新分析' }}
               </button>
               <button style="margin-left: 6px" @click="analysisArtifact = a">查看分析</button>

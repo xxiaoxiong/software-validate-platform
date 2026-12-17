@@ -25,6 +25,22 @@ from app.config import get_settings
 from app.errors import ApiError
 from app.storage.local import storage
 
+FILE_ALLOWED_PREFIXES = ("/home/", "/opt/", "/srv/", "/tmp/", "/var/log/", "/var/tmp/", "/data/", "/root/")
+FILE_DENIED = ("/etc/shadow", "/etc/sudoers", "/boot/", "/dev/", "/proc/", "/sys/", "/run/secrets/")
+
+
+def check_guest_path(path: str) -> str:
+    if not path.startswith("/") or any(ord(character) < 32 or ord(character) == 127 for character in path):
+        raise ApiError("INVALID_PATH", "必须使用绝对路径", status_code=400)
+    normalized = posixpath.normpath(path)
+    if normalized != path:
+        raise ApiError("INVALID_PATH", "路径必须已规范化", status_code=400)
+    if any(normalized.startswith(prefix) for prefix in FILE_DENIED):
+        raise ApiError("FORBIDDEN_PATH", "该路径被策略禁止访问", status_code=403)
+    if not any(normalized == prefix.rstrip("/") or normalized.startswith(prefix) for prefix in FILE_ALLOWED_PREFIXES):
+        raise ApiError("FORBIDDEN_PATH", "仅允许在授权目录内操作文件", status_code=403)
+    return normalized
+
 
 @dataclass
 class CommandResult:

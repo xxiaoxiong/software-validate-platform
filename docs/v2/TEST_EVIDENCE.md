@@ -28,6 +28,7 @@
 |真实安装、取消和超时|scripts/v2/managed_deployment.py|test-evidence/managed-deployment.json。隔离真实 KVM 的原生与 Docker 成功，取消和超时均确认停止对应 systemd 单元，任务 NEEDS_MANUAL_RECOVERY，部署 UNKNOWN，四台 Guest 全清理|
 |Agent、Worker、数据库故障|scripts/v2/recovery_faults.py|test-evidence/recovery-faults.json。独立栈停止 Agent 后恢复，域保持运行；杀掉 Worker 后真实步骤未重放，尝试数为 1；停止数据库期间存活 200、就绪 503，数据库恢复后就绪 200，实际 Guest 清理|
 |短时预览撤销与到期|scripts/v2/preview_expiry.py|test-evidence/preview-expiry.json。实际应用可访问。独立 Agent 停止期间，撤销返回 202 且旧链接立即 403，真实 TTL 到期后同样返回 403，保留原中继。Agent 恢复后实际端口释放并复用，新链接可访问，旧链接仍拒绝|
+|单次读取票据与事件断线恢复|scripts/v2/browser_read_tickets.py|test-evidence/browser-read-tickets.json。Chrome 用请求头票据读取真实快照原文、制品、归档报告和 Guest 文件，核对下载摘要。真实 KVM 任务断网后补齐完整事件。用错用途、撤销、自然到期及重放均拒绝|
 |SSH 断连、覆盖盘删除故障和磁盘超限|scripts/v2/recovery_ssh.py、scripts/v2/recovery_cleanup.py、scripts/v2/recovery_enospc.py|test-evidence/recovery-ssh.json、recovery-cleanup.json、recovery-enospc.json。独立节点真实中断活动 SSH，退出结果缺失时任务进入人工恢复。覆盖盘删除故障后保留配额，重试释放。2 MiB 私有挂载真实耗尽空间，qemu-img 因 ENOSPC 启动失败，后续核对网络、转发规则、域及文件均恢复|
 |源码检查|scripts/ci/local.ps1 的 Check、npm run typecheck|test-evidence/current-ci.log、current-typecheck.log、current-frontend-build.log|
 |迁移与运行|Compose 专用栈上构建并重启 backend 与 worker|test-evidence/current-local-compose.log，数据库迁移增量已执行|

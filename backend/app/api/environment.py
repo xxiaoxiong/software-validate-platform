@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, File, Form, Query, UploadFile
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
+from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.environment.diff import compare_snapshots
@@ -170,15 +171,17 @@ def get_snapshot(
 
 
 @router.get("/projects/{project_id}/environment-snapshots/{snapshot_id}/raw")
-def download_raw_report(project_id: int, snapshot_id: int, user: CurrentUser, session: DbSession):
+def download_raw_report(project_id: int, snapshot_id: int, request: Request, user: CurrentUser, session: DbSession):
     ensure_project_access(session, user, project_id)
     snapshot = session.get(EnvironmentSnapshot, snapshot_id)
     if snapshot is None or snapshot.project_id != project_id or not snapshot.raw_path:
         raise ApiError("NOT_FOUND", "原始报告不存在", status_code=404)
+    consume_read_ticket(request, session, user, "snapshot.raw", project_id, snapshot_id)
     path = storage.object_path(snapshot.raw_path)
     if not path.is_file():
         raise ApiError("NOT_FOUND", "原始报告文件缺失", status_code=404)
-    return FileResponse(path, media_type="application/json", filename=f"{snapshot.report_id}.json")
+    return FileResponse(path, media_type="application/json", filename=f"{snapshot.report_id}.json",
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/projects/{project_id}/environment-diffs")

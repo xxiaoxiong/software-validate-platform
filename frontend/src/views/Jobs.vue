@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ArrowLeft, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { api } from '../api'
+import { api, streamJobEvents } from '../api'
 import { confirmAction } from '../app/confirm'
 import { errorMessage, formatTime, jobLabel, jobStage } from '../app/presentation'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -19,6 +19,7 @@ const list = ref(null)
 const detail = ref(null)
 const events = ref([])
 const eventCursor = ref(0)
+const streamState = ref('idle')
 const error = ref('')
 const busy = ref(false)
 const cancelling = ref(false)
@@ -32,6 +33,34 @@ const controller = new AbortController()
 let listController
 let timer
 const active = new Set(['QUEUED', 'CLAIMED', 'RUNNING', 'WAITING_USER', 'CANCEL_REQUESTED'])
+let streaming = false
+
+function addEvents(rows) {
+  for (const row of rows) {
+    if (row.seq <= eventCursor.value) continue
+    events.value.push(row)
+    eventCursor.value = row.seq
+  }
+}
+
+async function followEvents() {
+  if (streaming || controller.signal.aborted || !active.has(detail.value?.status)) return
+  streaming = true
+  streamState.value = 'live'
+  let outcome
+  try {
+    outcome = await streamJobEvents(props.projectId, jobId, {
+      lastSeq: eventCursor.value, signal: controller.signal, onEvent: event => addEvents([event]),
+    })
+  } catch {
+    // Subsequent list polling resumes from the last accepted sequence.
+  } finally {
+    streaming = false
+  }
+  if (controller.signal.aborted) return
+  streamState.value = outcome ? 'idle' : 'retry'
+  if (outcome === 'end' || outcome === 'reconnect') await load()
+}
 
 async function load() {
   listController?.abort()
@@ -49,10 +78,12 @@ async function load() {
         return
       }
       detail.value = job
-      const page = await api.jobEvents(jobId, { lastSeq: eventCursor.value, signal })
-      if (signal.aborted) return
-      events.value.push(...page.items)
-      eventCursor.value = page.last_seq
+      if (!streaming) {
+        const page = await api.jobEvents(jobId, { lastSeq: eventCursor.value, signal })
+        if (signal.aborted) return
+        addEvents(page.items)
+        followEvents()
+      }
     } else {
       list.value = await api.jobs(props.projectId, { page: currentPage.value, pageSize, status: status.value, signal })
     }
@@ -122,7 +153,7 @@ onBeforeUnmount(() => {
       <p v-if="errorMessage(detail.error)" class="inline-error" role="status">{{ errorMessage(detail.error) }}</p>
       <div v-if="detail.result?.sandbox_id" class="related-link"><RouterLink :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: detail.result.sandbox_id } }">打开关联沙箱 #{{ detail.result.sandbox_id }}</RouterLink></div>
       <section class="surface">
-        <header class="section-heading"><h2>事件时间线</h2><p>按服务端事件顺序展示</p></header>
+        <header class="section-heading"><h2>事件时间线</h2><p v-if="streamState === 'retry'">实时连接中断，正在补取事件。</p></header>
         <ol v-if="events.length" class="timeline">
           <li v-for="event in events" :key="event.seq">
             <div class="timeline-time"><time :datetime="event.created_at">{{ formatTime(event.created_at) }}</time><code>#{{ event.seq }}</code></div>

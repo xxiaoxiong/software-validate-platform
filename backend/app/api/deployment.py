@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import defer
 
 from app.acceptance import ChecklistCreate, acceptance_coverage, checklist_out, latest_acceptance, latest_checklist, validate_checklist
+from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access, ensure_project_capability
 from app.errors import ApiError
@@ -542,11 +543,12 @@ def get_report(project_id: int, report_id: int, user: CurrentUser, session: DbSe
 
 
 @router.get("/projects/{project_id}/reports/{report_id}/download")
-def download_report(project_id: int, report_id: int, user: CurrentUser, session: DbSession):
+def download_report(project_id: int, report_id: int, request: Request, user: CurrentUser, session: DbSession):
     ensure_project_access(session, user, project_id)
     report = session.get(Report, report_id)
     if report is None or report.project_id != project_id:
         raise ApiError("NOT_FOUND", "报告不存在", status_code=404)
+    consume_read_ticket(request, session, user, "report.download", project_id, report_id)
     path = storage.object_path(report.path)
     if not path.is_file():
         raise ApiError("NOT_FOUND", "报告文件缺失", status_code=404)
@@ -554,4 +556,5 @@ def download_report(project_id: int, report_id: int, user: CurrentUser, session:
         raise ApiError("REPORT_CORRUPTED", "报告摘要与归档不一致", status_code=409)
     record_audit(session, action="report.download", user=user, project_id=project_id, object_type="report", object_id=report.id)
     session.commit()
-    return FileResponse(path, media_type="text/html", filename=f"report-{report.id}-v{report.version}.html")
+    return FileResponse(path, media_type="text/html", filename=f"report-{report.id}-v{report.version}.html",
+                        headers={"Cache-Control": "private, no-store"})

@@ -77,6 +77,22 @@ const post = (path, body) => request(path, { method: 'POST', body })
 const put = (path, body) => request(path, { method: 'PUT', body })
 const del = (path) => request(path, { method: 'DELETE' })
 
+async function scopedRead(projectId, purpose, objectId, path, { signal, guestPath } = {}) {
+  const controllerSignal = combineSignals(signal, requestScope())
+  const grant = await request(`/projects/${projectId}/read-tickets`, {
+    method: 'POST', body: { purpose, object_id: objectId, ...(guestPath ? { path: guestPath } : {}) }, signal: controllerSignal,
+  })
+  const response = await fetch(BASE + path, {
+    headers: { Authorization: `Bearer ${getToken()}`, 'X-VVP-Read-Ticket': grant.ticket },
+    signal: controllerSignal, cache: 'no-store',
+  })
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    throw new ApiError(data?.message || `读取失败（${response.status}）`, { status: response.status, code: data?.error_code })
+  }
+  return response
+}
+
 // A resume key only holds an opaque session ID. The server's received-chunk list is authoritative.
 async function uploadArtifact(projectId, file, { kind, productVersionId, deploymentMode, userId, onProgress, signal }) {
   if (!file.size) throw new Error('请选择非空制品文件。')
@@ -181,7 +197,10 @@ export const api = {
     return get(`/projects/${projectId}/environment-snapshots?${query}`)
   },
   snapshot: (projectId, id) => get(`/projects/${projectId}/environment-snapshots/${id}`),
-  snapshotRaw: (projectId, id) => get(`/projects/${projectId}/environment-snapshots/${id}/raw`),
+  snapshotRaw: async (projectId, id) => {
+    const response = await scopedRead(projectId, 'snapshot.raw', id, `/projects/${projectId}/environment-snapshots/${id}/raw`)
+    return response.json()
+  },
   envDiff: (projectId, body) => post(`/projects/${projectId}/environment-diffs`, body),
 
   products: (projectId) => get(`/projects/${projectId}/products`),
@@ -198,7 +217,6 @@ export const api = {
   },
   artifact: (projectId, id) => get(`/projects/${projectId}/artifacts/${id}`),
   analyzeArtifact: (projectId, id) => post(`/projects/${projectId}/artifacts/${id}/analyze`),
-  artifactDownloadUrl: (projectId, id) => `${BASE}/projects/${projectId}/artifacts/${id}/download`,
 
   contracts: (projectId, versionId) => get(`/projects/${projectId}/product-versions/${versionId}/contracts`),
   createContract: (projectId, versionId, body) => post(`/projects/${projectId}/product-versions/${versionId}/contracts`, body),
@@ -271,7 +289,6 @@ export const api = {
     return get(`/projects/${projectId}/reports?${query}`)
   },
   report: (projectId, id) => get(`/projects/${projectId}/reports/${id}`),
-  reportDownloadUrl: (projectId, id) => `${BASE}/projects/${projectId}/reports/${id}/download`,
 
   knowledgeNotes: (projectId, params = {}) => {
     const query = new URLSearchParams()
@@ -302,53 +319,72 @@ export const api = {
 }
 
 export async function downloadReport(projectId, reportId, version) {
-  const response = await fetch(api.reportDownloadUrl(projectId, reportId), {
-    headers: { Authorization: `Bearer ${getToken()}` },
-    signal: combineSignals(requestScope(), AbortSignal.timeout(45000)),
-    cache: 'no-store',
-  })
-  if (!response.ok) {
-    const data = await response.json().catch(() => null)
-    throw new ApiError(data?.message || `报告下载失败（${response.status}）`, { status: response.status })
+  await downloadFile(projectId, 'report.download', reportId, `/projects/${projectId}/reports/${reportId}/download`, {
+    name: `report-${reportId}-v${version}.html`
+  }, { signal: AbortSignal.timeout(45000) })
+}
+
+export async function downloadGuestFile(projectId, sandboxId, row, signal) {
+  const path = `/projects/${projectId}/sandboxes/${sandboxId}/files/download?path=${encodeURIComponent(row.path)}`
+  await downloadFile(projectId, 'guest.download', sandboxId, path, row, { signal, guestPath: row.path })
+}
+
+export async function downloadArtifact(projectId, artifact, signal) {
+  const { id, name, size_bytes: size } = artifact
+  await downloadFile(projectId, 'artifact.download', id, `/projects/${projectId}/artifacts/${id}/download`, { name, size }, { signal })
+}
+
+async function downloadFile(projectId, purpose, objectId, path, { name, size = 0 }, options) {
+  let destination
+  const limit = 64 * 1024 * 1024
+  if (size > limit) {
+    if (!window.showSaveFilePicker) throw new Error('此浏览器无法流式保存大文件，请用 Chromium 的本机或 HTTPS 工作台。')
+    destination = await window.showSaveFilePicker({ suggestedName: name })
+  }
+  const response = await scopedRead(projectId, purpose, objectId, path, options)
+  if (destination) {
+    const file = await destination.createWritable()
+    await response.body.pipeTo(file, { signal: options.signal })
+    return
+  }
+  const length = response.headers.get('Content-Length')
+  if (length === null || !/^\d+$/.test(length) || Number(length) > limit) {
+    await response.body.cancel()
+    throw new Error('无法确认文件可在浏览器缓冲区内保存，请刷新数据后重试。')
   }
   const url = URL.createObjectURL(await response.blob())
   const link = document.createElement('a')
   link.href = url
-  link.download = `report-${reportId}-v${version}.html`
+  link.download = name
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export async function downloadGuestFile(projectId, sandboxId, row, signal) {
-  let destination
-  const large = row.size > 64 * 1024 * 1024
-  if (large) {
-    if (!window.showSaveFilePicker) throw new Error('此浏览器无法流式保存大文件，请用 Chromium 的本机或 HTTPS 工作台。')
-    destination = await window.showSaveFilePicker({ suggestedName: row.name })
+export async function streamJobEvents(projectId, jobId, { lastSeq = 0, signal, onEvent }) {
+  const response = await scopedRead(projectId, 'job.stream', jobId, `/jobs/${jobId}/stream?last_seq=${lastSeq}`, { signal })
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffered = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) return 'disconnected'
+      buffered += value
+      let boundary
+      while ((boundary = buffered.indexOf('\n\n')) >= 0) {
+        const lines = buffered.slice(0, boundary).split('\n')
+        buffered = buffered.slice(boundary + 2)
+        const kind = lines.find(line => line.startsWith('event: '))?.slice(7)
+        if (!kind) continue
+        const data = JSON.parse(lines.find(line => line.startsWith('data: ')).slice(6))
+        if (kind === 'job-event') onEvent(data)
+        else if (kind === 'end' || kind === 'reconnect') return kind
+        else if (kind === 'error') throw new ApiError('事件连接已关闭，请重新连接。', { code: data.error_code })
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
-  const path = `/projects/${projectId}/sandboxes/${sandboxId}/files/download?path=${encodeURIComponent(row.path)}`
-  const response = await fetch(BASE + path, {
-    headers: { Authorization: `Bearer ${getToken()}` }, signal: combineSignals(signal, requestScope()),
-  })
-  if (!response.ok) {
-    const data = await response.json().catch(() => null)
-    throw new ApiError(data?.message || `文件下载失败（${response.status}）`, { status: response.status })
-  }
-  if (destination) {
-    const file = await destination.createWritable()
-    await response.body.pipeTo(file, { signal })
-    return
-  }
-  if (Number(response.headers.get('Content-Length')) > 64 * 1024 * 1024) {
-    await response.body.cancel()
-    throw new Error('文件大小已变化，请刷新目录后重试。')
-  }
-  const url = URL.createObjectURL(await response.blob())
-  const link = document.createElement('a')
-  link.href = url
-  link.download = row.name
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 // 统一长任务等待：轮询 Job 状态，供向导/沙箱详情复用。

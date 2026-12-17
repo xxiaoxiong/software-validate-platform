@@ -706,6 +706,22 @@ class PreviewSession(Base, TimestampMixin):
     last_access_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ReadTicket(Base):
+    __tablename__ = "read_tickets"
+    __table_args__ = (Index("ix_read_tickets_expires_at", "expires_at"), Index("ix_read_tickets_user_id", "user_id"))
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False)
+    object_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    target_path: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class TerminalSession(Base, TimestampMixin):
     __tablename__ = "terminal_sessions"
 

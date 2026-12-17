@@ -10,11 +10,12 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
+from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.db import SessionLocal
 from app.errors import ApiError
-from app.models import DeploymentRun, Job, JobEvent, Sandbox, User, utcnow
+from app.models import DeploymentRun, Job, JobEvent, ReadTicket, Sandbox, User, utcnow
 
 router = APIRouter(tags=["jobs"])
 
@@ -105,7 +106,7 @@ def list_events(
     }
 
 
-def _stream_event_batch(job_id: int, user_id: int, seq: int):
+def _stream_event_batch(job_id: int, user_id: int, seq: int, ticket_id: str | None = None):
     with SessionLocal() as session:
         user = session.get(User, user_id)
         if user is None or not user.is_active:
@@ -114,9 +115,14 @@ def _stream_event_batch(job_id: int, user_id: int, seq: int):
         if job is None:
             raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
         ensure_project_access(session, user, job.project_id)
+        if ticket_id:
+            ticket = session.get(ReadTicket, ticket_id)
+            if ticket is None or ticket.revoked_at is not None:
+                raise ApiError("READ_TICKET_INVALID", "事件票据已撤销", status_code=401)
         rows = session.scalars(select(JobEvent).where(JobEvent.job_id == job_id, JobEvent.seq > seq)
                                .order_by(JobEvent.seq).limit(200)).all()
-        return job.status, [{"seq": row.seq, "type": row.type, "message": row.message, "payload": row.payload or {}} for row in rows]
+        return job.status, [{"seq": row.seq, "type": row.type, "message": row.message,
+                             "payload": row.payload or {}, "created_at": row.created_at.isoformat()} for row in rows]
 
 
 @router.get("/jobs/{job_id}/stream")
@@ -131,18 +137,20 @@ async def stream_events(
     if job is None:
         raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
     ensure_project_access(session, user, job.project_id)
+    ticket = consume_read_ticket(request, session, user, "job.stream", job.project_id, job_id)
     user_id = user.id
     session.close()
 
     async def generator():
         seq = last_seq
         idle = 0
-        until = time.monotonic() + 90
+        duration = min(90, (ticket.expires_at - utcnow()).total_seconds()) if ticket else 90
+        until = time.monotonic() + duration
         while time.monotonic() < until:
             if await request.is_disconnected():
                 return
             try:
-                status, events = await run_in_threadpool(_stream_event_batch, job_id, user_id, seq)
+                status, events = await run_in_threadpool(_stream_event_batch, job_id, user_id, seq, ticket.id if ticket else None)
             except ApiError as exc:
                 yield "event: error\ndata: " + json.dumps({"error_code": exc.error_code}) + "\n\n"
                 return

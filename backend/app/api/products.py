@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
 from app.config import get_settings
 from app.deps import CurrentUser, DbSession, ensure_project_access
@@ -412,17 +413,19 @@ def get_artifact(project_id: int, artifact_id: int, user: CurrentUser, session: 
 
 
 @router.get("/projects/{project_id}/artifacts/{artifact_id}/download")
-def download_artifact(project_id: int, artifact_id: int, user: CurrentUser, session: DbSession):
+def download_artifact(project_id: int, artifact_id: int, request: Request, user: CurrentUser, session: DbSession):
     ensure_project_access(session, user, project_id)
     artifact = session.get(Artifact, artifact_id)
     if artifact is None or artifact.project_id != project_id:
         raise ApiError("NOT_FOUND", "制品不存在", status_code=404)
+    consume_read_ticket(request, session, user, "artifact.download", project_id, artifact_id)
     path = storage.object_path(artifact.storage_path)
     if not path.is_file():
         raise ApiError("NOT_FOUND", "制品文件缺失", status_code=404)
     record_audit(session, action="artifact.download", user=user, project_id=project_id, object_type="artifact", object_id=artifact.id)
     session.commit()
-    return FileResponse(path, media_type="application/octet-stream", filename=artifact.name)
+    return FileResponse(path, media_type="application/octet-stream", filename=artifact.name,
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/projects/{project_id}/artifacts/{artifact_id}/analyze")

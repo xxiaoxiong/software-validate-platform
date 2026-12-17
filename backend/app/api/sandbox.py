@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from anyio import CancelScope
 from starlette.concurrency import run_in_threadpool
 
+from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
 from app.compatibility.cpu import normalize_arch
 from app.config import get_settings
@@ -38,6 +39,8 @@ from app.models import (
     User,
     utcnow,
 )
+from app.sandbox.guest import check_guest_path
+from app.sandbox.provisioning import SystemProfile
 from app.sandbox.service import (
     _ssh_connector,  # noqa: PLC2701 - 复用同一连接策略
     allocate_preview_relay_port,
@@ -46,15 +49,11 @@ from app.sandbox.service import (
     sandbox_to_dict,
     snapshot_sandbox,
 )
-from app.sandbox.provisioning import SystemProfile
 from app.security import decode_access_token, new_token, token_hash
 from app.storage.local import storage
 from app.validation import lock_attempt
 
 router = APIRouter(tags=["sandbox"])
-
-FILE_ALLOWED_PREFIXES = ("/home/", "/opt/", "/srv/", "/tmp/", "/var/log/", "/var/tmp/", "/data/", "/root/")
-FILE_DENIED = ("/etc/shadow", "/etc/sudoers", "/boot/", "/dev/", "/proc/", "/sys/", "/run/secrets/")
 
 
 class ImageCreate(BaseModel):
@@ -599,26 +598,13 @@ def _get_sandbox(session, project_id: int, sandbox_id: int) -> Sandbox:
 
 
 # --- 文件 ------------------------------------------------------------------
-def _check_path(path: str) -> str:
-    if not path.startswith("/") or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
-        raise ApiError("INVALID_PATH", "必须使用绝对路径", status_code=400)
-    normalized = posixpath.normpath(path)
-    if normalized != path:
-        raise ApiError("INVALID_PATH", "路径必须已规范化", status_code=400)
-    if any(normalized.startswith(prefix) for prefix in FILE_DENIED):
-        raise ApiError("FORBIDDEN_PATH", "该路径被策略禁止访问", status_code=403)
-    if not any(normalized == p.rstrip("/") or normalized.startswith(p) for p in FILE_ALLOWED_PREFIXES):
-        raise ApiError("FORBIDDEN_PATH", "仅允许在授权目录内操作文件", status_code=403)
-    return normalized
-
-
 @router.get("/projects/{project_id}/sandboxes/{sandbox_id}/files")
 def list_files(
     project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession, path: str = Query(default="/home/vvp")
 ) -> dict:
     ensure_project_access(session, user, project_id)
     _get_sandbox(session, project_id, sandbox_id)
-    path = _check_path(path)
+    path = check_guest_path(path)
     sandbox = session.get(Sandbox, sandbox_id)
     connector = _ssh_connector(session, sandbox)  # type: ignore[arg-type]
     try:
@@ -634,7 +620,7 @@ def read_file(
 ) -> dict:
     ensure_project_access(session, user, project_id)
     _get_sandbox(session, project_id, sandbox_id)
-    path = _check_path(path)
+    path = check_guest_path(path)
     sandbox = session.get(Sandbox, sandbox_id)
     connector = _ssh_connector(session, sandbox)  # type: ignore[arg-type]
     try:
@@ -648,7 +634,7 @@ def read_file(
 def write_file(project_id: int, sandbox_id: int, payload: FileWrite, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
     _get_sandbox(session, project_id, sandbox_id)
-    path = _check_path(payload.path)
+    path = check_guest_path(payload.path)
     sandbox = session.get(Sandbox, sandbox_id)
     connector = _ssh_connector(session, sandbox)  # type: ignore[arg-type]
     try:
@@ -670,7 +656,7 @@ def upload_file(
     path: str = Form(...),
 ) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    path = _check_path(path)
+    path = check_guest_path(path)
     target = _reserve_file_transfer(session, project_id, sandbox_id)
     size = file.size
     if size is None or size > get_settings().max_upload_bytes:
@@ -702,7 +688,7 @@ def copy_artifact_to_guest(
     project_id: int, sandbox_id: int, payload: GuestArtifactCopy, user: CurrentUser, session: DbSession,
 ) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    path = _check_path(payload.path)
+    path = check_guest_path(payload.path)
     sandbox = _reserve_file_transfer(session, project_id, sandbox_id)
     artifact = session.get(Artifact, payload.artifact_id)
     if not artifact or artifact.project_id != project_id:
@@ -726,11 +712,12 @@ def copy_artifact_to_guest(
 
 @router.get("/projects/{project_id}/sandboxes/{sandbox_id}/files/download")
 def download_file(
-    project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession, path: str = Query(...)
+    project_id: int, sandbox_id: int, request: Request, user: CurrentUser, session: DbSession, path: str = Query(...)
 ):
     ensure_project_access(session, user, project_id)
     sandbox = _get_sandbox(session, project_id, sandbox_id)
-    path = _check_path(path)
+    path = check_guest_path(path)
+    consume_read_ticket(request, session, user, "guest.download", project_id, sandbox_id, path)
     connector = _ssh_connector(session, sandbox)
     try:
         sftp, handle, size = connector.open_file_stream(path)
@@ -768,7 +755,8 @@ def download_file(
     return GuestFileResponse(
         stream(), cleanup=cleanup,
         media_type="application/octet-stream",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(posixpath.basename(path))}", "Content-Length": str(size)},
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(posixpath.basename(path))}",
+                 "Content-Length": str(size), "Cache-Control": "private, no-store"},
     )
 
 
