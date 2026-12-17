@@ -246,9 +246,10 @@ def _merge_detail(sandbox_id: int, patch: dict[str, Any]) -> dict[str, Any]:
 def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_node_id: int | None = None) -> dict[str, Any]:
     """完整创建流水线：预留 → 创建域 → 启动 → 等待 SSH → Guest 采集 → 门禁判定。"""
     with SessionLocal() as session:
-        sandbox = session.get(Sandbox, sandbox_id)
+        sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
         if sandbox is None:
             raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        require_sandbox_open(sandbox)
         if sandbox.state not in {"CREATING", "ERROR"}:
             raise ApiError("INVALID_STATE", f"沙箱状态 {sandbox.state} 不允许创建", status_code=409)
         template = session.get(SandboxTemplate, sandbox.template_id) if sandbox.template_id else None
@@ -822,9 +823,10 @@ def _reserve_resources(session: Session, sandbox: Sandbox, node: ExecutionNode, 
 
 def _update_sandbox(sandbox_id: int, **fields: Any) -> None:
     with SessionLocal() as session:
-        sandbox = session.get(Sandbox, sandbox_id)
+        sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
         if sandbox is None:
             return
+        require_sandbox_open(sandbox)
         for key, value in fields.items():
             setattr(sandbox, key, value)
         session.commit()
@@ -832,8 +834,8 @@ def _update_sandbox(sandbox_id: int, **fields: Any) -> None:
 
 def _fail_sandbox(sandbox_id: int, message: str) -> None:
     with SessionLocal() as session:
-        sandbox = session.get(Sandbox, sandbox_id)
-        if sandbox is None:
+        sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
+        if sandbox is None or sandbox_is_closed(sandbox):
             return
         sandbox.state = "ERROR"
         # 创建失败可能已预留资源：标记待清理，由 Reaper/对账统一回收（域可能已创建或半创建）。
@@ -1238,11 +1240,21 @@ def evaluate_reproduction(
     }
 
 
+def sandbox_is_closed(sandbox: Sandbox) -> bool:
+    return sandbox.cleanup_status == "DONE" or sandbox.state in {"DELETED", "DELETING"}
+
+
+def require_sandbox_open(sandbox: Sandbox) -> None:
+    if sandbox_is_closed(sandbox):
+        raise ApiError("INVALID_STATE", "沙箱已清理或正在清理", status_code=409)
+
+
 def start_sandbox(sandbox_id: int) -> dict[str, Any]:
     with SessionLocal() as session:
-        sandbox = session.get(Sandbox, sandbox_id)
+        sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
         if sandbox is None:
             raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        require_sandbox_open(sandbox)
         if sandbox.state == "RUNNING":
             return {"state": "RUNNING"}
         node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
@@ -1255,17 +1267,20 @@ def start_sandbox(sandbox_id: int) -> dict[str, Any]:
             result = backend.start(sandbox.domain_name)
         except Exception as exc:
             with SessionLocal() as s2:
-                sandbox2 = s2.get(Sandbox, sandbox_id)
-                if sandbox2:
+                sandbox2 = s2.get(Sandbox, sandbox_id, with_for_update=True)
+                if sandbox2 and not sandbox_is_closed(sandbox2):
                     sandbox2.state = "ERROR"
                 for item in s2.scalars(
                     select(SandboxOperation).where(
-                        SandboxOperation.sandbox_id == sandbox_id, SandboxOperation.state == "RUNNING"
+                        SandboxOperation.sandbox_id == sandbox_id, SandboxOperation.op_type == "start",
+                        SandboxOperation.state == "RUNNING",
                     )
                 ):
                     _finish_operation(s2, item, error=str(exc))
                 s2.commit()
             raise
+        session.refresh(sandbox, with_for_update=True)
+        require_sandbox_open(sandbox)
         sandbox.state = "RUNNING"
         sandbox.ip_address = result.get("ip") or sandbox.ip_address
         environment = (sandbox.detail or {}).get("environment_request") or {}
@@ -1327,9 +1342,10 @@ def reap_preview_relays() -> None:
 
 def stop_sandbox(sandbox_id: int, *, force: bool = False) -> dict[str, Any]:
     with SessionLocal() as session:
-        sandbox = session.get(Sandbox, sandbox_id)
+        sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
         if sandbox is None:
             raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        require_sandbox_open(sandbox)
         node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
         if node is None:
             raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
@@ -1338,6 +1354,8 @@ def stop_sandbox(sandbox_id: int, *, force: bool = False) -> dict[str, Any]:
         session.commit()
         backend = backend_for(node, sandbox.backend)
         result = backend.stop(sandbox.domain_name, force=force)
+        session.refresh(sandbox, with_for_update=True)
+        require_sandbox_open(sandbox)
         sandbox.state = "STOPPED"
         _finish_operation(session, op, result=result)
         session.commit()
@@ -1346,9 +1364,10 @@ def stop_sandbox(sandbox_id: int, *, force: bool = False) -> dict[str, Any]:
 
 def snapshot_sandbox(sandbox_id: int, name: str) -> dict[str, Any]:
     with SessionLocal() as session:
-        sandbox = session.get(Sandbox, sandbox_id)
+        sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
         if sandbox is None:
             raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        require_sandbox_open(sandbox)
         node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
         if node is None:
             raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
@@ -1364,9 +1383,10 @@ def snapshot_sandbox(sandbox_id: int, name: str) -> dict[str, Any]:
 
 def reset_sandbox(sandbox_id: int) -> dict[str, Any]:
     with SessionLocal() as session:
-        sandbox = session.get(Sandbox, sandbox_id)
+        sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
         if sandbox is None:
             raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        require_sandbox_open(sandbox)
         node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
         if node is None:
             raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
@@ -1382,6 +1402,8 @@ def reset_sandbox(sandbox_id: int) -> dict[str, Any]:
         session.commit()
         result = backend.reset(sandbox.domain_name)
         profile = environment.get("system_profile") or {}
+        session.refresh(sandbox, with_for_update=True)
+        require_sandbox_open(sandbox)
         sandbox.ip_address = result.get("ip") or sandbox.ip_address
         sandbox.state = "RUNNING"
         sandbox.repro_status = "UNVERIFIED"
@@ -1399,9 +1421,11 @@ def reset_sandbox(sandbox_id: int) -> dict[str, Any]:
 def delete_sandbox(sandbox_id: int) -> dict[str, Any]:
     """清理沙箱：先撤销预览与凭据，再销毁域/网络/overlay，最后释放预留。"""
     with SessionLocal() as session:
-        sandbox = session.get(Sandbox, sandbox_id)
+        sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
         if sandbox is None:
             raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+        if sandbox.state == "DELETED" and sandbox.cleanup_status == "DONE":
+            return {"state": "DELETED"}
         sandbox.state = "DELETING"
         _revoke_sessions(session, sandbox_id)
         _record_operation(session, sandbox.id, "delete", {})
@@ -1422,8 +1446,10 @@ def delete_sandbox(sandbox_id: int) -> dict[str, Any]:
                 error = ""
 
     with SessionLocal() as session:
-        sandbox = session.get(Sandbox, sandbox_id)
+        sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
         assert sandbox is not None
+        if sandbox.state == "DELETED" and sandbox.cleanup_status == "DONE":
+            return {"state": "DELETED"}
         if error:
             sandbox.state = "ERROR"
             sandbox.cleanup_status = "FAILED"
@@ -1460,14 +1486,15 @@ def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
     client = HostAgentClient(node)
     report = client.reconcile()
     actual = client.list_domains()
-    names = {
+    actual_names = {
         d.get("name")
         for d in actual.get("domains", [])
         if d.get("name") and str(d.get("sandbox_id") or "") not in INTERNAL_DOMAIN_SANDBOX_IDS
     }
-    names.difference_update(report.get("missing") or [])
+    names = actual_names.difference(report.get("missing") or [])
     db_sandboxes = session.scalars(
-        select(Sandbox).where(Sandbox.node_id == node.id, Sandbox.state.in_(("RUNNING", "STOPPED", "CREATING")))
+        select(Sandbox).where(Sandbox.node_id == node.id, Sandbox.state.in_(("RUNNING", "STOPPED", "CREATING")),
+                              Sandbox.cleanup_status != "DONE").order_by(Sandbox.id).with_for_update()
     ).all()
     db_names = {s.domain_name for s in db_sandboxes if s.domain_name}
     missing = sorted(db_names - names)
@@ -1486,11 +1513,20 @@ def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
             detail = dict(sandbox.detail or {})
             detail["reconcile"] = "域在节点上不存在"
             sandbox.detail = detail
+    repaired = []
+    for sandbox in session.scalars(select(Sandbox).where(
+        Sandbox.node_id == node.id, Sandbox.cleanup_status == "DONE", Sandbox.state != "DELETED"
+    ).with_for_update()):
+        if sandbox.domain_name not in actual_names:
+            sandbox.state = "DELETED"
+            sandbox.ip_address = ""
+            repaired.append(sandbox.id)
     session.commit()
     return {
         "node_id": node.id,
         "orphans": orphans,
         "missing": missing,
+        "repaired_deleted": repaired,
         "agent_missing": report.get("missing") or [],
         "orphan_overlays": report.get("orphan_overlays") or [],
         "orphan_networks": report.get("orphan_networks") or [],

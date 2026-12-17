@@ -624,6 +624,7 @@ onMounted(async () => {
         <button :disabled="previewPending || sandbox.state !== 'RUNNING'">创建预览</button>
       </form>
       <p class="muted">只有运行中的沙箱可创建预览；停止/删除沙箱或撤销预览会立即失效。</p>
+      <p class="muted">支持相对资源路径、HTTP 上传和 WebSocket。依赖 Cookie 会话或站点根路径的应用需使用独立授权的访问地址。</p>
       <div style="overflow-x: auto; margin-top: 8px">
         <table>
           <tr><th>ID</th><th>Guest 端口</th><th>协议</th><th>状态</th><th>过期时间</th><th>操作</th></tr>

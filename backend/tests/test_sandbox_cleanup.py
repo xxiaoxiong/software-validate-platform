@@ -8,11 +8,22 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
 from sqlalchemy import func, select
 
 from app.db import SessionLocal
+from app.errors import ApiError
 from app.models import ExecutionNode, Reservation, Sandbox
-from app.sandbox.service import _fail_sandbox, reap_expired
+from app.sandbox.service import (
+    _fail_sandbox,
+    create_sandbox,
+    delete_sandbox,
+    reap_expired,
+    reset_sandbox,
+    snapshot_sandbox,
+    start_sandbox,
+    stop_sandbox,
+)
 from app.worker import run_reaper_once
 
 
@@ -104,3 +115,21 @@ def test_worker_scheduled_reaper_is_idempotent(project_id: int) -> None:
     assert _reserved_vcpu(node_id) == 0
 
     assert run_reaper_once("test-worker") == []
+
+
+def test_deleted_guest_rejects_delayed_lifecycle_operations(project_id: int) -> None:
+    sandbox_id, node_id = _seed_failed_sandbox(project_id)
+    assert delete_sandbox(sandbox_id) == {"state": "DELETED"}
+
+    for action, arguments in (
+        (create_sandbox, ()), (start_sandbox, ()), (stop_sandbox, ()), (reset_sandbox, ()),
+        (snapshot_sandbox, ("closed-guest",)),
+    ):
+        with pytest.raises(ApiError) as rejected:
+            action(sandbox_id, *arguments)
+        assert rejected.value.error_code == "INVALID_STATE"
+
+    _fail_sandbox(sandbox_id, "delayed create failure")
+    assert delete_sandbox(sandbox_id) == {"state": "DELETED"}
+    _assert_released(sandbox_id)
+    assert _reserved_vcpu(node_id) == 0

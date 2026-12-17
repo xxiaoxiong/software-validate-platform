@@ -23,6 +23,8 @@ import httpx
 
 API = os.environ.get("VVP_API_BASE", "http://127.0.0.1:8000/api/v1")
 PROJECT_KEY = os.environ.get("VVP_PROJECT_KEY", "demo")
+NODE_NAME = os.environ.get("VVP_NODE_NAME", "lab-node-1")
+TEMPLATE_NAME = os.environ.get("VVP_TEMPLATE_NAME", "ubuntu2204-2c2g")
 ROOT = Path(__file__).resolve().parents[2]
 EVID = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "artifacts/test-evidence/p5-deployment")
 EVID.mkdir(parents=True, exist_ok=True)
@@ -133,12 +135,12 @@ def main() -> int:
     client.headers.update({"Authorization": f"Bearer {login.json()['access_token']}"})
     pid = next(p["id"] for p in client.get(f"{API}/projects").json() if p["key"] == PROJECT_KEY)
     nodes = client.get(f"{API}/execution-nodes").json()
-    node = next(n for n in nodes if n["name"] == "lab-node-1")
+    node = next(n for n in nodes if n["name"] == NODE_NAME)
     client.post(f"{API}/execution-nodes/{node['id']}/sync").raise_for_status()
     images = client.get(f"{API}/projects/{pid}/os-images").json()
     next(i for i in images if i["name"] == "ubuntu-22.04-amd64" and i["verified"])
     templates = client.get(f"{API}/projects/{pid}/sandbox-templates").json()
-    template = next(t for t in templates if t["name"] == "ubuntu2204-2c2g")
+    template = next(t for t in templates if t["name"] == TEMPLATE_NAME)
     stamp = time.strftime("%H%M%S")
 
     # 产品版本 + 契约（复现计划需要）
@@ -156,7 +158,7 @@ def main() -> int:
     log(f"制品：native={native_artifact['id']} docker={docker_artifact['id']} ({len(archive)} bytes)")
 
     # 参考环境快照 → 复现计划 → 沙箱（门禁 VERIFIED 后部署）
-    reference = ROOT / "artifacts" / "test-evidence" / "p0-02-kvm-v3" / "guest-environment-report.json"
+    reference = Path(os.environ.get("VVP_REFERENCE_REPORT", ROOT / "artifacts/test-evidence/p0-02-kvm-v3/guest-environment-report.json"))
     snapshot = client.post(
         f"{API}/projects/{pid}/environment-reports/import",
         files={"file": (reference.name, reference.read_bytes(), "application/json")},
@@ -316,8 +318,8 @@ def main() -> int:
     results["native_exit"] = run_deployment(client, pid, sandbox_id, native_artifact["id"], recipes["native-exit"]["id"], plan["id"], "native-exit")
 
     for name, command in {
-        "dependency": "sudo dpkg-query -W vvp-offline-required-library",
-        "port-conflict": "python3 -c 'import socket;s=socket.socket();s.bind((\"127.0.0.1\",22))'",
+        "dependency": "dpkg-query -W x11-utils",
+        "port-conflict": "python3 -c 'import socket; a=socket.socket(); a.bind((\"127.0.0.1\",0)); a.listen(); b=socket.socket(); b.bind(a.getsockname())'",
         "offline-missing": "sudo dpkg -i /opt/vvp-assets/required.deb",
     }.items():
         spec = {"steps": [{"name": name, "command": command}], "checks": native_spec_ok["checks"]}

@@ -9,7 +9,7 @@
 |125% 等效工作区、长标题和长队列|scripts/v2/browser_visual_density.py|test-evidence/browser-visual-density.json，三尺寸 36 张基础图，十组文字色对及焦点恢复，实际队列 192 条中翻阅 60 条|
 |真实资产准备|scripts/v2/browser_assets.py|test-evidence/browser-assets.json，真实采集报告、契约草稿编辑与发布摘要、版本及配方历史|
 |系统镜像实测|scripts/v2/browser_image.py|test-evidence/browser-image.json，任务 134 在节点 1 校验实际镜像摘要、启动 Ubuntu KVM、实测快照 77 并清理|
-|真实 KVM 沙箱工作区|scripts/v2/browser_guest.py|test-evidence/browser-guest.json，Guest 181 实际快照、PTY、重放拒绝、终端会话限额、文件 SHA-256、独立源预览与刷新、两轮停止与启动、重置后文件消失、实际删除及覆盖盘清理|
+|真实 KVM 沙箱工作区|scripts/v2/browser_guest.py|test-evidence/browser-guest.json，Guest 204 实际快照、PTY、重放拒绝、终端会话限额、文件 SHA-256、独立源预览与刷新、两轮停止与启动、重置后文件消失、实际删除及覆盖盘清理|
 |验证证据界面|scripts/v2/browser_evidence_views.py|test-evidence/browser-evidence-views.json。实际矩阵单元格、未知组合，问题记录写入、编辑、复制和证据跳转|
 |项目角色与配额|scripts/v2/browser_admin.py|test-evidence/browser-admin.json。管理员与三个不同项目角色通过 Chrome 实测，临时账号停用，项目沙箱 0 配额在实际 Worker 准入时拒绝并清理|
 |大文件分片|scripts/v2/browser_transfer.py、scripts/v2/browser_transfer.py 5|test-evidence/browser-transfer.json、browser-transfer-5gib.json。1 GiB 与 5 GiB 随机数据暂停、刷新、续传及流式下载校验|
@@ -28,6 +28,7 @@
 |真实安装、取消和超时|scripts/v2/managed_deployment.py|test-evidence/managed-deployment.json。隔离真实 KVM 的原生与 Docker 成功，取消和超时均确认停止对应 systemd 单元，任务 NEEDS_MANUAL_RECOVERY，部署 UNKNOWN，四台 Guest 全清理|
 |Agent、Worker、数据库故障|scripts/v2/recovery_faults.py|test-evidence/recovery-faults.json。独立栈停止 Agent 后恢复，域保持运行；杀掉 Worker 后真实步骤未重放，尝试数为 1；停止数据库期间存活 200、就绪 503，数据库恢复后就绪 200，实际 Guest 清理|
 |短时预览撤销与到期|scripts/v2/preview_expiry.py|test-evidence/preview-expiry.json。实际应用可访问。独立 Agent 停止期间，撤销返回 202 且旧链接立即 403，真实 TTL 到期后同样返回 403，保留原中继。Agent 恢复后实际端口释放并复用，新链接可访问，旧链接仍拒绝|
+|真实应用预览路由|scripts/v2/browser_preview_routes.py，安装到隔离 Guest 的 fixtures/smoke/preview.py|[浏览器实测](../../artifacts/v2/test-evidence/browser-preview-routes.json)通过站内重定向、相对 CSS 和 JS，真实上传 96 KiB 并接收 WebSocket 摘要。页面刷新后从 Guest 文件重新读取相同摘要。浏览器和 Guest 的 Cookie 均未透传，预览源访问管理 API 为 404，撤销后 403|
 |单次读取票据与事件断线恢复|scripts/v2/browser_read_tickets.py|test-evidence/browser-read-tickets.json。Chrome 用请求头票据读取真实快照原文、制品、归档报告和 Guest 文件，核对下载摘要。真实 KVM 任务断网后补齐完整事件。用错用途、撤销、自然到期及重放均拒绝|
 |SSH 断连、覆盖盘删除故障和磁盘超限|scripts/v2/recovery_ssh.py、scripts/v2/recovery_cleanup.py、scripts/v2/recovery_enospc.py|test-evidence/recovery-ssh.json、recovery-cleanup.json、recovery-enospc.json。独立节点真实中断活动 SSH，退出结果缺失时任务进入人工恢复。覆盖盘删除故障后保留配额，重试释放。2 MiB 私有挂载真实耗尽空间，qemu-img 因 ENOSPC 启动失败，后续核对网络、转发规则、域及文件均恢复|
 |源码检查|scripts/ci/local.ps1 的 Check、npm run typecheck|test-evidence/current-ci.log、current-typecheck.log、current-frontend-build.log|
@@ -51,6 +52,9 @@
 |验证任务组合筛选|scripts/v2/browser_validation_filters.py，1280×720 Chrome|test-evidence/browser-validation-filters.json。用同一真实任务按客户、产品、状态、阶段和日期筛选，刷新及详情返回保留筛选；旧失败报告未被当作当前状态。独立项目 21 条实际创建的草稿验证跨页、刷新和项目隔离，测试项目已归档|
 |Git 历史敏感路径核查|`git log --all --name-only` 与 `git ls-files`|test-evidence/git-history-audit.json，仅含路径分类与配置项名。历史有一份环境配置、一枚沙箱 SSH 私钥、三份运行日志与环境报告，当前已全部移出跟踪范围|
 |V1 采集及预检回归|scripts/p8/acceptance_core.py，VVP_REPORT_AMD64 与 VVP_REPORT_REPEAT 选择实际离线采集输入|test-evidence/v1-core-current/result.json，12 项通过，包括同一真实 Linux 两次独立采集、导入比较、两种 ELF 识别、契约发布、跨架构阻断、必测事实缺失时 UNVERIFIED|
+|V1 Guest 配置、容器及部署失败回归|scripts/v2/planned_guest_profile.py 和 scripts/p5/deployment_evidence.py，独立 PostgreSQL、Worker 和 KVM 节点|[实际复现](../../artifacts/v2/test-evidence/planned-profile.json)记录内核、ext4 与 AppArmor 实测、OS 发行版阻断及内核近似差异。[部署结果](../../artifacts/v2/test-evidence/v1-deployment-regression/result.json) 13 项通过，含 Docker 版本、预期漂移、原生与 Docker 检查、缺依赖、端口冲突、服务退出、错误健康端点、缺离线包及修正后新运行。逐步输出见同目录的 `*-run.json`，两台 Guest 及独立测试栈均已清理|
+|V1 同模板重建与报告关联|scripts/v2/template_report_regression.py|[重建与报告](../../artifacts/v2/test-evidence/template-report-regression.json)从模板 1 和同一制品核对出 Guest 96、97 与各自计划、清理及历史报告。报告 9、10、11 重新下载并核对摘要，最终报告回溯到任务、预检、复现计划、Guest、自动部署和两份实际快照|
+|已清理沙箱的迟到动作|scripts/v2/template_report_regression.py --repair-historical-guest|[历史终态复测](../../artifacts/v2/test-evidence/historical-sandbox-state.json)根据实际 libvirt 域确认为已删除，启动、停止、重置及快照均返回 409。重复删除成功且原操作记录保持。对应 PostgreSQL 回归和完整源码检查共 95 个后端测试通过|
 |强制验收索引|scripts/v2/acceptance_index.py|artifacts/v2/acceptance-index.json。0 全部通过，1 有失败，2 未完成或有明确阻塞。历史 AT 结果不计本轮回归通过|
 
 ## 发行依赖核对
@@ -69,6 +73,7 @@
 - 首轮干净部署执行时关闭了浏览器段，记录 27/28。下一轮现场转发真实网关并补跑浏览器，验收 29/29。[初轮](../../artifacts/v2/test-evidence/clean-linux/result.json) · [复测](../../artifacts/v2/test-evidence/clean-linux-browser/result.json)
 - b709 早期测试使用未装 Playwright 的解释器，浏览器阶段未运行。改用正确解释器后，并行测试中的 22.04 浏览器隧道中断。最新版传输候选包在两台干净 Guest 顺次部署，分别完成 29 项并清理。[解释器失败](../../artifacts/v2/test-evidence/clean-linux-b709-jammy/result.json) · [隧道失败](../../artifacts/v2/test-evidence/clean-linux-b709-jammy-browser/result.json) · [新版复测](../../artifacts/v2/test-evidence/clean-linux-current-jammy/result.json)
 - 依赖锁定后，部署配置测试的旧断言仍匹配此前的安装命令。断言更新为检查直接依赖与锁文件共同使用、校验哈希、检查依赖关系和移除 pip，完整本地检查恢复通过。首轮筛选回归发现下拉控件缺少明确的标签关联，改用显式标签后实际 Chrome 通过。[锁测试初轮](../../artifacts/v2/test-evidence/locked-candidate-ci.log) · [锁测试复测](../../artifacts/v2/test-evidence/validation-filter-ci.log) · [筛选初轮](../../artifacts/v2/test-evidence/browser-validation-filters-first.log) · [筛选复测](../../artifacts/v2/test-evidence/browser-validation-filters.json)
+- 同模板回归首轮发现 Guest 97 的迟到启动任务将已清理记录覆盖为 ERROR。API 与 Worker 保护删除中的记录及清理终态，节点对账仅在实际域缺失时修复历史记录。[实际终态](../../artifacts/v2/test-evidence/historical-sandbox-state.json) · [源码检查](../../artifacts/v2/test-evidence/sandbox-lifecycle-ci.log)
 - 首轮真实取消已经停止 Guest 单元，但事务拒绝从取消中写入人工恢复状态，尝试列宽也不足。修复状态转换及数据库列后，实际取消和超时均写入恢复状态。数据库停止演练首次探测时限 3 秒，服务端约 3.8 秒返回 503；将探测窗口覆盖连接失败时间后实际取得 503/200。[取消首轮](../../artifacts/v2/test-evidence/managed-deployment-lease-expired.json) · [数据库首轮](../../artifacts/v2/test-evidence/recovery-faults-timeout.json)
 - 新清理复核首次在注销网络前检查 libvirt 的防火墙规则，导致镜像实测清理返回失败。现在先注销指定网络，再验证 Guest 的隔离和转发规则。覆盘删除故障与干净重试随后经过实测。[首轮](../../artifacts/v2/test-evidence/recovery-cleanup-first.log) · [复测](../../artifacts/v2/test-evidence/recovery-cleanup.json)
 - 清洁 Linux 构建首轮的输入复制漏掉 `schemas` 目录，前端契约编辑器无法解析 schema。用完整的受控源码目录重新构建后通过。[首轮](../../artifacts/v2/test-evidence/linux-source-build.log) · [复测](../../artifacts/v2/test-evidence/linux-source-build-retry.log)

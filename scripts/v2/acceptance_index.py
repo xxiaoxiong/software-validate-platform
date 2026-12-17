@@ -62,12 +62,12 @@ def regression_evidence(item):
         "AT-03": ("v1-core-current/result.json", "v1-core-current/compatibility-unmeasured.json"),
         "AT-04": ("cpu-baselines.json",),
         "AT-05": ("arm64-tcg/result.json", "arm64-tcg/outer-cleanup.json"),
-        "AT-06": ("planned-profile.json", "guest-system-profile.json"),
+        "AT-06": ("planned-profile.json", "guest-system-profile.json", "v1-deployment-regression/docker-ok-run.json"),
         "AT-07": ("browser-docker.json",),
         "AT-08": ("browser-validation.json",),
-        "AT-09": ("validation-recovery.json",),
+        "AT-09": ("v1-deployment-regression/result.json", "validation-recovery.json"),
         "AT-10": ("browser-guest.json", "browser-validation.json"),
-        "AT-11": ("browser-validation.json", "browser-evidence-views.json"),
+        "AT-11": ("template-report-regression.json", "browser-evidence-views.json"),
         "AT-12": ("recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json", "recovery-enospc.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
         "AT-14": ("clean-linux-locked-jammy/result.json", "clean-linux-locked-noble/result.json"),
@@ -94,6 +94,33 @@ def regression_evidence(item):
     elif item == "AT-05":
         passed = (records[0].get("status") == "PASS" and records[0].get("reproduction") == "DEGRADED"
                   and records[1].get("cleanup") == "DONE")
+    elif item == "AT-06":
+        planned, profile, runtime = records
+        matches = planned["image_matching"]
+        facts = {row["key"]: row for row in planned["success"]["application"]["items"]}
+        passed = (matches["exact"]["grade"] == "EXACT" and matches["approximate"]["match"]["grade"] == "APPROXIMATE"
+                  and matches["mismatch"]["create_denial"] == "PLAN_IMAGE_OS_MISMATCH"
+                  and planned["imported_snapshot"] != planned["source_snapshot"]
+                  and planned["success"]["reproduction"] == "VERIFIED" and planned["failure"]["reproduction"] == "BLOCKED"
+                  and facts["filesystem.data_disk"]["measured"]["fs_type"] == "ext4"
+                  and facts["security.apparmor"]["measured"] == "enabled"
+                  and facts["os.kernel_release"]["status"] == "MATCH"
+                  and profile["stop"] == profile["start"] == profile["cleanup"] == "SUCCEEDED"
+                  and bool(runtime["result"]["facts"]["docker_version"])
+                  and "container.docker.version" in runtime["drift"]["expected_changes"] and not runtime["drift"]["unexpected"])
+    elif item == "AT-09":
+        deployment, attempts = records
+        passed = (deployment["passed"] and all(deployment["checks"].get(key) for key in (
+            "negative_failures", "native_step_failure_detected", "native_check_failure_detected", "new_attempt_after_failures",
+        )) and attempts["failed"]["verdict"] == "FAILED" and attempts["failed"]["attempt_id"] != attempts["recovered"]["attempt_id"])
+    elif item == "AT-11":
+        replay = records[0]
+        first, second = replay["guests"]
+        passed = (first["template"] == second["template"] and first["id"] != second["id"] and first["plan"] != second["plan"]
+                  and first["cleanup"] == second["cleanup"] == "DONE" and first["artifact_sha256"] == second["artifact_sha256"]
+                  and len({row["sha256"] for row in replay["report_versions"]}) == 3
+                  and [row["verdict"] for row in replay["report_versions"]] == ["FAILED", "INCOMPLETE", "PASS_IN_SCOPE"]
+                  and replay["report_links"]["traceable_differences_and_limitations"] is True)
     elif item == "AT-12":
         faults, steps, cleanup, disk = records
         passed = (faults["checks"].get("worker_loss_does_not_replay_managed_step") is True

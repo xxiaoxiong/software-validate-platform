@@ -51,6 +51,7 @@ from app.sandbox.service import (
     allocate_preview_relay_port,
     allocate_relay_port,
     finish_preview_relay,
+    require_sandbox_open,
     sandbox_to_dict,
     snapshot_sandbox,
 )
@@ -590,8 +591,8 @@ def _queue_lifecycle_action(session, project_id: int, sandbox_id: int, user: Use
             return {"job_id": active.id, "duplicate": True}
         raise ApiError("SANDBOX_OPERATION_ACTIVE", "请等待当前沙箱操作结束后重试", status_code=409,
                        details={"job_id": active.id})
-    if sandbox.state == "DELETED" and action != "sandbox.delete":
-        raise ApiError("INVALID_STATE", "沙箱已删除", status_code=409)
+    if action != "sandbox.delete":
+        require_sandbox_open(sandbox)
     job, _ = enqueue(
         session,
         project_id=project_id,

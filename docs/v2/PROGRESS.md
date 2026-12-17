@@ -56,7 +56,7 @@
 |R2-24|PASS|沙箱独立路由、六个工作区、任务与操作记录；独立 KVM 由 Chrome 实际创建、连续停止/启动两次、重置和删除，刷新保留文件标签|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
 |R2-25|IN_PROGRESS|xterm、PTY、Ctrl+C、切页关闭与真实 Guest 命令已测，全屏及跨浏览器交互未全覆盖|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
 |R2-26|IN_PROGRESS|Chrome 实测按目录路径导航，禁止访问时保留当前目录和传输目标。文件上传、活动复制及下载取消通过，5 GiB 重试摘要一致。大文件可以在制品页分片续传，Guest 直传续传仍待补|[目录导航](../../artifacts/v2/screenshots/after/1440x900/guest-directory-breadcrumbs.jpg) · [取消与重试](../../artifacts/v2/test-evidence/browser-transfer-cancellation.json)|
-|R2-27|IN_PROGRESS|独立源真实浏览器验证，复杂路由、Cookie、WS 代理和上传未全验|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
+|R2-27|IN_PROGRESS|Chrome 实测独立源的站内重定向、相对 CSS/JS、真实上传、WebSocket 摘要通知与刷新持久化。双向 Cookie 剥离边界已在工作台可见。独立授权源的 Cookie 登录待正式应用验证|[路由、上传与 WebSocket](../../artifacts/v2/test-evidence/browser-preview-routes.json) · [业务样例](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R2-28|IN_PROGRESS|部署步骤、事件追赶与验收组件复用，完整详情路由和筛选待补|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
 |R2-29|IN_PROGRESS|报告产品、版本和结论筛选、验收覆盖率、关联任务及缺项回跳已通过 Chrome，客户筛选有 PostgreSQL 集成证据。多版本切换与长列表全量未测|[browser-evidence-views.json](../../artifacts/v2/test-evidence/browser-evidence-views.json) · [final-frontend-ci.log](../../artifacts/v2/test-evidence/final-frontend-ci.log)|
 |R2-30|IN_PROGRESS|分页矩阵与五阶段证据详情已接入实际快照、制品和运行。Chrome 验证了版本、后端过滤与缺失组合；完整筛选和长矩阵组合待测|[browser-evidence-views.json](../../artifacts/v2/test-evidence/browser-evidence-views.json)|
@@ -123,19 +123,19 @@
 |R6-05|IN_PROGRESS|复用既有 claim、lease、fencing，本轮完整外部副作用审计未完成|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 |R6-06|IN_PROGRESS|安装步骤使用独立运行 ID 和 systemd 单元，真实取消和超时确认进程终止，副作用保留人工恢复；真实 Worker 丢失的安装步骤未重放，待补旧步骤恢复核验操作|[managed-deployment.json](../../artifacts/v2/test-evidence/managed-deployment.json) · [recovery-faults.json](../../artifacts/v2/test-evidence/recovery-faults.json)|
 |R6-07|IN_PROGRESS|实际 Agent 重启、Worker 强制退出、数据库断开、SSH 中断、取消、超时、配额、测试盘 ENOSPC 与覆盖盘删除故障已测。启动时平台中断与浏览器退出组合仍需扩大覆盖|[恢复](../../artifacts/v2/test-evidence/recovery-faults.json) · [SSH](../../artifacts/v2/test-evidence/recovery-ssh.json) · [ENOSPC](../../artifacts/v2/test-evidence/recovery-enospc.json) · [清理失败](../../artifacts/v2/test-evidence/recovery-cleanup.json)|
-|R6-08|IN_PROGRESS|终端会话释放有证据。覆盖盘删除失败保留 Agent 记录和配额，修复后重试释放。测试盘空间耗尽后覆盖盘、域、网络及中继均复核清理。定期对账的完整异常覆盖待补|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json) · [recovery-cleanup.json](../../artifacts/v2/test-evidence/recovery-cleanup.json) · [recovery-enospc.json](../../artifacts/v2/test-evidence/recovery-enospc.json)|
+|R6-08|IN_PROGRESS|终端会话释放、覆盖盘删除失败与重试释放、测试盘耗尽后的网络和中继清理均有证据。API、Worker 和节点对账已修复迟到动作覆盖删除终态。定期对账的其余异常组合待测|[终态修复](../../artifacts/v2/test-evidence/historical-sandbox-state.json) · [覆盖盘清理](../../artifacts/v2/test-evidence/recovery-cleanup.json) · [ENOSPC](../../artifacts/v2/test-evidence/recovery-enospc.json)|
 |R6-09|IN_PROGRESS|真实 PTY、票据重放拒绝、同沙箱会话限额、Ctrl+C、尺寸与切页验证。长空闲到期和持续节流待测|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
 |R6-10|IN_PROGRESS|完成跟踪路径与配置项名核查，历史环境配置和沙箱私钥在当前源码已无跟踪。旧凭据有效性、吊销与外部历史副本由授权管理员复核|[git-history-audit.json](../../artifacts/v2/test-evidence/git-history-audit.json) · [处置记录](ADR.md)|
 |R6-11|IN_PROGRESS|保留现有类型化 Agent。最小权限部署与专项防御复测未完成|—|
 |R6-12|IN_PROGRESS|独立内部 Docker 网络的 HTTP 服务两个端口均可用，默认 Guest 均无法访问，放行时仅登记端口返回 200，Guest 重启后保持。DNS 地址变化与实时撤销待补|[出站权限](../../artifacts/v2/test-evidence/guest-egress-matrix.json)|
 |R6-13|IN_PROGRESS|独立无默认路由的外层 KVM 内完成 ARM64 TCG 真实诊断与清理，镜像使用已校验摘要；独立负向组合继续验证|[arm64-tcg/result.json](../../artifacts/v2/test-evidence/arm64-tcg/result.json)|
-|R6-14|IN_PROGRESS|实际独立源预览持久写入，错端口显示不可达，撤销及真实 TTL 到期均拒绝访问。Agent 离线时端口等待清理，恢复后复用且旧链接仍返回 403。代理其余模式待复测|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json) · [preview-expiry.json](../../artifacts/v2/test-evidence/preview-expiry.json)|
+|R6-14|IN_PROGRESS|Chrome 实测独立源访问管理 API 返回 404，双向 Cookie 隔离，上传与 WebSocket 正常。错端口、撤销、真实 TTL 到期均有证据，Agent 恢复后复用中继端口仍保护旧链接。生产网关部署策略待专项复核|[浏览器路径](../../artifacts/v2/test-evidence/browser-preview-routes.json) · [过期和清理](../../artifacts/v2/test-evidence/preview-expiry.json)|
 |R6-15|IN_PROGRESS|四角色对象读取、写入、终端票据、下载和撤销成员已实测。下载/SSE/WS 票据有独立证据。全部遗留入口与生产策略需专项复测|[对象权限](../../artifacts/v2/test-evidence/project-policy-matrix.json) · [票据](../../artifacts/v2/test-evidence/browser-read-tickets.json)|
 |R6-16|IN_PROGRESS|真实 KVM 1/2/4 均成功，墙钟约 36/62/129 秒，内存采样约 1682/2616/4469 MiB，实际超额拒绝。持续峰值采样与前端长列表专项待补|[concurrency/result.json](../../artifacts/v2/test-evidence/concurrency/result.json)|
 |R6-17|PASS|独立项目连续运行 7233.44 秒，实际创建、复采、运行与删除 76 个 KVM Guest，无欠清理节点域、覆盖盘或活动项目预留。过程采样包含 readiness、磁盘及节点资源|[初轮](../../artifacts/v2/test-evidence/kvm-soak.log) · [复测](../../artifacts/v2/test-evidence/v2-soak-1797406867126.json)|
 |R6-18|IN_PROGRESS|数据库真实停止时存活 200、就绪 503，恢复后就绪 200。隔离 Worker 强制退出后的任务状态实测保留，Chrome 断网重连后按序显示实际事件。磁盘水位与指标采样待补|[恢复](../../artifacts/v2/test-evidence/recovery-faults.json) · [事件](../../artifacts/v2/test-evidence/browser-read-tickets.json)|
 |R6-19|PASS|b709a64fd812 升级回滚 14 项通过。锁定 wheel 的候选包于干净 Ubuntu 22.04 和 24.04 通过离线安装、恢复、重启及 Chrome 各 29 项。清洁 Linux 源码构建、许可证元数据、公知漏洞扫描和候选摘要均已归档|[升级](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-locked-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-locked-noble/result.json) · [许可证证据](../../artifacts/v2/test-evidence/offline-license-b709-locked.json)|
-|R6-20|IN_PROGRESS|本机 Ruff、94 项 pytest、Go、类型检查和前端构建通过。已锁定并审计 Python 和 JS 依赖，运行镜像移除有公告的旧 pip。GitHub Actions 的最新分支与正式分发材料仍待复核|[本地回归](../../artifacts/v2/test-evidence/validation-filter-ci.log) · [Python 审计](../../artifacts/v2/test-evidence/python-supply-chain-locked.json) · [JS 审计](../../artifacts/v2/test-evidence/npm-supply-chain-baseline.json)|
+|R6-20|IN_PROGRESS|本机 Ruff、95 项 pytest、Go、类型检查和前端构建通过。已锁定并审计 Python 和 JS 依赖，运行镜像移除有公告的旧 pip。GitHub Actions 的最新分支与正式分发材料仍待复核|[本地回归](../../artifacts/v2/test-evidence/sandbox-lifecycle-ci.log) · [Python 审计](../../artifacts/v2/test-evidence/python-supply-chain-locked.json) · [JS 审计](../../artifacts/v2/test-evidence/npm-supply-chain-baseline.json)|
 
 ## R7
 
@@ -169,4 +169,4 @@
 |V2-18|BLOCKED|缺合法国产目标系统、两类公司交付包和业务方签验|—|
 |V2-19|PASS|锁定依赖的同一包在两种干净 Ubuntu Guest 各通过 29 项，含备份恢复、启动、重启后 Chrome。b709a64fd812 迁移升级回滚 14 项通过。Linux AMD64 清洁源码构建及实际发行依赖审计归档，追溯 3 个镜像、43 个 Python 包、30 个 JS 包、222 个系统包及静态组件|[升级](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-locked-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-locked-noble/result.json) · [构建](../../artifacts/v2/test-evidence/linux-source-locked.log) · [清单](../../artifacts/v2/test-evidence/offline-inventory-b709-locked.json) · [系统许可](../../artifacts/v2/test-evidence/offline-license-b709-locked.json)|
 
-V1 AT-01～AT-14 的历史索引仍在 artifacts/test-evidence。当前批已实测离线采集、两个架构的 ELF、关键事实未验证、CPU、隔离 TCG、故障恢复、清理及干净 Linux 安装。详细状态按场景索引。[V2 与 V1 回归索引](../../artifacts/v2/acceptance-index.json)
+V1 AT-01～AT-14 的历史索引仍在 artifacts/test-evidence。本轮 10 项通过，AT-13 的完整隔离验证继续推进，AT-07、AT-08、AT-10 等待公司制品和正式签验。新增 AT-06 的系统和容器差异、AT-09 的实际部署故障与修正、AT-11 的同模板重建和三版历史报告均已复核。[V2 与 V1 回归索引](../../artifacts/v2/acceptance-index.json)
