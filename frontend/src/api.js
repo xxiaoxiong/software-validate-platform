@@ -159,8 +159,8 @@ export const api = {
 
   projects: (signal) => get('/projects', signal),
   createProject: (body) => post('/projects', body),
-  validationTasks: (projectId, { page = 1, q = '' } = {}) =>
-    get(`/projects/${projectId}/validation-tasks?${new URLSearchParams({ page, q })}`),
+  validationTasks: (projectId, filters = {}) =>
+    get(`/projects/${projectId}/validation-tasks?${new URLSearchParams(filters)}`),
   validationTask: (projectId, id) => get(`/projects/${projectId}/validation-tasks/${id}`),
   createValidationTask: (projectId, body) => post(`/projects/${projectId}/validation-tasks`, body),
   createValidationAttempt: (projectId, id, body) => post(`/projects/${projectId}/validation-tasks/${id}/attempts`, body),

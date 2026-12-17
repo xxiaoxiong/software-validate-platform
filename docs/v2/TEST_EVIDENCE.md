@@ -47,7 +47,8 @@
 |干净 Ubuntu 离线部署|scripts/p8/at14_clean_guest_deploy.py 配合 scripts/v2/browser_clean_linux.py，顺次验证 `offline-b709-locked`|test-evidence/clean-linux-locked-jammy/result.json、clean-linux-locked-noble/result.json，两台独立 KVM Guest 在 b709a64fd812 迁移头均通过 29/29 项。重启后 Chrome 登录、十功能入口、真实快照导入均通过|
 |节点并发|scripts/p7/concurrency_capacity.py|test-evidence/concurrency/result.json，1/2/4 沙箱约 36/62/129 秒。5 个 2 vCPU 沙箱提交时 4 个启动，第 5 个据 8 vCPU 配额拒绝。节点统计按任务结束取样|
 |离线发行清单|scripts/p8/package_offline.py、scripts/v2/release_inventory.py 与 release_license_evidence.py|test-evidence/offline-inventory-b709-locked.json、offline-license-b709-locked.json。归档 manifest 校验 3 个镜像 ID、43 个 Python 运行包、30 个前端运行包、222 个系统包、Go 构建元数据、静态 Docker 版本及 3 个发行组件摘要。直接依赖、构建依赖和两个锁文件以归档内字节为准|
-|Linux AMD64 从源码构建|scripts/ci/build.sh|test-evidence/linux-source-current.log。独立 Linux 容器使用 Node 22、Go 1.24，从清洁源码构建两种采集器、Agent 和完整 Vite 前端并执行类型检查，记录三个二进制与首页摘要|
+|Linux AMD64 从源码构建|scripts/ci/build.sh|test-evidence/linux-source-locked.log。独立 Linux 容器使用 Node 22、Go 1.24，从清洁源码构建两种采集器、Agent 和完整 Vite 前端并执行类型检查，记录三个二进制与首页摘要|
+|验证任务组合筛选|scripts/v2/browser_validation_filters.py，1280×720 Chrome|test-evidence/browser-validation-filters.json。用同一真实任务按客户、产品、状态、阶段和日期筛选，刷新及详情返回保留筛选；旧失败报告未被当作当前状态。独立项目 21 条实际创建的草稿验证跨页、刷新和项目隔离，测试项目已归档|
 |Git 历史敏感路径核查|`git log --all --name-only` 与 `git ls-files`|test-evidence/git-history-audit.json，仅含路径分类与配置项名。历史有一份环境配置、一枚沙箱 SSH 私钥、三份运行日志与环境报告，当前已全部移出跟踪范围|
 |V1 采集及预检回归|scripts/p8/acceptance_core.py，VVP_REPORT_AMD64 与 VVP_REPORT_REPEAT 选择实际离线采集输入|test-evidence/v1-core-current/result.json，12 项通过，包括同一真实 Linux 两次独立采集、导入比较、两种 ELF 识别、契约发布、跨架构阻断、必测事实缺失时 UNVERIFIED|
 |强制验收索引|scripts/v2/acceptance_index.py|artifacts/v2/acceptance-index.json。0 全部通过，1 有失败，2 未完成或有明确阻塞。历史 AT 结果不计本轮回归通过|
@@ -67,6 +68,7 @@
 - 验证工作区首次恢复时阶段切换过早可用，修复后恢复期间暂停阶段切换。两次尝试的虚机均清理，过程证据保留。
 - 首轮干净部署执行时关闭了浏览器段，记录 27/28。下一轮现场转发真实网关并补跑浏览器，验收 29/29。[初轮](../../artifacts/v2/test-evidence/clean-linux/result.json) · [复测](../../artifacts/v2/test-evidence/clean-linux-browser/result.json)
 - b709 早期测试使用未装 Playwright 的解释器，浏览器阶段未运行。改用正确解释器后，并行测试中的 22.04 浏览器隧道中断。最新版传输候选包在两台干净 Guest 顺次部署，分别完成 29 项并清理。[解释器失败](../../artifacts/v2/test-evidence/clean-linux-b709-jammy/result.json) · [隧道失败](../../artifacts/v2/test-evidence/clean-linux-b709-jammy-browser/result.json) · [新版复测](../../artifacts/v2/test-evidence/clean-linux-current-jammy/result.json)
+- 依赖锁定后，部署配置测试的旧断言仍匹配此前的安装命令。断言更新为检查直接依赖与锁文件共同使用、校验哈希、检查依赖关系和移除 pip，完整本地检查恢复通过。首轮筛选回归发现下拉控件缺少明确的标签关联，改用显式标签后实际 Chrome 通过。[锁测试初轮](../../artifacts/v2/test-evidence/locked-candidate-ci.log) · [锁测试复测](../../artifacts/v2/test-evidence/validation-filter-ci.log) · [筛选初轮](../../artifacts/v2/test-evidence/browser-validation-filters-first.log) · [筛选复测](../../artifacts/v2/test-evidence/browser-validation-filters.json)
 - 首轮真实取消已经停止 Guest 单元，但事务拒绝从取消中写入人工恢复状态，尝试列宽也不足。修复状态转换及数据库列后，实际取消和超时均写入恢复状态。数据库停止演练首次探测时限 3 秒，服务端约 3.8 秒返回 503；将探测窗口覆盖连接失败时间后实际取得 503/200。[取消首轮](../../artifacts/v2/test-evidence/managed-deployment-lease-expired.json) · [数据库首轮](../../artifacts/v2/test-evidence/recovery-faults-timeout.json)
 - 新清理复核首次在注销网络前检查 libvirt 的防火墙规则，导致镜像实测清理返回失败。现在先注销指定网络，再验证 Guest 的隔离和转发规则。覆盘删除故障与干净重试随后经过实测。[首轮](../../artifacts/v2/test-evidence/recovery-cleanup-first.log) · [复测](../../artifacts/v2/test-evidence/recovery-cleanup.json)
 - 清洁 Linux 构建首轮的输入复制漏掉 `schemas` 目录，前端契约编辑器无法解析 schema。用完整的受控源码目录重新构建后通过。[首轮](../../artifacts/v2/test-evidence/linux-source-build.log) · [复测](../../artifacts/v2/test-evidence/linux-source-build-retry.log)

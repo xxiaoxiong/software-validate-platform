@@ -21,7 +21,7 @@
 - 当前 94 项后端测试通过，Go 检查和前端构建通过。真实下载使用一次性读取票据，任务事件断网重连后保持序号连续。[本轮检查](../../artifacts/v2/test-evidence/read-tickets-ci-rerun.log) · [浏览器实测](../../artifacts/v2/test-evidence/browser-read-tickets.json) · [验收索引](../../artifacts/v2/acceptance-index.json)
 - 独立空库通过 Chrome 完成项目、Agent、真实镜像启动验证和环境模板。Ubuntu KVM 安装固定版本离线依赖，5 GiB XFS 挂载、重启与重置复核和原生 HTTP 检查通过。缺少实际依赖会阻断部署。[空库准备](../../artifacts/v2/test-evidence/browser-initial-setup.json) · [离线依赖与 XFS](../../artifacts/v2/test-evidence/offline-deb-provisioning.json)
 - 独立 ARM64 TCG 实测应用访问、持久写入和清理。即使完成已固定的必测清单，诊断部署仍禁止签验，实际报告为 `INCOMPLETE`。[诊断和报告门禁](../../artifacts/v2/test-evidence/arm64-tcg-report/report-gate.json)
-- Ubuntu 22.04 和 24.04 对 b709 锁定依赖候选包的离线部署、备份恢复、重启及 Chrome 验收各通过 29 项。Linux AMD64 从清洁源码构建两种采集器、Agent 和前端通过。[22.04](../../artifacts/v2/test-evidence/clean-linux-locked-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-locked-noble/result.json) · [源码构建](../../artifacts/v2/test-evidence/linux-source-current.log) · [发行清单](../../artifacts/v2/test-evidence/offline-inventory-b709-locked.json)
+- Ubuntu 22.04 和 24.04 对 b709 锁定依赖候选包的离线部署、备份恢复、重启及 Chrome 验收各通过 29 项。Linux AMD64 从清洁源码构建两种采集器、Agent 和前端通过。[22.04](../../artifacts/v2/test-evidence/clean-linux-locked-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-locked-noble/result.json) · [源码构建](../../artifacts/v2/test-evidence/linux-source-locked.log) · [发行清单](../../artifacts/v2/test-evidence/offline-inventory-b709-locked.json)
 
 ## 启动及回退
 

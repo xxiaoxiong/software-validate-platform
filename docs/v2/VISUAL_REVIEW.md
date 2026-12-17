@@ -30,3 +30,5 @@ Chrome 158 首批浏览器执行包含登录、十个功能入口、环境快照
 账号菜单的「修改密码」使用原生弹窗和独立输入标签。Chrome 实测打开时焦点进入当前密码，按 Escape 回到账号菜单，验证失败的反馈出现在表单内。[弹窗](../../artifacts/v2/screenshots/after/1440x900/password-change-dialog.jpg) · [断言](../../artifacts/v2/test-evidence/browser-password-change.json)
 
 空项目完整原生链路的工作台与 Guest 应用已录制。工作台末帧包含通过结论、报告版本、摘要和关联对象。应用末帧显示真实 HTTP 写入一次并在刷新后保留。两段录像的路径、时长与校验记录可从证据索引打开。[录像与报告索引](../../artifacts/v2/test-evidence/browser-empty-native-delivery.json) · [画面检查](../../artifacts/v2/test-evidence/browser-empty-video-review.json) · [报告界面](../../artifacts/v2/screenshots/after/1440x900/empty-delivery-workbench-playback.jpg)
+
+验证任务的名称搜索与进阶筛选共用一个表单。1280×720 的实际任务确认日期控件、阶段和结论在同屏可读，过滤后打开实测详情再返回仍保留原条件。[列表截图](../../artifacts/v2/screenshots/after/1280x720/validation-filters.jpg) · [浏览器断言](../../artifacts/v2/test-evidence/browser-validation-filters.json)

@@ -1,9 +1,11 @@
 """Server-side validation workspaces and immutable asset selections."""
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Query
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from sqlalchemy import and_, case, func, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 
 from app.acceptance import latest_checklist
@@ -11,12 +13,13 @@ from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
 from app.models import (
-    Artifact, CompatibilityRun, DeploymentContractVersion, DeploymentRecipe, DeploymentRun, EnvironmentSnapshot,
+    Artifact, CompatibilityRun, Customer, DeploymentContractVersion, DeploymentRecipe, DeploymentRun, EnvironmentProfile, EnvironmentSnapshot,
     Job, Product, ProductVersion, Report, ReproductionPlan, Sandbox, ValidationAttempt, ValidationTask, utcnow,
 )
 
 router = APIRouter(tags=["validation"])
 ACTIVE = {"QUEUED", "CLAIMED", "RUNNING", "WAITING_USER", "CANCEL_REQUESTED"}
+TaskPhase = Literal["prepare", "assets", "precheck", "plan", "sandbox", "deployment", "acceptance", "report"]
 
 
 class TaskCreate(BaseModel):
@@ -79,18 +82,69 @@ def _task_out(task: ValidationTask) -> dict:
 def list_tasks(
     project_id: int, user: CurrentUser, session: DbSession, page: int = Query(1, ge=1),
     q: str = Query("", max_length=160),
+    customer: str = Query("", max_length=128), product: str = Query("", max_length=160),
+    phase: TaskPhase | None = None, status: str = Query("", max_length=32),
+    created_from: AwareDatetime | None = None, created_before: AwareDatetime | None = None,
 ) -> dict:
     ensure_project_access(session, user, project_id)
-    query = select(ValidationTask).where(ValidationTask.project_id == project_id)
+    if created_from is not None and created_before is not None and created_from >= created_before:
+        raise ApiError("INVALID_TIME_RANGE", "创建时间范围的结束时间必须晚于开始时间", status_code=422)
+
+    latest_report = (select(Report.id, Report.verdict).where(Report.deployment_run_id == ValidationAttempt.deployment_run_id)
+                     .order_by(Report.version.desc(), Report.id.desc()).limit(1).lateral("task_latest_report"))
+    task_phase = case(
+        (latest_report.c.id.is_not(None), "report"), (DeploymentRun.state == "SUCCEEDED", "acceptance"),
+        (DeploymentRun.id.is_not(None), "deployment"), (Sandbox.id.is_not(None), "sandbox"),
+        (ReproductionPlan.id.is_not(None), "plan"), (CompatibilityRun.id.is_not(None), "precheck"),
+        (ValidationAttempt.id.is_not(None), "assets"), else_="prepare",
+    )
+    outcome = func.coalesce(case(
+        (latest_report.c.id.is_not(None), latest_report.c.verdict),
+        (DeploymentRun.acceptance_signed_at.is_not(None), "SIGNED"),
+        (DeploymentRun.state == "SUCCEEDED", "WAITING_USER"),
+        (DeploymentRun.id.is_not(None), DeploymentRun.state),
+        (Sandbox.repro_status == "BLOCKED", "BLOCKED"),
+        (Sandbox.state.in_(("CREATING", "ERROR", "STOPPED", "DELETED")), Sandbox.state),
+        (Sandbox.id.is_not(None), Sandbox.repro_status), (ReproductionPlan.id.is_not(None), ReproductionPlan.state),
+        (CompatibilityRun.id.is_not(None), CompatibilityRun.summary["conclusion"].as_string()),
+    ), "UNVERIFIED")
+    query = (select(ValidationTask, task_phase, outcome, Customer.name)
+             .outerjoin(ValidationAttempt, and_(ValidationAttempt.task_id == ValidationTask.id,
+                                               ValidationAttempt.revision == ValidationTask.revision))
+             .outerjoin(CompatibilityRun, CompatibilityRun.id == ValidationAttempt.compatibility_run_id)
+             .outerjoin(ReproductionPlan, ReproductionPlan.id == ValidationAttempt.plan_id)
+             .outerjoin(Sandbox, Sandbox.id == ValidationAttempt.sandbox_id)
+             .outerjoin(DeploymentRun, DeploymentRun.id == ValidationAttempt.deployment_run_id)
+             .outerjoin(latest_report, true())
+             .outerjoin(EnvironmentSnapshot, and_(EnvironmentSnapshot.id == ValidationAttempt.binding["snapshot_id"].as_integer(),
+                                                  EnvironmentSnapshot.project_id == project_id))
+             .outerjoin(EnvironmentProfile, EnvironmentProfile.id == EnvironmentSnapshot.profile_id)
+             .outerjoin(Customer, and_(Customer.id == EnvironmentProfile.customer_id, Customer.project_id == project_id))
+             .where(ValidationTask.project_id == project_id))
     if q.strip():
         query = query.where(ValidationTask.title.icontains(q.strip(), autoescape=True))
+    if customer.strip():
+        key = customer.strip()
+        query = query.where(or_(Customer.name.icontains(key, autoescape=True),
+                                ValidationAttempt.binding["snapshot_alias"].as_string().icontains(key, autoescape=True)))
+    if product.strip():
+        query = query.where(ValidationAttempt.binding["product_name"].as_string().icontains(product.strip(), autoescape=True))
+    if phase:
+        query = query.where(task_phase == phase)
+    if status:
+        query = query.where(outcome == status)
+    if created_from is not None:
+        query = query.where(ValidationTask.created_at >= created_from)
+    if created_before is not None:
+        query = query.where(ValidationTask.created_at < created_before)
     total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
-    tasks = session.scalars(query.order_by(ValidationTask.id.desc()).offset((page - 1) * 20).limit(20)).all()
+    rows = session.execute(query.order_by(ValidationTask.id.desc()).offset((page - 1) * 20).limit(20)).all()
     attempts = session.scalars(select(ValidationAttempt).join(ValidationTask).where(
-        ValidationAttempt.task_id.in_([task.id for task in tasks]), ValidationAttempt.revision == ValidationTask.revision
+        ValidationAttempt.task_id.in_([task.id for task, *_ in rows]), ValidationAttempt.revision == ValidationTask.revision,
     )).all()
     current = {attempt.task_id: _attempt_out(session, attempt) for attempt in attempts}
-    return {"items": [{**_task_out(task), "current_attempt": current.get(task.id)} for task in tasks],
+    return {"items": [{**_task_out(task), "current_attempt": current.get(task.id), "phase": stage,
+                       "status": state, "customer_name": name} for task, stage, state, name in rows],
             "total": total, "page": page, "page_size": 20}
 
 

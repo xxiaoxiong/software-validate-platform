@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Plus, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
@@ -21,24 +21,73 @@ const formError = ref('')
 const loading = ref(false)
 const creating = ref(false)
 const page = ref(1)
-const q = ref('')
 const data = ref({ items: [], total: 0 })
+const phases = {
+  prepare: '选择资产', assets: '已固定资产', precheck: '静态预检', plan: '复现计划',
+  sandbox: '分析与复现', deployment: '部署与检查', acceptance: '人工验收', report: '已归档报告',
+}
+const statuses = {
+  UNVERIFIED: '未验证', DRAFT: '待确认', DRAFT_MANUAL_REVIEW: '需人工核对', CONFIRMED: '已确认',
+  RUNNING: '运行中', QUEUED: '等待执行', CREATING: '创建中', WAITING_USER: '等待操作', SIGNED: '已签验',
+  VERIFIED: '复现已验证', PASS: '通过', PASS_IN_SCOPE: '范围内通过', CONDITIONAL: '有条件通过',
+  DEGRADED: '存在复现差异', RISK: '有风险', INCOMPLETE: '未完成', BLOCKED: '阻断',
+  FAILED: '失败', FAIL: '检查未通过', CHECKS_FAILED: '自动检查失败', ERROR: '错误', CANCELLED: '已取消',
+  NEEDS_MANUAL_RECOVERY: '需人工恢复', STOPPED: '已停止', DELETED: '已删除',
+}
+const filterKeys = ['q', 'customer', 'product', 'phase', 'status', 'from', 'to']
+const applied = computed(() => Object.fromEntries(filterKeys.map(key => [key, typeof route.query[key] === 'string' ? route.query[key] : ''])))
+const filters = ref({ ...applied.value })
+const hasFilters = computed(() => Object.values(applied.value).some(Boolean))
+const advanced = computed(() => filterKeys.slice(1).some(key => applied.value[key]))
+const filterError = ref('')
 let requestKey
 let queryNumber = 0
 
-async function load(next = page.value) {
+function dayBoundary(value, nextDay = false) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return ''
+  const day = new Date(`${value}T00:00:00`)
+  if (!Number.isFinite(day.getTime())) return ''
+  if (nextDay) day.setDate(day.getDate() + 1)
+  return day.toISOString()
+}
+
+async function load() {
   const request = ++queryNumber
-  page.value = next
+  const wantedPage = Number(route.query.page || 1)
+  page.value = Number.isSafeInteger(wantedPage) && wantedPage > 0 ? wantedPage : 1
   loading.value = true
   error.value = ''
+  const { from, to, ...terms } = applied.value
+  const params = { ...terms, page: page.value, created_from: dayBoundary(from), created_before: dayBoundary(to, true) }
   try {
-    const result = await api.validationTasks(props.projectId, { page: next, q: q.value })
+    const result = await api.validationTasks(props.projectId, Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '')))
     if (request === queryNumber) data.value = result
   } catch (failure) {
     if (request === queryNumber && failure.name !== 'AbortError') error.value = failure.message
   } finally {
     if (request === queryNumber) loading.value = false
   }
+}
+
+async function navigate(next, values = applied.value) {
+  filterError.value = ''
+  if (values.from && values.to && values.from > values.to) {
+    filterError.value = '结束日期不能早于开始日期。'
+    return
+  }
+  const query = { ...route.query }
+  for (const key of [...filterKeys, 'page']) delete query[key]
+  for (const key of filterKeys) {
+    if (values[key]?.trim()) query[key] = values[key].trim()
+  }
+  if (next > 1) query.page = String(next)
+  if (router.resolve({ query }).fullPath === route.fullPath) await load()
+  else await router.push({ query })
+}
+
+function resetFilters() {
+  filters.value = Object.fromEntries(filterKeys.map(key => [key, '']))
+  navigate(1, filters.value)
 }
 
 function open() {
@@ -65,15 +114,12 @@ async function create() {
   }
 }
 
-function summary(item) {
-  const attempt = item.current_attempt
-  if (!attempt) return { name: '等待选择资产', status: 'UNVERIFIED' }
-  if (attempt.report_id) return { name: '已归档报告', status: attempt.report_verdict }
-  if (attempt.deployment_state) return { name: '部署与检查', status: attempt.deployment_state }
-  if (attempt.sandbox_state) return { name: '分析与复现', status: attempt.reproduction || 'UNVERIFIED' }
-  if (attempt.precheck) return { name: '静态预检', status: attempt.precheck }
-  return { name: '已固定资产', status: 'UNVERIFIED' }
-}
+watch(() => route.fullPath, () => {
+  if (route.name === 'wizard') {
+    filters.value = { ...applied.value }
+    load()
+  }
+})
 
 onMounted(() => {
   load()
@@ -89,24 +135,43 @@ onMounted(() => {
       </template>
     </PageHeader>
     <section class="surface">
-      <form class="toolbar" @submit.prevent="load(1)">
-        <label for="validation-search">查找任务</label><input id="validation-search" v-model.trim="q" placeholder="按任务名称搜索" />
-        <button>搜索</button>
+      <form class="validation-filters" @submit.prevent="navigate(1, filters)">
+        <div class="toolbar">
+          <label for="validation-search">查找任务</label><input id="validation-search" v-model.trim="filters.q" maxlength="160" placeholder="按任务名称搜索" />
+          <button :disabled="loading">搜索</button>
+          <button v-if="hasFilters" type="button" @click="resetFilters">清除筛选</button>
+        </div>
+        <details :open="advanced || undefined">
+          <summary>更多筛选</summary>
+          <div class="validation-filter-grid">
+            <div><label for="validation-customer">客户或主机</label><input id="validation-customer" v-model.trim="filters.customer" maxlength="128" /></div>
+            <div><label for="validation-product">产品</label><input id="validation-product" v-model.trim="filters.product" maxlength="160" /></div>
+            <div><label for="validation-phase">阶段</label><select id="validation-phase" v-model="filters.phase"><option value="">全部阶段</option><option v-for="(label, value) in phases" :key="value" :value="value">{{ label }}</option></select></div>
+            <div><label for="validation-status">状态</label><select id="validation-status" v-model="filters.status"><option value="">全部状态</option><option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option></select></div>
+            <div><label for="validation-from">开始日期</label><input id="validation-from" v-model="filters.from" type="date" /></div>
+            <div><label for="validation-to">结束日期</label><input id="validation-to" v-model="filters.to" type="date" /></div>
+          </div>
+        </details>
+        <p v-if="filterError" class="inline-error" role="alert">{{ filterError }}</p>
       </form>
       <StatePanel v-if="error" kind="error" title="无法读取验证任务" :detail="error"><button @click="load()">重试</button></StatePanel>
+      <StatePanel v-else-if="loading" kind="loading" title="正在载入验证任务" />
       <DataTable v-else-if="data.items.length" label="验证任务列表">
         <thead><tr><th scope="col">验证任务</th><th scope="col">环境与产品</th><th scope="col">阶段</th><th scope="col">当前结论</th><th scope="col">创建时间</th></tr></thead>
         <tbody><tr v-for="item in data.items" :key="item.id">
           <td><RouterLink :to="{ name: 'validation-task', params: { projectId, taskId: item.id } }">{{ item.title }} <code>#{{ item.id }}</code></RouterLink></td>
-          <td v-if="item.current_attempt">{{ item.current_attempt.binding.snapshot_alias }} · {{ item.current_attempt.binding.product_name }} {{ item.current_attempt.binding.version_name }}</td><td v-else>未绑定</td>
-          <td>{{ summary(item).name }}</td><td><StatusBadge :status="summary(item).status" /></td><td><time :datetime="item.created_at">{{ formatTime(item.created_at) }}</time></td>
+          <td v-if="item.current_attempt">
+            <span v-if="item.customer_name">{{ item.customer_name }} · </span>{{ item.current_attempt.binding.snapshot_alias }}
+            <div class="muted">{{ item.current_attempt.binding.product_name }} {{ item.current_attempt.binding.version_name }}</div>
+          </td><td v-else>未绑定</td>
+          <td>{{ phases[item.phase] }}</td><td><StatusBadge :status="item.status" /></td><td><time :datetime="item.created_at">{{ formatTime(item.created_at) }}</time></td>
         </tr></tbody>
       </DataTable>
-      <StatePanel v-else-if="loading" kind="loading" title="正在载入验证任务" />
-      <StatePanel v-else title="暂无匹配任务" detail="新建任务并固定客户快照和软件资产后，即可开始验证。" />
+      <StatePanel v-else-if="hasFilters" title="暂无匹配任务" detail="调整客户、产品、阶段、状态或创建时间筛选。" />
+      <StatePanel v-else title="暂无验证任务" detail="新建任务并固定客户快照和软件资产后，即可开始验证。" />
       <footer v-if="data.total > data.page_size" class="pagination"><span>共 {{ data.total }} 条 · 第 {{ page }} 页</span>
-        <button :disabled="page === 1 || loading" @click="load(page - 1)">上一页</button>
-        <button :disabled="page * data.page_size >= data.total || loading" @click="load(page + 1)">下一页</button>
+        <button :disabled="page === 1 || loading" @click="navigate(page - 1)">上一页</button>
+        <button :disabled="page * data.page_size >= data.total || loading" @click="navigate(page + 1)">下一页</button>
       </footer>
     </section>
 
@@ -122,3 +187,12 @@ onMounted(() => {
     </dialog>
   </div>
 </template>
+
+<style scoped>
+.validation-filters { padding: var(--space-3) var(--space-4); }
+.validation-filters .toolbar { padding: 0; }
+.validation-filters summary { cursor: pointer; color: var(--brand-text); margin-top: var(--space-2); }
+.validation-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
+.validation-filter-grid > div { display: grid; gap: var(--space-1); min-width: 0; }
+.validation-filter-grid :is(input, select) { width: 100%; min-width: 0; }
+</style>

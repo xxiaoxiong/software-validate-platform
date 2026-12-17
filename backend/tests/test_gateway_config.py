@@ -24,7 +24,8 @@ def test_gateway_proxies_api_by_service_name_with_resolver() -> None:
 
 def test_compose_uses_requirements_and_predictable_network() -> None:
     compose = _text("docker-compose.yml")
-    assert "pip install -r /tmp/requirements.txt" in compose
+    assert "pip install --require-hashes --only-binary=:all: -r /tmp/requirements-container.lock -r /tmp/requirements.txt" in compose
+    assert "pip check" in compose and "pip uninstall --yes pip" in compose
     assert "COPY backend/requirements.txt" in compose
     # 预览上游需要字面量 IP，固定网段让网关地址可预测
     assert "172.28.0.0/16" in compose

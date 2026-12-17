@@ -42,7 +42,7 @@
 |R2-10|IN_PROGRESS|可视化规则与高级 JSON，仍需全比较器、导出与版本差异复测|—|
 |R2-11|IN_PROGRESS|实际通过浏览器发布、修订与保留配方。执行身份、secret 引用和全离线配置待补|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |R2-12|IN_PROGRESS|已建立不可变清单与操作端，部署签验需完成实际闭环|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
-|R2-13|IN_PROGRESS|服务端验证任务及历史尝试列表已经实现，分页、筛选与重新登录恢复未全覆盖|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
+|R2-13|PASS|Chrome 实测按客户或主机、产品、阶段、状态和日期组合筛选，历史失败版不覆盖当前报告状态。打开详情返回、刷新和真实分页均恢复条件；任务服务器端保存并支持重新登录继续|[筛选与分页](../../artifacts/v2/test-evidence/browser-validation-filters.json) · [任务恢复](../../artifacts/v2/test-evidence/browser-task-continuity.json)|
 |R2-14|IN_PROGRESS|快照入口与发布选择已实测，支持按项目搜索旧客户快照、按产品版本筛选与分页制品及历史任务恢复。所有阻断与候选提示仍需扩测|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json) · [browser-binding.json](../../artifacts/v2/test-evidence/browser-binding.json)|
 |R2-15|IN_PROGRESS|保留真实预检结果，视觉优先级与全部判定分支待复查|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R2-16|IN_PROGRESS|同节点约束、镜像摘要、候选节点与配置显示，节点或模板切换待补验证|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
@@ -135,7 +135,7 @@
 |R6-17|PASS|独立项目连续运行 7233.44 秒，实际创建、复采、运行与删除 76 个 KVM Guest，无欠清理节点域、覆盖盘或活动项目预留。过程采样包含 readiness、磁盘及节点资源|[初轮](../../artifacts/v2/test-evidence/kvm-soak.log) · [复测](../../artifacts/v2/test-evidence/v2-soak-1797406867126.json)|
 |R6-18|IN_PROGRESS|数据库真实停止时存活 200、就绪 503，恢复后就绪 200。隔离 Worker 强制退出后的任务状态实测保留，Chrome 断网重连后按序显示实际事件。磁盘水位与指标采样待补|[恢复](../../artifacts/v2/test-evidence/recovery-faults.json) · [事件](../../artifacts/v2/test-evidence/browser-read-tickets.json)|
 |R6-19|PASS|b709a64fd812 升级回滚 14 项通过。锁定 wheel 的候选包于干净 Ubuntu 22.04 和 24.04 通过离线安装、恢复、重启及 Chrome 各 29 项。清洁 Linux 源码构建、许可证元数据、公知漏洞扫描和候选摘要均已归档|[升级](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-locked-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-locked-noble/result.json) · [许可证证据](../../artifacts/v2/test-evidence/offline-license-b709-locked.json)|
-|R6-20|IN_PROGRESS|本机 Ruff、pytest、Go 和前端检查通过；CI 远端和许可审查未全|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
+|R6-20|IN_PROGRESS|本机 Ruff、94 项 pytest、Go、类型检查和前端构建通过。已锁定并审计 Python 和 JS 依赖，运行镜像移除有公告的旧 pip。GitHub Actions 的最新分支与正式分发材料仍待复核|[本地回归](../../artifacts/v2/test-evidence/validation-filter-ci.log) · [Python 审计](../../artifacts/v2/test-evidence/python-supply-chain-locked.json) · [JS 审计](../../artifacts/v2/test-evidence/npm-supply-chain-baseline.json)|
 
 ## R7
 
@@ -167,6 +167,6 @@
 |V2-16|PASS|实际 Worker 强制退出、Agent/DB/SSH 故障、受控取消与超时、配额、覆盖盘删除错误及隔离盘 ENOSPC。没有重复执行，无法核验的副作用标为人工恢复。清理失败保持配额，重试清除后才释放|[恢复](../../artifacts/v2/test-evidence/recovery-faults.json) · [SSH](../../artifacts/v2/test-evidence/recovery-ssh.json) · [取消和超时](../../artifacts/v2/test-evidence/managed-deployment.json) · [清理](../../artifacts/v2/test-evidence/recovery-cleanup.json) · [ENOSPC](../../artifacts/v2/test-evidence/recovery-enospc.json) · [配额](../../artifacts/v2/test-evidence/concurrency/result.json)|
 |V2-17|IN_PROGRESS|Chrome 四角色、配额与访问可见性，跨项目对象和票据拒绝，撤销成员后不可读，实际出站规则和启动保持均验证。全部危险输入与生产安全复核待完成|[Chrome](../../artifacts/v2/test-evidence/browser-admin.json) · [对象权限](../../artifacts/v2/test-evidence/project-policy-matrix.json) · [出站](../../artifacts/v2/test-evidence/guest-egress-matrix.json)|
 |V2-18|BLOCKED|缺合法国产目标系统、两类公司交付包和业务方签验|—|
-|V2-19|PASS|锁定依赖的同一包在两种干净 Ubuntu Guest 各通过 29 项，含备份恢复、启动、重启后 Chrome。b709a64fd812 迁移升级回滚 14 项通过。Linux AMD64 清洁源码构建及实际发行依赖审计归档，追溯 3 个镜像、43 个 Python 包、30 个 JS 包、222 个系统包及静态组件|[升级](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-locked-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-locked-noble/result.json) · [构建](../../artifacts/v2/test-evidence/linux-source-current.log) · [清单](../../artifacts/v2/test-evidence/offline-inventory-b709-locked.json) · [系统许可](../../artifacts/v2/test-evidence/offline-license-b709-locked.json)|
+|V2-19|PASS|锁定依赖的同一包在两种干净 Ubuntu Guest 各通过 29 项，含备份恢复、启动、重启后 Chrome。b709a64fd812 迁移升级回滚 14 项通过。Linux AMD64 清洁源码构建及实际发行依赖审计归档，追溯 3 个镜像、43 个 Python 包、30 个 JS 包、222 个系统包及静态组件|[升级](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-locked-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-locked-noble/result.json) · [构建](../../artifacts/v2/test-evidence/linux-source-locked.log) · [清单](../../artifacts/v2/test-evidence/offline-inventory-b709-locked.json) · [系统许可](../../artifacts/v2/test-evidence/offline-license-b709-locked.json)|
 
 V1 AT-01～AT-14 的历史索引仍在 artifacts/test-evidence。当前批已实测离线采集、两个架构的 ELF、关键事实未验证、CPU、隔离 TCG、故障恢复、清理及干净 Linux 安装。详细状态按场景索引。[V2 与 V1 回归索引](../../artifacts/v2/acceptance-index.json)
