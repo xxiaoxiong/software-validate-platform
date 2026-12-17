@@ -30,8 +30,8 @@
 
 |任务|状态|进度、验证结果与缺项|本轮证据|
 |---|---|---|---|
-|R2-01|IN_PROGRESS|资源入口和新建验证任务已接入，准备清单仍有未覆盖条目|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
-|R2-02|IN_PROGRESS|真实队列、状态、失败、预留与报告；缺完整业务待验数量和资源峰值|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
+|R2-01|PASS|总览在项目上下文提供新建验证任务；节点、镜像、快照和已发布配方均显示实际状态及操作入口，空库准备使用真实工作台完成|[总览](../../artifacts/v2/test-evidence/browser-dashboard-states.json) · [空库准备](../../artifacts/v2/test-evidence/browser-initial-setup.json)|
+|R2-02|PASS|Chrome 核对运行任务、真实待签验和实际架构阻断的筛选跳转、历史报告及异常。资源展示区分项目预留、项目配额、节点准入上限、宿主采样和同步时间；同机独立空项目核对零预留与单独配额|[总览实测](../../artifacts/v2/test-evidence/browser-dashboard-states.json)|
 |R2-03|PASS|最近异常进入真实任务事件，更新时不传其他项目异常|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
 |R2-04|IN_PROGRESS|环境栏目、搜索、弹窗导入、深链接和真实样例；采集器下载元数据及分页待完善|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |R2-05|IN_PROGRESS|可筛选事实域、原始报告与摘要，主机详情披露与字段显示尚有缺项|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
@@ -57,7 +57,7 @@
 |R2-25|IN_PROGRESS|xterm、PTY、Ctrl+C、切页关闭与真实 Guest 命令已测，全屏及跨浏览器交互未全覆盖|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
 |R2-26|IN_PROGRESS|Chrome 实测按目录路径导航，禁止访问时保留当前目录和传输目标。文件上传、活动复制及下载取消通过，5 GiB 重试摘要一致。大文件可以在制品页分片续传，Guest 直传续传仍待补|[目录导航](../../artifacts/v2/screenshots/after/1440x900/guest-directory-breadcrumbs.jpg) · [取消与重试](../../artifacts/v2/test-evidence/browser-transfer-cancellation.json)|
 |R2-27|IN_PROGRESS|Chrome 实测独立源的站内重定向、相对 CSS/JS、真实上传、WebSocket 摘要通知与刷新持久化。双向 Cookie 剥离边界已在工作台可见。独立授权源的 Cookie 登录待正式应用验证|[路由、上传与 WebSocket](../../artifacts/v2/test-evidence/browser-preview-routes.json) · [业务样例](../../artifacts/v2/test-evidence/browser-validation.json)|
-|R2-28|IN_PROGRESS|独立部署详情路由分为步骤与日志、检查、漂移、验收和事件。Chrome 复测历史失败、任务与沙箱链接、分区刷新和返回列表的筛选状态；长列表分页待补|[部署详情实测](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json)|
+|R2-28|PASS|真实部署列表筛选、历史分页和刷新通过。部署详情分为步骤与日志、检查、漂移、验收与事件，并与向导共用操作组件。Chrome 复核失败定位、任务和沙箱关联、事件及签验、页面返回与筛选恢复|[部署详情实测](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json) · [分页与签验](../../artifacts/v2/test-evidence/browser-dashboard-states.json)|
 |R2-29|IN_PROGRESS|报告产品、版本和结论筛选、验收覆盖率、关联任务及缺项回跳已通过 Chrome，客户筛选有 PostgreSQL 集成证据。多版本切换与长列表全量未测|[browser-evidence-views.json](../../artifacts/v2/test-evidence/browser-evidence-views.json) · [final-frontend-ci.log](../../artifacts/v2/test-evidence/final-frontend-ci.log)|
 |R2-30|IN_PROGRESS|分页矩阵与五阶段证据详情已接入实际快照、制品和运行。Chrome 验证了版本、后端过滤与缺失组合；完整筛选和长矩阵组合待测|[browser-evidence-views.json](../../artifacts/v2/test-evidence/browser-evidence-views.json)|
 |R2-31|IN_PROGRESS|Chrome 通过列表、标签搜索、可编辑详情、复制、删除及现有真实报告和部署证据链接，验证任务跳转待扩测|[browser-evidence-views.json](../../artifacts/v2/test-evidence/browser-evidence-views.json)|

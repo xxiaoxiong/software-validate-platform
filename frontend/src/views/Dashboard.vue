@@ -9,33 +9,34 @@ import DataTable from '../components/ui/DataTable.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 
-const props = defineProps({ projectId: Number, user: Object })
+const props = defineProps({ projectId: Number, user: Object, projectRole: String })
 const data = ref(null)
 const extras = ref({})
 const loading = ref(false)
 const error = ref('')
-const updated = ref('')
 const admin = computed(() => props.user?.role === 'admin')
 const mayStart = computed(() => ['admin', 'engineer', 'delivery'].includes(props.user?.role) &&
-  ['admin', 'engineer', 'delivery'].includes(extras.value.membership))
+  ['admin', 'engineer', 'delivery'].includes(props.projectRole))
 const metrics = computed(() => {
   const jobs = data.value?.job_counts || {}
+  const tasks = data.value?.validation_counts || {}
   return [
-    { label: '运行中', value: (jobs.RUNNING || 0) + (jobs.CLAIMED || 0), status: 'RUNNING', tone: 'active' },
-    { label: '等待执行', value: jobs.QUEUED, status: 'QUEUED', tone: 'neutral' },
-    { label: '等待操作', value: jobs.WAITING_USER, status: 'WAITING_USER', tone: 'warn' },
-    { label: '失败任务', value: jobs.FAILED, status: 'FAILED', tone: 'bad' },
+    { label: '运行中', value: jobs.RUNNING ?? 0, target: 'jobs', query: { status: 'RUNNING' }, tone: 'active' },
+    { label: '待验收', value: tasks.pending_acceptance, target: 'wizard', query: { pending_acceptance: 'true' }, tone: 'warn' },
+    { label: '阻断验证', value: tasks.blocked, target: 'wizard', query: { status: 'BLOCKED' }, tone: 'bad' },
+    { label: '失败任务', value: jobs.FAILED ?? 0, target: 'jobs', query: { status: 'FAILED' }, tone: 'bad' },
   ]
 })
 const readiness = computed(() => {
   const counts = data.value?.counts || {}
   return [
-    { title: '执行节点', icon: Server, amount: extras.value.nodes?.filter(n => n.status === 'ONLINE').length,
-      unit: '条在线记录', target: admin.value ? 'admin' : '', hint: admin.value ? '查看能力与同步记录' : '由管理员维护' },
+    { title: '执行节点', icon: Server, amount: extras.value.nodes?.filter(n => n.status === 'ONLINE' && n.enabled).length,
+      unit: '台可接单节点', target: admin.value ? 'admin' : '', hint: admin.value ? '查看能力与同步记录' : '由管理员维护' },
     { title: '系统镜像', icon: HardDrive, amount: extras.value.images?.filter(image => image.verified).length,
       unit: '个标记已验证', target: admin.value ? 'admin' : '', hint: '还需核对节点与镜像' },
     { title: '环境快照', icon: Database, amount: counts.snapshots, unit: '份快照', target: 'environments', hint: '导入报告或查看事实' },
-    { title: '软件资产', icon: Boxes, amount: counts.artifacts, unit: '个制品', target: 'products', hint: '查看产品版本、契约和配方' },
+    { title: '软件资产', icon: Boxes, amount: counts.published_recipes, unit: '个已发布配方', target: 'products',
+      hint: counts.artifacts == null ? '查看制品、契约和配方' : `${counts.artifacts} 个已登记制品` },
   ]
 })
 
@@ -45,18 +46,22 @@ async function load() {
   error.value = ''
   const settle = promise => promise.catch(() => null)
   try {
-    const [overview, nodes, images, memberships] = await Promise.all([
+    const [overview, nodes, images] = await Promise.all([
       api.dashboard(props.projectId), admin.value ? settle(api.nodes()) : null,
-      settle(api.images(props.projectId)), settle(api.projects()),
+      settle(api.images(props.projectId)),
     ])
     data.value = overview
-    extras.value = { nodes, images, membership: memberships?.find(p => p.id === props.projectId)?.role }
-    updated.value = new Date().toISOString()
+    extras.value = { nodes, images }
   } catch (failure) {
     if (failure.name !== 'AbortError') error.value = failure.message
   } finally {
     loading.value = false
   }
+}
+
+function quota(key, unit = '') {
+  const limit = data.value?.project_quota?.[key]
+  return limit == null ? '未设项目上限' : `项目上限 ${limit}${unit ? ` ${unit}` : ''}`
 }
 
 onMounted(load)
@@ -95,8 +100,8 @@ onMounted(load)
 
       <section class="surface metric-strip" aria-label="项目任务统计">
         <RouterLink v-for="metric in metrics" :key="metric.label" class="metric" :data-tone="metric.tone"
-          :to="{ name: 'jobs', params: { projectId }, query: { status: metric.status } }">
-          <span>{{ metric.label }}</span><strong>{{ data.job_counts ? (metric.value ?? 0) : '—' }}</strong>
+          :to="{ name: metric.target, params: { projectId }, query: metric.query }">
+          <span>{{ metric.label }}</span><strong>{{ metric.value ?? '—' }}</strong>
         </RouterLink>
       </section>
 
@@ -134,22 +139,32 @@ onMounted(load)
       <section class="surface nodes-panel">
         <header class="section-heading"><div><h2>执行资源</h2><p>项目预留量来自当前记录，节点容量以最近同步记录为准。</p></div></header>
         <dl class="resource-strip">
-          <div><dt>预留 vCPU</dt><dd>{{ data.reservations.vcpu }}</dd></div>
-          <div><dt>预留内存</dt><dd>{{ data.reservations.memory_mb }} MiB</dd></div>
-          <div><dt>预留存储</dt><dd>{{ data.reservations.disk_gb }} GiB</dd></div>
-          <div><dt>运行中沙箱</dt><dd>{{ data.sandbox_states.RUNNING }}</dd></div>
+          <div><dt>预留 vCPU</dt><dd>{{ data.reservations.vcpu }}<small class="muted quota-limit">{{ quota('vcpu') }}</small></dd></div>
+          <div><dt>预留内存</dt><dd>{{ data.reservations.memory_mb }} MiB<small class="muted quota-limit">{{ quota('memory_mb', 'MiB') }}</small></dd></div>
+          <div><dt>预留存储</dt><dd>{{ data.reservations.disk_gb }} GiB<small class="muted quota-limit">{{ quota('disk_gb', 'GiB') }}</small></dd></div>
+          <div><dt>预留沙箱</dt><dd>{{ data.reserved_sandboxes }}<small class="muted quota-limit">{{ quota('count', '台') }} · 运行中 {{ data.sandbox_states.RUNNING }} 台</small></dd></div>
         </dl>
         <DataTable v-if="extras.nodes?.length" label="执行节点">
-          <thead><tr><th scope="col">节点</th><th scope="col">登记状态</th><th scope="col">架构</th><th scope="col">KVM 能力</th><th scope="col">最后同步</th></tr></thead>
+          <thead><tr><th scope="col">节点</th><th scope="col">登记状态</th><th scope="col">架构</th><th scope="col">KVM 能力</th>
+            <th scope="col">准入上限</th><th scope="col">上次同步采样</th><th scope="col">最后同步</th></tr></thead>
           <tbody><tr v-for="node in extras.nodes" :key="node.id">
             <td><strong>{{ node.name }}</strong></td><td><StatusBadge :status="node.status" /></td><td><code>{{ node.arch }}</code></td>
             <td><span class="cap-label"><component :is="node.capabilities?.kvm ? CircleCheck : CircleDashed" :size="15" aria-hidden="true" />{{ node.capabilities?.kvm ? '已登记' : '未登记' }}</span></td>
+            <td v-if="node.capabilities?.limits">{{ node.capabilities.limits.max_vcpu }} vCPU<div class="muted">{{ node.capabilities.limits.max_memory_mb }} MiB</div></td>
+            <td v-else class="muted">待同步</td>
+            <td v-if="node.capabilities?.logical_cpus != null">{{ node.capabilities.logical_cpus }} 逻辑 CPU
+              <div class="muted">可用内存 {{ node.capabilities.mem_available_mib ?? '—' }} MiB</div></td>
+            <td v-else class="muted">无采样</td>
             <td class="time-cell"><time :datetime="node.capabilities?.capabilities_synced_at">{{ formatTime(node.capabilities?.capabilities_synced_at) }}</time></td>
           </tr></tbody>
         </DataTable>
         <StatePanel v-else title="未读取执行节点" :detail="admin ? '检查系统管理中的节点与连通性。' : '执行节点详情由管理员查看。'" />
       </section>
-      <p class="page-footnote">总览更新时间 <time :datetime="updated">{{ formatTime(updated) }}</time></p>
+      <p class="page-footnote">总览更新时间 <time :datetime="data.updated_at">{{ formatTime(data.updated_at) }}</time></p>
     </template>
   </div>
 </template>
+
+<style scoped>
+.quota-limit { display: block; font-weight: 400; }
+</style>

@@ -34,3 +34,5 @@ Chrome 158 首批浏览器执行包含登录、十个功能入口、环境快照
 验证任务的名称搜索与进阶筛选共用一个表单。1280×720 的实际任务确认日期控件、阶段和结论在同屏可读，过滤后打开实测详情再返回仍保留原条件。[列表截图](../../artifacts/v2/screenshots/after/1280x720/validation-filters.jpg) · [浏览器断言](../../artifacts/v2/test-evidence/browser-validation-filters.json)
 
 部署详情采用独立路由和五个分区，历史失败可以定位日志。Chrome 复核日志面板对键盘焦点的转移和恢复、Docker 探测提醒、漂移分区刷新与返回后保留筛选。[实际失败](../../artifacts/v2/screenshots/after/1440x900/deployment-failed-log.jpg) · [漂移分区](../../artifacts/v2/screenshots/after/1440x900/deployment-detail-drift.jpg)
+
+1280×720 下验证了总览的实际待签验和阻断数量，卡片直达对应任务。验证列表将日期输入成对显示，已归档的未完成报告仍明确标出待签验。独立空项目的零预留和配置上限清楚区分。[总览](../../artifacts/v2/screenshots/after/1280x720/dashboard-validation-counts.jpg) · [待签验列表](../../artifacts/v2/screenshots/after/1280x720/dashboard-pending-list.jpg) · [独立空项目](../../artifacts/v2/screenshots/after/1280x720/dashboard-empty-project-quota.jpg)

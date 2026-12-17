@@ -30,6 +30,8 @@ def test_dashboard_filters_jobs_and_reservations(client):
         result = response.json()
         assert result["queue_depth"] == 1
         assert result["job_counts"] == {"QUEUED": 1}
+        assert result["validation_counts"] == {"pending_acceptance": 0, "blocked": 0}
         assert result["recent_failures"] == []
         assert result["reservations"] == {"vcpu": 2, "memory_mb": 2048, "disk_gb": 20}
+        assert result["reserved_sandboxes"] == 1
     assert client.get(f"/api/v1/dashboard?project_id={hidden_id}", headers=auth).status_code == 404

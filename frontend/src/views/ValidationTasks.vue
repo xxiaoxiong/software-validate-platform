@@ -34,7 +34,7 @@ const statuses = {
   FAILED: '失败', FAIL: '检查未通过', CHECKS_FAILED: '自动检查失败', ERROR: '错误', CANCELLED: '已取消',
   NEEDS_MANUAL_RECOVERY: '需人工恢复', STOPPED: '已停止', DELETED: '已删除',
 }
-const filterKeys = ['q', 'customer', 'product', 'phase', 'status', 'from', 'to']
+const filterKeys = ['q', 'customer', 'product', 'phase', 'status', 'pending_acceptance', 'from', 'to']
 const applied = computed(() => Object.fromEntries(filterKeys.map(key => [key, typeof route.query[key] === 'string' ? route.query[key] : ''])))
 const filters = ref({ ...applied.value })
 const hasFilters = computed(() => Object.values(applied.value).some(Boolean))
@@ -148,8 +148,11 @@ onMounted(() => {
             <div><label for="validation-product">产品</label><input id="validation-product" v-model.trim="filters.product" maxlength="160" /></div>
             <div><label for="validation-phase">阶段</label><select id="validation-phase" v-model="filters.phase"><option value="">全部阶段</option><option v-for="(label, value) in phases" :key="value" :value="value">{{ label }}</option></select></div>
             <div><label for="validation-status">状态</label><select id="validation-status" v-model="filters.status"><option value="">全部状态</option><option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option></select></div>
-            <div><label for="validation-from">开始日期</label><input id="validation-from" v-model="filters.from" type="date" /></div>
-            <div><label for="validation-to">结束日期</label><input id="validation-to" v-model="filters.to" type="date" /></div>
+            <div><label for="validation-acceptance">验收</label><select id="validation-acceptance" v-model="filters.pending_acceptance"><option value="">不限</option><option value="true">待业务签验</option></select></div>
+            <div class="validation-dates">
+              <div><label for="validation-from">开始日期</label><input id="validation-from" v-model="filters.from" type="date" /></div>
+              <div><label for="validation-to">结束日期</label><input id="validation-to" v-model="filters.to" type="date" /></div>
+            </div>
           </div>
         </details>
         <p v-if="filterError" class="inline-error" role="alert">{{ filterError }}</p>
@@ -164,7 +167,9 @@ onMounted(() => {
             <span v-if="item.customer_name">{{ item.customer_name }} · </span>{{ item.current_attempt.binding.snapshot_alias }}
             <div class="muted">{{ item.current_attempt.binding.product_name }} {{ item.current_attempt.binding.version_name }}</div>
           </td><td v-else>未绑定</td>
-          <td>{{ phases[item.phase] }}</td><td><StatusBadge :status="item.status" /></td><td><time :datetime="item.created_at">{{ formatTime(item.created_at) }}</time></td>
+          <td>{{ phases[item.phase] }}</td><td><StatusBadge :status="item.status"
+            :label="item.pending_acceptance && item.status === 'WAITING_USER' ? '待签验' : undefined" />
+            <span v-if="item.pending_acceptance && item.status !== 'WAITING_USER'" class="muted acceptance-pending">待签验</span></td><td><time :datetime="item.created_at">{{ formatTime(item.created_at) }}</time></td>
         </tr></tbody>
       </DataTable>
       <StatePanel v-else-if="hasFilters" title="暂无匹配任务" detail="调整客户、产品、阶段、状态或创建时间筛选。" />
@@ -195,4 +200,7 @@ onMounted(() => {
 .validation-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
 .validation-filter-grid > div { display: grid; gap: var(--space-1); min-width: 0; }
 .validation-filter-grid :is(input, select) { width: 100%; min-width: 0; }
+.validation-filter-grid .validation-dates { grid-column: span 2; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.acceptance-pending { display: block; margin-block-start: var(--space-1); }
+@media (max-width: 520px) { .validation-filter-grid .validation-dates { grid-column: 1 / -1; } }
 </style>

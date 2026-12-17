@@ -19,6 +19,7 @@ from app.models import (
     AuditLog,
     CompatibilityRun,
     Customer,
+    DeploymentRecipe,
     DeploymentRun,
     EnvironmentProfile,
     EnvironmentSnapshot,
@@ -33,9 +34,11 @@ from app.models import (
     ReproductionPlan,
     Reservation,
     Sandbox,
+    ValidationTask,
     utcnow,
 )
 from app.security import seal_secret, token_hash
+from app.validation import current_task_state
 
 router = APIRouter(tags=["admin"])
 
@@ -64,8 +67,10 @@ class ProjectSandboxQuota(BaseModel):
 
 @router.get("/dashboard")
 def dashboard(user: CurrentUser, session: DbSession, project_id: int | None = None) -> dict[str, Any]:
+    project_quota = None
     if project_id is not None:
-        ensure_project_access(session, user, project_id)
+        project = ensure_project_access(session, user, project_id)
+        project_quota = project.sandbox_quota or {}
         visible_projects = [project_id]
     else:
         visible_projects = select(Project.id).where(Project.archived.is_(False))
@@ -97,9 +102,14 @@ def dashboard(user: CurrentUser, session: DbSession, project_id: int | None = No
             func.coalesce(func.sum(Reservation.vcpu), 0),
             func.coalesce(func.sum(Reservation.memory_mb), 0),
             func.coalesce(func.sum(Reservation.disk_gb), 0),
+            func.count(Reservation.id),
         )
         .where(Reservation.state == "RESERVED", Reservation.project_id.in_(visible_projects))
     ).one()
+    tasks = current_task_state().where(ValidationTask.project_id.in_(visible_projects)).subquery()
+    task_counts = session.execute(select(
+        func.count().filter(tasks.c.pending_acceptance), func.count().filter(tasks.c.status == "BLOCKED"),
+    )).one()
     return {
         "counts": {
             "customers": count(Customer),
@@ -107,6 +117,7 @@ def dashboard(user: CurrentUser, session: DbSession, project_id: int | None = No
             "snapshots": count(EnvironmentSnapshot),
             "products": count(Product),
             "artifacts": count(Artifact),
+            "published_recipes": count(DeploymentRecipe, state="published"),
             "sandboxes": count(Sandbox),
             "deployment_runs": count(DeploymentRun),
             "reports": count(Report),
@@ -120,8 +131,12 @@ def dashboard(user: CurrentUser, session: DbSession, project_id: int | None = No
             "memory_mb": reservations[1],
             "disk_gb": reservations[2],
         },
+        "reserved_sandboxes": reservations[3],
         "queue_depth": sum(job_counts.get(status, 0) for status in active_states),
         "job_counts": job_counts,
+        "validation_counts": {"pending_acceptance": task_counts[0], "blocked": task_counts[1]},
+        "project_quota": project_quota,
+        "updated_at": utcnow().isoformat(),
         "recent_reports": [
             {"id": r.id, "title": r.title, "verdict": r.verdict, "created_at": r.created_at.isoformat()}
             for r in recent_reports

@@ -5,7 +5,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Query
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
-from sqlalchemy import and_, case, func, or_, select, true
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.acceptance import latest_checklist
@@ -16,6 +16,7 @@ from app.models import (
     Artifact, CompatibilityRun, Customer, DeploymentContractVersion, DeploymentRecipe, DeploymentRun, EnvironmentProfile, EnvironmentSnapshot,
     Job, Product, ProductVersion, Report, ReproductionPlan, Sandbox, ValidationAttempt, ValidationTask, utcnow,
 )
+from app.validation import current_task_state
 
 router = APIRouter(tags=["validation"])
 ACTIVE = {"QUEUED", "CLAIMED", "RUNNING", "WAITING_USER", "CANCEL_REQUESTED"}
@@ -84,38 +85,15 @@ def list_tasks(
     q: str = Query("", max_length=160),
     customer: str = Query("", max_length=128), product: str = Query("", max_length=160),
     phase: TaskPhase | None = None, status: str = Query("", max_length=32),
-    created_from: AwareDatetime | None = None, created_before: AwareDatetime | None = None,
+    created_from: AwareDatetime | None = None, created_before: AwareDatetime | None = None, pending_acceptance: bool = False,
 ) -> dict:
     ensure_project_access(session, user, project_id)
     if created_from is not None and created_before is not None and created_from >= created_before:
         raise ApiError("INVALID_TIME_RANGE", "创建时间范围的结束时间必须晚于开始时间", status_code=422)
 
-    latest_report = (select(Report.id, Report.verdict).where(Report.deployment_run_id == ValidationAttempt.deployment_run_id)
-                     .order_by(Report.version.desc(), Report.id.desc()).limit(1).lateral("task_latest_report"))
-    task_phase = case(
-        (latest_report.c.id.is_not(None), "report"), (DeploymentRun.state == "SUCCEEDED", "acceptance"),
-        (DeploymentRun.id.is_not(None), "deployment"), (Sandbox.id.is_not(None), "sandbox"),
-        (ReproductionPlan.id.is_not(None), "plan"), (CompatibilityRun.id.is_not(None), "precheck"),
-        (ValidationAttempt.id.is_not(None), "assets"), else_="prepare",
-    )
-    outcome = func.coalesce(case(
-        (latest_report.c.id.is_not(None), latest_report.c.verdict),
-        (DeploymentRun.acceptance_signed_at.is_not(None), "SIGNED"),
-        (DeploymentRun.state == "SUCCEEDED", "WAITING_USER"),
-        (DeploymentRun.id.is_not(None), DeploymentRun.state),
-        (Sandbox.repro_status == "BLOCKED", "BLOCKED"),
-        (Sandbox.state.in_(("CREATING", "ERROR", "STOPPED", "DELETED")), Sandbox.state),
-        (Sandbox.id.is_not(None), Sandbox.repro_status), (ReproductionPlan.id.is_not(None), ReproductionPlan.state),
-        (CompatibilityRun.id.is_not(None), CompatibilityRun.summary["conclusion"].as_string()),
-    ), "UNVERIFIED")
-    query = (select(ValidationTask, task_phase, outcome, Customer.name)
-             .outerjoin(ValidationAttempt, and_(ValidationAttempt.task_id == ValidationTask.id,
-                                               ValidationAttempt.revision == ValidationTask.revision))
-             .outerjoin(CompatibilityRun, CompatibilityRun.id == ValidationAttempt.compatibility_run_id)
-             .outerjoin(ReproductionPlan, ReproductionPlan.id == ValidationAttempt.plan_id)
-             .outerjoin(Sandbox, Sandbox.id == ValidationAttempt.sandbox_id)
-             .outerjoin(DeploymentRun, DeploymentRun.id == ValidationAttempt.deployment_run_id)
-             .outerjoin(latest_report, true())
+    projection = current_task_state()
+    columns = projection.selected_columns
+    query = (projection.add_columns(Customer.name)
              .outerjoin(EnvironmentSnapshot, and_(EnvironmentSnapshot.id == ValidationAttempt.binding["snapshot_id"].as_integer(),
                                                   EnvironmentSnapshot.project_id == project_id))
              .outerjoin(EnvironmentProfile, EnvironmentProfile.id == EnvironmentSnapshot.profile_id)
@@ -130,9 +108,11 @@ def list_tasks(
     if product.strip():
         query = query.where(ValidationAttempt.binding["product_name"].as_string().icontains(product.strip(), autoescape=True))
     if phase:
-        query = query.where(task_phase == phase)
+        query = query.where(columns.phase == phase)
     if status:
-        query = query.where(outcome == status)
+        query = query.where(columns.status == status)
+    if pending_acceptance:
+        query = query.where(columns.pending_acceptance)
     if created_from is not None:
         query = query.where(ValidationTask.created_at >= created_from)
     if created_before is not None:
@@ -144,7 +124,8 @@ def list_tasks(
     )).all()
     current = {attempt.task_id: _attempt_out(session, attempt) for attempt in attempts}
     return {"items": [{**_task_out(task), "current_attempt": current.get(task.id), "phase": stage,
-                       "status": state, "customer_name": name} for task, stage, state, name in rows],
+                       "status": state, "pending_acceptance": pending, "customer_name": name}
+                      for task, stage, state, pending, name in rows],
             "total": total, "page": page, "page_size": 20}
 
 

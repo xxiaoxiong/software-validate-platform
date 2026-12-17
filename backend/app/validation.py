@@ -1,11 +1,49 @@
 """Lock and verify the active workflow revision before creating external work."""
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, case, func, select, true
 from sqlalchemy.orm import Session
 
 from app.errors import ApiError
-from app.models import Artifact, ValidationAttempt, ValidationTask
+from app.models import Artifact, CompatibilityRun, DeploymentRun, Report, ReproductionPlan, Sandbox, ValidationAttempt, ValidationTask
+
+
+def current_task_state():
+    """Build the same current-attempt projection for filtering and overview counts."""
+    report = (select(Report.id, Report.verdict).where(Report.deployment_run_id == ValidationAttempt.deployment_run_id,
+                                                     Report.project_id == ValidationTask.project_id)
+              .order_by(Report.version.desc(), Report.id.desc()).limit(1).lateral("task_latest_report"))
+    phase = case(
+        (report.c.id.is_not(None), "report"), (DeploymentRun.state == "SUCCEEDED", "acceptance"),
+        (DeploymentRun.id.is_not(None), "deployment"), (Sandbox.id.is_not(None), "sandbox"),
+        (ReproductionPlan.id.is_not(None), "plan"), (CompatibilityRun.id.is_not(None), "precheck"),
+        (ValidationAttempt.id.is_not(None), "assets"), else_="prepare",
+    )
+    outcome = func.coalesce(case(
+        (report.c.id.is_not(None), report.c.verdict),
+        (DeploymentRun.acceptance_signed_at.is_not(None), "SIGNED"),
+        (DeploymentRun.state == "SUCCEEDED", "WAITING_USER"),
+        (DeploymentRun.id.is_not(None), DeploymentRun.state),
+        (Sandbox.repro_status == "BLOCKED", "BLOCKED"),
+        (Sandbox.state.in_(("CREATING", "ERROR", "STOPPED", "DELETED")), Sandbox.state),
+        (Sandbox.id.is_not(None), Sandbox.repro_status), (ReproductionPlan.id.is_not(None), ReproductionPlan.state),
+        (CompatibilityRun.id.is_not(None), CompatibilityRun.summary["conclusion"].as_string()),
+    ), "UNVERIFIED")
+    pending = func.coalesce(and_(
+        DeploymentRun.state == "SUCCEEDED", DeploymentRun.acceptance_signed_at.is_(None),
+        DeploymentRun.checklist_id.is_not(None), ~func.coalesce(DeploymentRun.result["diagnostic_mode"].as_boolean(), False),
+    ), False)
+    return (select(ValidationTask, phase.label("phase"), outcome.label("status"), pending.label("pending_acceptance"))
+            .outerjoin(ValidationAttempt, and_(ValidationAttempt.task_id == ValidationTask.id,
+                                              ValidationAttempt.revision == ValidationTask.revision))
+            .outerjoin(CompatibilityRun, and_(CompatibilityRun.id == ValidationAttempt.compatibility_run_id,
+                                              CompatibilityRun.project_id == ValidationTask.project_id))
+            .outerjoin(ReproductionPlan, and_(ReproductionPlan.id == ValidationAttempt.plan_id,
+                                              ReproductionPlan.project_id == ValidationTask.project_id))
+            .outerjoin(Sandbox, and_(Sandbox.id == ValidationAttempt.sandbox_id, Sandbox.project_id == ValidationTask.project_id))
+            .outerjoin(DeploymentRun, and_(DeploymentRun.id == ValidationAttempt.deployment_run_id,
+                                          DeploymentRun.project_id == ValidationTask.project_id))
+            .outerjoin(report, true()))
 
 
 def lock_attempt(
