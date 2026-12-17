@@ -39,6 +39,9 @@ from app.models import (
 from app.sandbox.agent_client import HostAgentClient
 from app.sandbox.backend import SandboxSpec, backend_for
 from app.sandbox.guest import GuestConnector, generate_keypair, private_key_path
+from app.sandbox.offline_packages import (
+    OfflinePackageProfile, apply_offline_packages, bind_offline_packages, measure_offline_packages,
+)
 from app.sandbox.provisioning import SystemProfile, apply_system_profile, measure_system_profile, profile_targets
 from app.storage.local import storage
 
@@ -198,7 +201,9 @@ def _requested_environment(template: SandboxTemplate, plan: ReproductionPlan | N
         "packages": packages,
         "kernel_release": str((plan_spec.get("kernel") or {}).get("release") or ""),
         "system_profile": system_profile.model_dump(exclude_none=True) if profile_targets(system_profile) else {},
-        "source": "template" if (init_cfg.get("data_disk") or init_cfg.get("security")) else ("plan" if plan_spec else "none"),
+        "offline_packages": init_cfg.get("offline_packages"),
+        "source": "template" if any(init_cfg.get(key) for key in ("data_disk", "security", "system_profile", "offline_packages"))
+        else ("plan" if plan_spec else "none"),
     }
 
 
@@ -259,6 +264,12 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
                 status_code=409,
             )
         plan = session.get(ReproductionPlan, sandbox.plan_id) if sandbox.plan_id else None
+        env_request = _requested_environment(template, plan)
+        offline = env_request["offline_packages"]
+        if offline:
+            if template.backend != "kvm":
+                raise ApiError("OFFLINE_BACKEND_UNSUPPORTED", "该离线依赖配置需要 KVM", status_code=409)
+            bind_offline_packages(session, sandbox.project_id, image, OfflinePackageProfile.model_validate(offline))
         if plan is not None:
             planned_image = (plan.plan or {}).get("image") or {}
             if (planned_image.get("match") or {}).get("grade") == "MISMATCH":
@@ -287,6 +298,8 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
             nodes = [node for node in nodes if node.id == saved_proof.get("node_id")]
         if image_probe_node_id is not None:
             nodes = [node for node in nodes if node.id == image_probe_node_id]
+        if offline:
+            nodes = [node for node in nodes if node.id == (image.verification or {}).get("node_id")]
         if not nodes:
             raise ApiError("NO_NODE", "没有 ONLINE 的执行节点", status_code=409)
         accel = "kvm" if template.backend == "kvm" else "tcg"
@@ -311,7 +324,8 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
                         continue
                 if accel == "kvm" and config.get("mode") == "model" and config.get("model") not in caps.cpu_models:
                     continue
-                _reserve_resources(session, sandbox, node, template)
+                _reserve_resources(session, sandbox, node, template,
+                                   data_disk_gib=int(env_request["data_disk"].get("gib", 5)) if env_request["data_disk"] else 0)
                 break
             except ApiError as exc:
                 if len(nodes) == 1 or exc.error_code == "PROJECT_QUOTA_EXCEEDED":
@@ -365,7 +379,6 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
         sandbox.domain_name = sandbox.domain_name or f"vvp-{sandbox.id}-{secrets.token_hex(3)}"
         sandbox.domain_uuid = sandbox.domain_uuid or str(uuid.uuid4())
         # cloud-init 由 Host Agent 依据类型化参数渲染（不接受平台侧注入的任意脚本）。
-        env_request = _requested_environment(template, plan)
         network_mode, egress = _network_from_config(dict(sandbox.network_config or {}))
         _record_operation(session, sandbox.id, "create", {"node_id": node.id, "backend": accel})
         session.commit()
@@ -439,14 +452,14 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
     except Exception as exc:
         _fail_sandbox(sandbox_id_local, f"SSH 不可用: {exc}")
         raise
-    # 目标环境配置（数据盘格式化/挂载、运行库包、安全策略）由 cloud-init 执行：
-    # 必须先等它完成再采集，否则会把“尚未初始化”的中间状态写进 Guest 快照。
+    # 等待 cloud-init 初始化完成，再执行声明的离线配置和采集实际状态。
     try:
         _wait_cloud_init(sandbox_id_local)
     except Exception as exc:
         _merge_detail(sandbox_id_local, {"cloud_init_wait_error": str(exc)[:1000]})
 
     _apply_system_profile(sandbox_id_local, env_request["system_profile"])
+    _apply_guest_offline_packages(sandbox_id_local, env_request["offline_packages"])
     _refresh_environment_evidence(sandbox_id_local)
     return {"sandbox_id": sandbox_id_local, "state": "RUNNING"}
 
@@ -481,6 +494,34 @@ def _refresh_environment_evidence(sandbox_id: int) -> None:
         _merge_detail(sandbox_id, {"environment_config": {"status": "ERROR", "error": str(exc)[:1000]}})
 
 
+def _apply_guest_offline_packages(sandbox_id: int, config: dict | None) -> None:
+    if not config:
+        return
+    try:
+        profile = OfflinePackageProfile.model_validate(config)
+        with SessionLocal() as session:
+            sandbox = session.get(Sandbox, sandbox_id)
+            template = session.get(SandboxTemplate, sandbox.template_id)
+            image = session.get(OSImage, template.os_image_id)
+            packages = bind_offline_packages(session, sandbox.project_id, image, profile)
+            disk = ((sandbox.detail or {}).get("environment_request") or {}).get("data_disk") or {}
+            connector = _ssh_connector(session, sandbox)
+        try:
+            outcome = apply_offline_packages(connector, profile.ubuntu_release, packages)
+            if outcome["status"] == "APPLIED" and disk.get("fs_type") == "xfs" and any(package.package == "xfsprogs" for package in packages):
+                command = "sudo -n unshare --net -- /bin/bash /usr/local/sbin/vvp-provision.sh"
+                result = connector.exec(command, timeout=180)
+                outcome["data_disk_provision"] = {"command": command, "exit_code": result.exit_code,
+                                                  "stderr": result.stderr[-1200:]}
+                if result.exit_code != 0:
+                    outcome["status"] = "FAILED"
+        finally:
+            connector.close()
+    except Exception as exc:
+        outcome = {"status": "FAILED", "error": str(exc)[:700]}
+    _merge_detail(sandbox_id, {"offline_package_application": outcome})
+
+
 def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
     """在 Guest 内实测 P4-05 目标配置是否真正生效（数据盘文件系统 / 运行库包 / 安全策略 / 内核）。
 
@@ -497,6 +538,12 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
             raise ApiError("NO_TEMPLATE", "沙箱缺少模板", status_code=409)
         request = _requested_environment(template, plan)
         application = (sandbox.detail or {}).get("system_profile_application") or {}
+        offline_application = (sandbox.detail or {}).get("offline_package_application") or {}
+        packages = []
+        if request["offline_packages"]:
+            profile = OfflinePackageProfile.model_validate(request["offline_packages"])
+            image = session.get(OSImage, template.os_image_id)
+            packages = bind_offline_packages(session, sandbox.project_id, image, profile)
         connector = _ssh_connector(session, sandbox)
         op = _record_operation(
             session,
@@ -508,6 +555,7 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
                 "packages": request["packages"],
                 "kernel_release": request["kernel_release"],
                 "system_profile": request["system_profile"],
+                "offline_packages": request["offline_packages"],
             },
         )
         session.commit()
@@ -519,7 +567,9 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
         connector.wait_ready(timeout=120)
         if request["system_profile"]:
             items.extend(measure_system_profile(connector, SystemProfile.model_validate(request["system_profile"])))
-        # cloud-init 可能仍在安装运行库包/初始化数据盘：先等它完成，避免把“尚未执行完”误判为失败。
+        if packages:
+            items.extend(measure_offline_packages(connector, packages))
+        # 等待 cloud-init 完成数据盘初始化及获授权的在线配置。
         if request["data_disk"] or request["security"] or request["packages"]:
             connector.exec(
                 "if command -v cloud-init >/dev/null 2>&1; then cloud-init status --wait >/dev/null 2>&1 || true; fi",
@@ -528,26 +578,30 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
         if request["data_disk"]:
             mount_point = str(request["data_disk"].get("mount_point") or "/data")
             fs_required = str(request["data_disk"].get("fs_type") or "ext4")
+            size_required = int(request["data_disk"].get("gib", 5))
+            mount_arg = shlex.quote(mount_point)
+            command = (f"findmnt -rn -o TARGET,FSTYPE,SOURCE --mountpoint {mount_arg}; "
+                       f"source=$(findmnt -rn -o SOURCE --mountpoint {mount_arg}) && lsblk -bnd -o SIZE -- \"$source\"")
             result = connector.exec(
-                f"findmnt -n -o TARGET,FSTYPE,SOURCE {shlex.quote(mount_point)} 2>/dev/null; "
-                "echo '---BLK---'; lsblk -n -o NAME,SIZE,TYPE 2>/dev/null | tail -3",
+                command,
                 timeout=60,
             )
-            raw = result.stdout.strip()
-            mount_line, _, blk = raw.partition("---BLK---")
+            mount_line, _, size = result.stdout.strip().partition("\n")
             fields = mount_line.strip().split()
             target = fields[0] if len(fields) > 0 else ""
             fs_measured = fields[1] if len(fields) > 1 else ""
             source = fields[2] if len(fields) > 2 else ""
-            matched = target == mount_point and fs_measured == fs_required
+            size_bytes = int(size.strip()) if size.strip().isdecimal() else None
+            matched = (result.exit_code == 0 and target == mount_point and fs_measured == fs_required
+                       and size_bytes == size_required * 1024**3)
             items.append(
                 {
                     "key": "filesystem.data_disk",
                     "enforced": True,
-                    "requested": {"mount_point": mount_point, "fs_type": fs_required},
-                    "measured": {"target": target, "fs_type": fs_measured, "source": source, "lsblk": blk.strip()},
+                    "requested": {"mount_point": mount_point, "fs_type": fs_required, "gib": size_required},
+                    "measured": {"target": target, "fs_type": fs_measured, "source": source, "size_bytes": size_bytes},
                     "status": "MATCH" if matched else "MISMATCH",
-                    "command": f"findmnt -n -o TARGET,FSTYPE,SOURCE {mount_point}",
+                    "command": command,
                     "exit_code": result.exit_code,
                 }
             )
@@ -556,13 +610,13 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
                 raise ApiError("INVALID_PACKAGE", f"非法软件包名: {pkg}", status_code=400)
             result = connector.exec(
                 "if command -v dpkg-query >/dev/null 2>&1; then "
-                f"dpkg-query -W -f='${{Status}} ${{Version}}' {pkg} 2>/dev/null; "
+                f"dpkg-query -W -f='${{Status}} ${{Version}}' {pkg} 2>/dev/null | grep '^install ok installed '; "
                 "elif command -v rpm >/dev/null 2>&1; then "
                 f"rpm -q {pkg} 2>/dev/null; else echo NO_PACKAGE_MANAGER; fi",
                 timeout=60,
             )
             out = result.stdout.strip()
-            installed = "install ok installed" in out or (bool(out) and "not installed" not in out and "NO_PACKAGE_MANAGER" not in out)
+            installed = result.exit_code == 0 and bool(out) and out != "NO_PACKAGE_MANAGER"
             items.append(
                 {
                     "key": f"runtime.package.{pkg}",
@@ -636,7 +690,8 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
         connector.close()
 
     applied = [i for i in items if i.get("enforced")]
-    if request["system_profile"] and application.get("status") == "FAILED":
+    if ((request["system_profile"] and application.get("status") == "FAILED")
+            or (request["offline_packages"] and offline_application.get("status") != "APPLIED")):
         status = "FAILED"
     elif error:
         status = "ERROR"
@@ -657,9 +712,11 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
             "packages": request["packages"],
             "kernel_release": request["kernel_release"],
             "system_profile": request["system_profile"],
+            "offline_packages": request["offline_packages"],
         },
         "items": items,
         "system_profile_application": application,
+        "offline_package_application": offline_application,
         "measured_at": utcnow().isoformat(),
         "error": error[:1000],
         "note": "配置结论来自 Guest 实测命令输出；FAILED 时复现门禁降为 BLOCKED",
@@ -686,7 +743,8 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
     return report
 
 
-def _reserve_resources(session: Session, sandbox: Sandbox, node: ExecutionNode, template: SandboxTemplate) -> None:
+def _reserve_resources(session: Session, sandbox: Sandbox, node: ExecutionNode, template: SandboxTemplate,
+                       *, data_disk_gib: int = 0) -> None:
     # Keep a single lock order across workers and quota changes.
     project = session.get(Project, sandbox.project_id, with_for_update=True, populate_existing=True)
     node = session.get(ExecutionNode, node.id, with_for_update=True, populate_existing=True)
@@ -700,7 +758,7 @@ def _reserve_resources(session: Session, sandbox: Sandbox, node: ExecutionNode, 
         return
     vcpu = template.vcpu
     memory = template.memory_mb
-    disk = template.disk_gb + int(((template.init or {}).get("data_disk") or {}).get("gib") or 0)
+    disk = template.disk_gb + data_disk_gib
     quota = project.sandbox_quota or {}
     if quota:
         project_usage = session.execute(
@@ -1210,7 +1268,8 @@ def start_sandbox(sandbox_id: int) -> dict[str, Any]:
             raise
         sandbox.state = "RUNNING"
         sandbox.ip_address = result.get("ip") or sandbox.ip_address
-        profile_configured = bool(((sandbox.detail or {}).get("environment_request") or {}).get("system_profile"))
+        environment = (sandbox.detail or {}).get("environment_request") or {}
+        profile_configured = bool(environment.get("system_profile") or environment.get("offline_packages"))
         _finish_operation(session, op, result=result)
         session.commit()
     _wait_ssh(sandbox_id, timeout=180)
@@ -1311,21 +1370,28 @@ def reset_sandbox(sandbox_id: int) -> dict[str, Any]:
         node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
         if node is None:
             raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
+        environment = (sandbox.detail or {}).get("environment_request") or {}
+        offline = environment.get("offline_packages")
+        if offline:
+            template = session.get(SandboxTemplate, sandbox.template_id)
+            image = session.get(OSImage, template.os_image_id)
+            bind_offline_packages(session, sandbox.project_id, image, OfflinePackageProfile.model_validate(offline))
         backend = backend_for(node, sandbox.backend)
         _revoke_sessions(session, sandbox_id)
         op = _record_operation(session, sandbox.id, "reset", {})
         session.commit()
         result = backend.reset(sandbox.domain_name)
-        profile = ((sandbox.detail or {}).get("environment_request") or {}).get("system_profile") or {}
+        profile = environment.get("system_profile") or {}
         sandbox.ip_address = result.get("ip") or sandbox.ip_address
         sandbox.state = "RUNNING"
         sandbox.repro_status = "UNVERIFIED"
         _finish_operation(session, op, result=result)
         session.commit()
     _wait_ssh(sandbox_id, timeout=180)
-    if profile:
+    if profile or offline:
         _wait_cloud_init(sandbox_id)
         _apply_system_profile(sandbox_id, profile)
+        _apply_guest_offline_packages(sandbox_id, offline)
         _refresh_environment_evidence(sandbox_id)
     return {"state": "RUNNING"}
 

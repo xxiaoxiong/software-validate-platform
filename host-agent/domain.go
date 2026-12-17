@@ -119,6 +119,7 @@ func buildDomainXML(rec *domainRecord, cpu CPUConfig, node *nodeState) string {
 		b.WriteString("      <driver name='qemu' type='qcow2' discard='unmap'/>\n")
 		b.WriteString(fmt.Sprintf("      <source file='%s'/>\n", html.EscapeString(rec.DataDiskPath)))
 		b.WriteString("      <target dev='vdc' bus='virtio'/>\n")
+		b.WriteString("      <serial>vvp-data</serial>\n")
 		b.WriteString("    </disk>\n")
 	}
 	b.WriteString("    <interface type='network'>\n")

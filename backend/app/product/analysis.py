@@ -5,13 +5,17 @@
 """
 from __future__ import annotations
 
+import gzip
 import io
 import json
+import lzma
 import os
 import re
 import struct
 import tarfile
 from typing import Any, BinaryIO
+
+import zstandard
 
 MAX_ENTRIES = 20000
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
@@ -493,51 +497,60 @@ def _analyze_rpm(path: str, result: dict[str, Any]) -> None:
 def _analyze_deb(path: str, result: dict[str, Any]) -> None:
     with open(path, "rb") as fh:
         if fh.read(8) != b"!<arch>\n":
-            result["status"] = "UNVERIFIED"
-            result["errors"].append("不是 ar 归档（deb）")
-            return
-        members: dict[str, bytes] = {}
-        while True:
+            raise ValueError("不是 ar 归档（deb）")
+        end = os.fstat(fh.fileno()).st_size
+        control: tuple[str, bytes] | None = None
+        format_version = ""
+        for _ in range(MAX_ENTRIES):
+            if fh.tell() == end:
+                break
             header = fh.read(60)
-            if len(header) < 60:
-                break
+            if len(header) != 60 or header[58:] != b"`\n":
+                raise ValueError("deb 成员头不完整")
             name = header[:16].decode("utf-8", "replace").strip().rstrip("/")
-            size_str = header[48:58].decode("utf-8", "replace").strip()
-            try:
-                size = int(size_str)
-            except ValueError:
-                break
-            if size > MAX_MEMBER_BYTES:
-                result["status"] = "UNVERIFIED"
-                result["errors"].append(f"deb 成员 {name} 过大")
-                return
-            payload = fh.read(size)
-            if size % 2 == 1:
-                fh.seek(1, 1)
-            if name.startswith("control.tar"):
-                members[name] = payload
-            if name == "debian-binary":
-                result["details"]["format_version"] = payload.decode("utf-8", "replace").strip()
-
-    if not members:
-        result["status"] = "UNVERIFIED"
-        result["errors"].append("deb 缺少 control.tar.*")
-        return
-    name, payload = next(iter(members.items()))
-    mode = "r:gz" if name.endswith(".gz") else "r:xz" if name.endswith(".xz") else ""
-    if not mode:
-        result["status"] = "UNVERIFIED"
-        result["errors"].append(f"不支持的 control 压缩格式: {name}（需要 zstd 支持）")
-        return
-    with tarfile.open(fileobj=io.BytesIO(payload), mode=mode) as tar:
-        control_member = next((m for m in tar.getmembers() if m.name.endswith("control")), None)
-        if control_member is None:
-            result["status"] = "UNVERIFIED"
-            result["errors"].append("control 文件缺失")
-            return
-        fh2 = tar.extractfile(control_member)
-        assert fh2 is not None
-        text = fh2.read(MAX_CONFIG_BYTES).decode("utf-8", "replace")
+            size = int(header[48:58])
+            next_member = fh.tell() + size + size % 2
+            if size < 0 or next_member > end:
+                raise ValueError("deb 成员长度无效")
+            if name == "debian-binary" and size <= 32:
+                format_version = fh.read(size).decode("ascii").strip()
+            elif name.startswith("control.tar"):
+                if control is not None or size > MAX_CONFIG_BYTES:
+                    raise ValueError("deb control 成员重复或超过大小限制")
+                control = (name, fh.read(size))
+            fh.seek(next_member)
+        if fh.tell() != end:
+            raise ValueError("deb 成员数超过限制")
+    if format_version != "2.0" or control is None:
+        raise ValueError("deb 格式不支持或缺少 control 成员")
+    name, packed = control
+    expanded_limit = MAX_CONFIG_BYTES + 1
+    if name == "control.tar.gz":
+        with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:
+            tar_bytes = stream.read(expanded_limit)
+    elif name == "control.tar.xz":
+        decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=32 * 1024 * 1024)
+        tar_bytes = decoder.decompress(packed, max_length=expanded_limit)
+        if not decoder.eof:
+            raise ValueError("deb control 压缩内容不完整或超过限制")
+    elif name == "control.tar.zst":
+        window_limit = 32 * 1024 * 1024
+        if zstandard.get_frame_parameters(packed).window_size > window_limit:
+            raise ValueError("deb control 解压窗口超过限制")
+        with zstandard.ZstdDecompressor(max_window_size=window_limit).stream_reader(packed, read_across_frames=False) as stream:
+            tar_bytes = stream.read(expanded_limit)
+    elif name == "control.tar":
+        tar_bytes = packed
+    else:
+        raise ValueError(f"不支持的 control 格式: {name}")
+    if len(tar_bytes) >= expanded_limit:
+        raise ValueError("deb control 解压数据超过限制")
+    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tar:
+        metadata = [member for member in tar if member.name in {"control", "./control"}]
+        if len(metadata) != 1 or not metadata[0].isfile():
+            raise ValueError("deb control 文件缺失或类型异常")
+        with tar.extractfile(metadata[0]) as text_file:
+            text = text_file.read(MAX_CONFIG_BYTES).decode("utf-8", "replace")
     fields: dict[str, Any] = {}
     current_key = ""
     for line in text.splitlines():
@@ -549,6 +562,7 @@ def _analyze_deb(path: str, result: dict[str, Any]) -> None:
             current_key = key.strip()
             fields[current_key] = value.strip()
     details = {
+        "format_version": format_version,
         "package": fields.get("Package", ""),
         "version": fields.get("Version", ""),
         "architecture": fields.get("Architecture", ""),
@@ -559,6 +573,8 @@ def _analyze_deb(path: str, result: dict[str, Any]) -> None:
         "description": fields.get("Description", "")[:400],
         "installed_size": fields.get("Installed-Size", ""),
     }
+    if not all(details[key] for key in ("package", "version", "architecture")):
+        raise ValueError("deb 缺少包名、版本或架构")
     result["details"] = details
     result["architecture"] = normalize_arch(details["architecture"])
     result["os"] = "linux"

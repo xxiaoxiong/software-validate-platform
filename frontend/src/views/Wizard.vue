@@ -981,6 +981,14 @@ onMounted(async () => {
       <p v-if="templateImage && !templateImage.verified" style="color: var(--fail)">
         该模板镜像 {{ templateImage.name }} 尚未实测验证，后端会拒绝创建；请先在“系统管理 → 系统镜像”完成实机验证。
       </p>
+      <details v-if="selectedTemplate?.init?.offline_packages">
+        <summary>Ubuntu {{ selectedTemplate.init.offline_packages.ubuntu_release }} 离线依赖</summary>
+        <ul>
+          <li v-for="item in selectedTemplate.init.offline_packages.packages" :key="item.artifact_id">
+            项目制品 #{{ item.artifact_id }} · {{ item.license }} · <code>{{ item.sha256 }}</code>
+          </li>
+        </ul>
+      </details>
       <div v-if="sandbox">
         <p style="margin-top: 12px">
           沙箱 #{{ sandbox.id }} · 状态 <span class="badge" :class="sandbox.state">{{ sandbox.state }}</span>

@@ -56,18 +56,14 @@ func writeSeed(rec *domainRecord, ci *CloudInitConfig, node *nodeState) (string,
 	b.WriteString(fmt.Sprintf("      - %s\n", yamlQuote(strings.TrimSpace(ci.SSHAuthorizedKey))))
 	b.WriteString("ssh_pwauth: false\n")
 	b.WriteString("disable_root: true\n")
-	if len(ci.Packages) > 0 {
-		// 有运行库包要求时必须刷新软件源，否则离线镜像里的包索引可能不存在。
-		b.WriteString("package_update: true\n")
-	} else {
-		b.WriteString("package_update: false\n")
-	}
+	installOnline := rec.Policy.Mode == "allowlist" && len(ci.Packages) > 0
+	b.WriteString(fmt.Sprintf("package_update: %t\n", installOnline))
 	b.WriteString("package_upgrade: false\n")
 	if ci.PasswordHash != "" {
 		b.WriteString("chpasswd:\n  expire: false\n  list: |\n")
 		b.WriteString(fmt.Sprintf("    %s:%s\n", ci.User, ci.PasswordHash))
 	}
-	if len(ci.Packages) > 0 {
+	if installOnline {
 		b.WriteString("packages:\n")
 		for _, p := range ci.Packages {
 			b.WriteString(fmt.Sprintf("  - %s\n", yamlQuote(p)))
@@ -154,14 +150,16 @@ func buildProvisionScript(rec *domainRecord) string {
 	b.WriteString("LOG=/var/log/vvp-provision.log\n")
 	b.WriteString("echo \"=== vvp provision $(date -u +%Y-%m-%dT%H:%M:%SZ) ===\" >> \"$LOG\"\n")
 	if needDisk {
-		b.WriteString("DEV=/dev/vdc\n")
+		b.WriteString("DEV=/dev/disk/by-id/virtio-vvp-data\n")
 		b.WriteString("MOUNT=" + rec.DataDiskMount + "\n")
 		b.WriteString("FS=" + rec.DataDiskFSType + "\n")
 		b.WriteString("for i in $(seq 1 90); do [ -b \"$DEV\" ] && break; sleep 1; done\n")
 		b.WriteString("if [ ! -b \"$DEV\" ]; then echo \"DATA_DISK_MISSING $DEV\" >> \"$LOG\"; exit 10; fi\n")
-		b.WriteString("if ! blkid -o value -s TYPE \"$DEV\" >/dev/null 2>&1; then\n")
+		b.WriteString("CURRENT_FS=$(blkid -o value -s TYPE \"$DEV\")\n")
+		b.WriteString("if [ -n \"$CURRENT_FS\" ] && [ \"$CURRENT_FS\" != \"$FS\" ]; then echo \"DATA_DISK_FILESYSTEM_MISMATCH $CURRENT_FS $FS\" >> \"$LOG\"; exit 14; fi\n")
+		b.WriteString("if [ -z \"$CURRENT_FS\" ]; then\n")
 		b.WriteString("  if [ \"$FS\" = xfs ] && ! command -v mkfs.xfs >/dev/null 2>&1; then\n")
-		b.WriteString("    (apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y xfsprogs) >> \"$LOG\" 2>&1 || echo \"XFS_TOOL_INSTALL_FAILED\" >> \"$LOG\"\n")
+		b.WriteString("    echo \"XFS_TOOL_REQUIRED\" >> \"$LOG\"; exit 15\n")
 		b.WriteString("  fi\n")
 		b.WriteString("  if ! mkfs -t \"$FS\" " + mkfsForceFlag(rec.DataDiskFSType) + " \"$DEV\" >> \"$LOG\" 2>&1; then echo \"MKFS_FAILED $FS\" >> \"$LOG\"; exit 11; fi\n")
 		b.WriteString("fi\n")
@@ -169,6 +167,8 @@ func buildProvisionScript(rec *domainRecord) string {
 		b.WriteString("UUID=$(blkid -o value -s UUID \"$DEV\")\n")
 		b.WriteString("if [ -n \"$UUID\" ] && ! grep -q \"$UUID\" /etc/fstab; then echo \"UUID=$UUID $MOUNT $FS defaults,nofail 0 2\" >> /etc/fstab; fi\n")
 		b.WriteString("if ! mountpoint -q \"$MOUNT\"; then mount \"$MOUNT\" >> \"$LOG\" 2>&1 || { echo \"MOUNT_FAILED $MOUNT\" >> \"$LOG\"; exit 12; }; fi\n")
+		b.WriteString("SOURCE=$(findmnt -n -o SOURCE --mountpoint \"$MOUNT\")\n")
+		b.WriteString("if [ \"$(readlink -f \"$SOURCE\")\" != \"$(readlink -f \"$DEV\")\" ]; then echo \"DATA_DISK_DEVICE_MISMATCH $SOURCE\" >> \"$LOG\"; exit 16; fi\n")
 		b.WriteString("echo \"DATA_DISK_READY $DEV $FS $MOUNT\" >> \"$LOG\"\n")
 	}
 	if rec.SELinuxMode != "" {

@@ -91,12 +91,12 @@
 |R4-02|IN_PROGRESS|版本化 SystemProfile 和实测三值。通用离线动作类型仍需拓展|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
 |R4-03|IN_PROGRESS|规划使用同节点且启动前重验，尚缺混合节点实际资源测试|—|
 |R4-04|IN_PROGRESS|镜像以节点、摘要和实际采集为证。实测目标与镜像版本内核一致、同发行版内核近似、Ubuntu 24.04 目标缺匹配资产三种结果；受控更换内核待实现|[planned-profile.json](../../artifacts/v2/test-evidence/planned-profile.json)|
-|R4-05|TODO|离线依赖版本、许可和校验清单仍待建设|—|
-|R4-06|IN_PROGRESS|真实 Guest 时区与 vm.swappiness 配置及重启复核通过，未覆盖所有环境适配器|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
+|R4-05|IN_PROGRESS|模板固定 Ubuntu 版本、项目 DEB 编号、来源、许可和 SHA-256。使用 Ubuntu 签名软件源校验实测输入，在隔离 Guest 安装并复核固定版本。RPM、Docker 运行时和客户离线依赖待验证|[离线实测](../../artifacts/v2/test-evidence/offline-deb-provisioning.json) · [制品来源](TEST_EVIDENCE.md)|
+|R4-06|IN_PROGRESS|时区、vm.swappiness、固定 DEB 版本及 5 GiB XFS 都有 Guest 实测。XFS 和依赖经停止启动、重置及原生 HTTP 部署复核，SELinux 等适配器仍待扩展|[系统配置](../../artifacts/v2/test-evidence/guest-system-profile.json) · [XFS 与依赖](../../artifacts/v2/test-evidence/offline-deb-provisioning.json)|
 |R4-07|IN_PROGRESS|实际客户事实样本生成的计划保存时区及 sysctl 配置前后测量，失败样例留有命令退出码；v2/v3 CPU 可见与执行分别采集。其他配置类型需补|[planned-profile.json](../../artifacts/v2/test-evidence/planned-profile.json) · [cpu-baselines.json](../../artifacts/v2/test-evidence/cpu-baselines.json)|
 |R4-08|IN_PROGRESS|仅允许两项版本化参数。自动有限修正与差异历史仍待拓展|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
 |R4-09|IN_PROGRESS|从真实快照创建计划并实测。受支持配置部署成功，无法应用的时区保留失败与实测值，复现阻断及部署 409。完整漂移矩阵待补|[planned-profile.json](../../artifacts/v2/test-evidence/planned-profile.json)|
-|R4-10|IN_PROGRESS|展示节点、目标参数与实测差异；缺完全可选节点及离线资产操作覆盖|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
+|R4-10|IN_PROGRESS|模板页选择项目内已分析的 DEB 并登记版本、来源和许可，验证工作区展示固定清单，沙箱详情记录安装及复采。不同架构与包管理器的界面分支待补|[模板截图](../../artifacts/v2/screenshots/after/1440x900/offline-ubuntu-dependency.jpg) · [Guest 实测](../../artifacts/v2/test-evidence/offline-deb-provisioning.json)|
 |R4-11|IN_PROGRESS|越界值拒绝、两个参数真实实测、重启通过，其余组合需节点与离线包|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
 
 ## R5
@@ -150,7 +150,7 @@
 |场景|状态|实际范围与缺项|证据|
 |---|---|---|---|
 |V2-01|IN_PROGRESS|三尺寸 37 张真实截图，待全覆盖与人工视觉评审|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
-|V2-02|IN_PROGRESS|新项目、镜像、模板的操作覆盖需完善|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
+|V2-02|PASS|Chrome 在独立空库创建项目、登记专用 Agent 并同步能力、登记 Jammy 镜像、真实启动采集清理和建立环境模板。全部写入来自正常界面|[browser-initial-setup.json](../../artifacts/v2/test-evidence/browser-initial-setup.json)|
 |V2-03|PASS|Chrome 导入真实 amd64 与 arm64 报告，实测 50 项变更、5 项无法判定，重复内容复用原快照，格式错误返回 422|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |V2-04|PASS|Chrome 创建产品与版本，分片发布实际 nginx 制品并分析为 amd64，发布经编辑的契约、两个独立配方版本和必测验收清单|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |V2-05|PASS|Chrome 创建任务、固定版本、预检、生成和确认计划。独立 KVM Guest 完成复采，各 104 项事实，且制品、计划、部署和归档绑定一致|[workflow-evidence.json](../../artifacts/v2/test-evidence/workflow-evidence.json) · [browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|

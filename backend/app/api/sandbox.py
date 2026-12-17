@@ -40,6 +40,7 @@ from app.models import (
     utcnow,
 )
 from app.sandbox.guest import check_guest_path
+from app.sandbox.offline_packages import OfflinePackageProfile, bind_offline_packages
 from app.sandbox.provisioning import SystemProfile
 from app.sandbox.service import (
     _ssh_connector,  # noqa: PLC2701 - 复用同一连接策略
@@ -100,11 +101,17 @@ class TemplateCreate(BaseModel):
 
     @field_validator("init")
     @classmethod
-    def validate_system_profile(cls, value):
-        if "system_profile" not in value:
-            return value
-        profile = SystemProfile.model_validate(value["system_profile"])
-        return {**value, "system_profile": profile.model_dump(exclude_none=True)}
+    def validate_profiles(cls, value):
+        config = dict(value)
+        if "system_profile" in config:
+            profile = SystemProfile.model_validate(config["system_profile"])
+            config["system_profile"] = profile.model_dump(exclude_none=True)
+        if "offline_packages" in config:
+            if config.get("packages"):
+                raise ValueError("离线依赖清单与旧版软件源包名不能同时配置")
+            profile = OfflinePackageProfile.model_validate(config["offline_packages"])
+            config["offline_packages"] = profile.model_dump()
+        return config
 
 
 class SandboxCreate(BaseModel):
@@ -315,6 +322,10 @@ def create_template(project_id: int, payload: TemplateCreate, user: CurrentUser,
     image = session.get(OSImage, payload.os_image_id)
     if image is None or image.project_id not in (None, project_id):
         raise ApiError("NOT_FOUND", "镜像不存在", status_code=404)
+    if payload.init.get("offline_packages"):
+        if payload.backend != "kvm":
+            raise ApiError("OFFLINE_BACKEND_UNSUPPORTED", "该离线依赖配置需要 KVM", status_code=409)
+        bind_offline_packages(session, project_id, image, OfflinePackageProfile.model_validate(payload.init["offline_packages"]))
     template = SandboxTemplate(
         project_id=project_id,
         name=payload.name,

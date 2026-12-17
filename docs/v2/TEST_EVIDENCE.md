@@ -33,7 +33,10 @@
 |源码检查|scripts/ci/local.ps1 的 Check、npm run typecheck|test-evidence/current-ci.log、current-typecheck.log、current-frontend-build.log|
 |迁移与运行|Compose 专用栈上构建并重启 backend 与 worker|test-evidence/current-local-compose.log，数据库迁移增量已执行|
 |真实升级回滚|scripts/p7/upgrade_rollback_evidence.py，环境参数 VVP_DRILL_EXPECTED_HEAD=f1a84ce30d7b|test-evidence/upgrade/result.json。独立栈由 d4e6f8a1b2c3 升至 f1a84ce30d7b，回退旧镜像并恢复升级前快照，14 项通过|
-|本轮最新迁移升级回滚|scripts/p7/upgrade_rollback_evidence.py，环境参数 VVP_DRILL_EXPECTED_HEAD=a61fb2d539e4|test-evidence/upgrade-a61fb2d539e4/result.json，真实更换镜像和迁移头，14 项通过并清理独立资源|
+|本轮最新迁移升级回滚|scripts/p7/upgrade_rollback_evidence.py，环境参数 VVP_DRILL_EXPECTED_HEAD=b709a64fd812|test-evidence/upgrade-b709a64fd812/result.json，真实更换镜像和迁移头，14 项通过并清理独立资源|
+|初始平台准备|scripts/v2/recovery-lab.ps1 Start 后执行 scripts/v2/browser_initial_setup.py|test-evidence/browser-initial-setup.json。独立空库中，Chrome 完成项目、节点登记同步、镜像登记与真实启动采集清理、环境模板。另存四张交互截图及独立资源清理日志|
+|Ubuntu DEB 与 XFS|scripts/v2/offline_guest_packages.py，Windows Docker Desktop 的授权 AMD64 KVM 节点|test-evidence/offline-deb-provisioning.json。Guest #190 安装固定版本 tree，实测 `/data` 为 5 GiB XFS，重启、重置和实际原生 HTTP 检查通过。Guest #191 的 x11-utils 缺真实依赖，部署返回 REPRO_GATE_BLOCKED，两个 Guest 均完成清理|
+|DEB 来源校验|Ubuntu Jammy APT 签名索引、`apt-get download` 与 `sha256sum -c`，包版权置于 `artifacts/v2/offline-dependencies`|test-evidence/offline-deb-source.log、offline-deb-arm64-source.log、offline-deb-missing-source.log、offline-deb-xfs-source.log。错误 SHA-256、架构、发行版及不存在的制品均在模板创建时拒绝|
 |干净 Ubuntu 离线部署|scripts/p8/at14_clean_guest_deploy.py 配合 scripts/v2/browser_clean_linux.py|test-evidence/clean-linux-a61-jammy/result.json、clean-linux-a61-noble/result.json，两台独立 KVM Guest 在 a61fb2d539e4 迁移头均通过 29/29 项。复启后 Chrome 登录、十功能入口、真实快照导入均通过|
 |节点并发|scripts/p7/concurrency_capacity.py|test-evidence/concurrency/result.json，1/2/4 沙箱约 36/62/129 秒。5 个 2 vCPU 沙箱提交时 4 个启动，第 5 个据 8 vCPU 配额拒绝。节点统计按任务结束取样|
 |离线发行清单|scripts/p8/package_offline.py 与 scripts/v2/release_inventory.py|test-evidence/offline-inventory-a61-current.json。依据归档 manifest 校验 3 个镜像 ID、43 个 Python 运行包、30 个前端运行包、Go 二进制构建元数据及 3 个发行组件摘要|
@@ -53,6 +56,7 @@
 - 新清理复核首次在注销网络前检查 libvirt 的防火墙规则，导致镜像实测清理返回失败。现在先注销指定网络，再验证 Guest 的隔离和转发规则。覆盘删除故障与干净重试随后经过实测。[首轮](../../artifacts/v2/test-evidence/recovery-cleanup-first.log) · [复测](../../artifacts/v2/test-evidence/recovery-cleanup.json)
 - 清洁 Linux 构建首轮的输入复制漏掉 `schemas` 目录，前端契约编辑器无法解析 schema。用完整的受控源码目录重新构建后通过。[首轮](../../artifacts/v2/test-evidence/linux-source-build.log) · [复测](../../artifacts/v2/test-evidence/linux-source-build-retry.log)
 - 初轮稳定性实验在十次成功循环后，因与其他授权实验共用 8192 MiB 节点配额，第十一次任务 #175 正确报 `CAPACITY_EXCEEDED`，清理任务 #176 成功。该批不计连续两小时通过。[时间线](../../artifacts/v2/test-evidence/kvm-soak.log)
+- 初次读取实测 Ubuntu DEB 的 zstd 控制成员时，解压窗口限制小于该制品实际窗口。显式限制到 32 MiB 并限制解压输出后，使用来自签名索引的同一制品复测通过。[首次完整安装](../../artifacts/v2/test-evidence/offline-deb-first-install.json) · [XFS 扩展复测](../../artifacts/v2/test-evidence/offline-deb-provisioning.json)
 - 独立项目复测持续 7233.44 秒，完成 76 个 Guest 的创建、复采、运行与删除，未发现项目预留、虚机域和覆盖盘残留。[结构化采样](../../artifacts/v2/test-evidence/v2-soak-1797406867126.json)
 
 本文件中的浏览器通过范围具体到列出的场景。完整 V2-01～19 与 V1 回归状态以 [逐项进度](PROGRESS.md) 为准。

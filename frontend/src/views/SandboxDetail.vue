@@ -437,6 +437,14 @@ onMounted(async () => {
     <div v-if="panel === 'diff' && sandbox?.environment_config?.items?.length" class="card">
       <h3>Guest 配置实测</h3>
       <p class="muted">状态 {{ sandbox.environment_config.status }} · {{ sandbox.environment_config.measured_at }}</p>
+      <details v-if="sandbox.environment_config.offline_package_application?.status">
+        <summary>离线依赖安装记录</summary>
+        <p v-if="sandbox.environment_config.offline_package_application.error" class="inline-error">{{ sandbox.environment_config.offline_package_application.error }}</p>
+        <p v-for="(action, index) in sandbox.environment_config.offline_package_application.actions" :key="index">
+          退出码 {{ action.exit_code }} <code>{{ action.command }}</code>
+          <span v-if="action.stderr"> · {{ action.stderr }}</span>
+        </p>
+      </details>
       <div class="data-table" role="region" aria-label="Guest 配置实测列表" tabindex="0">
         <table><thead><tr><th>事实</th><th>请求值</th><th>实际值</th><th>匹配状态</th></tr></thead>
           <tbody><tr v-for="item in sandbox.environment_config.items" :key="item.key">

@@ -67,6 +67,43 @@ async function registerNode() {
 
 const imageForm = ref({ name: '', arch: 'x86_64', os_version: '', source: '', license: '', sha256: '', path: '', backend: 'kvm' })
 const templateForm = ref({ name: '', os_image_id: '', backend: 'kvm', vcpu: 2, memory_mb: 2048, disk_gb: 20, cpu_model: '', timezone: '', swappiness: '' })
+const dataDisk = ref({ fs_type: '', mount_point: '/data', gib: 5 })
+const offlineForm = ref({ release: '22.04', query: '', artifactId: '', source: '', license: '' })
+const offlineMatches = ref([])
+const offlineDebs = ref([])
+const offlineBusy = ref(false)
+const offlineError = ref('')
+
+async function findOfflineDebs() {
+  offlineBusy.value = true
+  offlineError.value = ''
+  try {
+    const data = await api.artifacts(props.projectId, { q: offlineForm.value.query.trim() })
+    offlineMatches.value = data.items.filter(row => row.kind === 'deb' && row.state === 'READY' && !row.product_version_id)
+    offlineForm.value.artifactId = ''
+    if (!offlineMatches.value.length) offlineError.value = '没有匹配的 DEB。请先上传未绑定产品版本的项目制品。'
+  } catch (failure) {
+    offlineError.value = failure.message
+  } finally {
+    offlineBusy.value = false
+  }
+}
+
+function addOfflineDeb() {
+  const { artifactId, source, license } = offlineForm.value
+  const row = offlineMatches.value.find(item => item.id === Number(artifactId))
+  if (!row || !source.startsWith('https://') || !license.trim()) {
+    offlineError.value = '请选择 DEB，并填写其 HTTPS 来源和许可证。'
+    return
+  }
+  if (offlineDebs.value.some(item => item.artifact_id === row.id)) {
+    offlineError.value = '该 DEB 已添加。'
+    return
+  }
+  offlineDebs.value.push({ artifact_id: row.id, sha256: row.sha256, source, license: license.trim(), name: row.name })
+  Object.assign(offlineForm.value, { artifactId: '', source: '', license: '' })
+  offlineError.value = ''
+}
 
 const ARCHES = ['x86_64', 'aarch64', 'loongarch64', 'sw64', 'mips64', 'ppc64le', 's390x']
 
@@ -210,6 +247,11 @@ async function createTemplate() {
     error.value = '模板名称与系统镜像为必填'
     return
   }
+  if (dataDisk.value.fs_type && (!/^\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,40}$/.test(dataDisk.value.mount_point) ||
+    !Number.isInteger(dataDisk.value.gib) || dataDisk.value.gib < 1 || dataDisk.value.gib > 100)) {
+    error.value = '数据盘需要 1 至 100 GiB 的容量和单层绝对挂载点，例如 /data。'
+    return
+  }
   busy.value = '创建环境模板'
   try {
     const body = {
@@ -219,17 +261,25 @@ async function createTemplate() {
       vcpu: Number(templateForm.value.vcpu),
       memory_mb: Number(templateForm.value.memory_mb),
       disk_gb: Number(templateForm.value.disk_gb),
-      cpu_model: templateForm.value.cpu_model
+      cpu_model: templateForm.value.cpu_model,
+      init: {},
     }
     if (templateForm.value.timezone || templateForm.value.swappiness !== '') {
       const systemProfile = { version: 1 }
       if (templateForm.value.timezone.trim()) systemProfile.timezone = templateForm.value.timezone.trim()
       if (templateForm.value.swappiness !== '') systemProfile.vm_swappiness = Number(templateForm.value.swappiness)
-      body.init = { system_profile: systemProfile }
+      body.init.system_profile = systemProfile
+    }
+    if (dataDisk.value.fs_type) body.init.data_disk = { ...dataDisk.value }
+    if (offlineDebs.value.length) body.init.offline_packages = {
+      version: 1, ubuntu_release: offlineForm.value.release,
+      packages: offlineDebs.value.map(({ artifact_id, sha256, source, license }) => ({ artifact_id, sha256, source, license })),
     }
     const created = await api.createTemplate(props.projectId, body)
     notice.value = `模板 #${created.id} ${created.name} 已创建`
     templateForm.value = { name: '', os_image_id: '', backend: 'kvm', vcpu: 2, memory_mb: 2048, disk_gb: 20, cpu_model: '', timezone: '', swappiness: '' }
+    dataDisk.value = { fs_type: '', mount_point: '/data', gib: 5 }
+    offlineDebs.value = []
     await loadTemplates()
   } catch (e) {
     error.value = e.message
@@ -469,7 +519,7 @@ onMounted(loadAll)
             <tr><th>ID</th><th>名称</th><th>版本</th><th>镜像</th><th>后端</th><th>vCPU</th><th>内存</th><th>磁盘</th><th>CPU 型号</th><th>操作</th></tr>
             <tr v-for="t in templates" :key="t.id">
               <td>{{ t.id }}</td>
-              <td>{{ t.name }}</td>
+              <td>{{ t.name }}<div v-if="t.init?.offline_packages" class="muted">Ubuntu {{ t.init.offline_packages.ubuntu_release }} · {{ t.init.offline_packages.packages.length }} 项离线依赖</div></td>
               <td>v{{ t.version || 1 }}</td>
               <td>{{ imageName(t.os_image_id) }}</td>
               <td>{{ t.backend }}</td>
@@ -483,30 +533,62 @@ onMounted(loadAll)
           <p v-if="!templates.length" class="muted">暂无环境模板</p>
         </div>
 
-        <h4>新建模板</h4>
-        <div class="row">
-          <input v-model="templateForm.name" placeholder="模板名称" />
-          <select v-model="templateForm.os_image_id" style="min-width: 220px">
+        <div class="template-heading"><h4>新建模板</h4>
+          <button class="primary" :disabled="!!busy" @click="createTemplate">创建模板</button>
+        </div>
+        <div class="template-fields">
+          <label>模板名称<input v-model="templateForm.name" maxlength="160" /></label>
+          <label>系统镜像<select v-model="templateForm.os_image_id" aria-label="模板系统镜像">
             <option value="">选择系统镜像</option>
             <option v-for="image in images" :key="image.id" :value="image.id">
               {{ image.name }}（{{ image.arch }} · {{ image.verified ? '已验证' : '未验证' }}）
             </option>
-          </select>
-          <select v-model="templateForm.backend">
+          </select></label>
+          <label>后端<select v-model="templateForm.backend">
             <option value="kvm">kvm</option>
             <option value="tcg">tcg</option>
-          </select>
-          <input v-model.number="templateForm.vcpu" type="number" min="1" max="64" style="width: 80px" />
-          <span class="muted">vCPU</span>
-          <input v-model.number="templateForm.memory_mb" type="number" min="512" max="262144" style="width: 100px" />
-          <span class="muted">MiB</span>
-          <input v-model.number="templateForm.disk_gb" type="number" min="5" max="2048" style="width: 90px" />
-          <span class="muted">GiB</span>
-          <input v-model="templateForm.cpu_model" placeholder="CPU 型号（可空）" />
-          <input v-model.trim="templateForm.timezone" aria-label="Guest 时区" placeholder="Guest 时区（可选）" />
-          <input v-model.number="templateForm.swappiness" aria-label="Guest vm.swappiness" type="number" min="0" max="100" placeholder="Guest vm.swappiness（可选）" />
-          <button class="primary" :disabled="!!busy" @click="createTemplate">创建</button>
+          </select></label>
+          <label>vCPU<input v-model.number="templateForm.vcpu" type="number" min="1" max="64" /></label>
+          <label>内存（MiB）<input v-model.number="templateForm.memory_mb" type="number" min="512" max="262144" /></label>
+          <label>系统盘（GiB）<input v-model.number="templateForm.disk_gb" type="number" min="5" max="2048" /></label>
         </div>
+        <details class="template-details">
+          <summary>Guest 系统参数与数据盘</summary>
+          <div class="template-fields">
+            <label>CPU 型号<input v-model="templateForm.cpu_model" placeholder="按基线自动生成" /></label>
+            <label>Guest 时区<input v-model.trim="templateForm.timezone" placeholder="例如 Asia/Shanghai" /></label>
+            <label>Guest vm.swappiness<input v-model.number="templateForm.swappiness" type="number" min="0" max="100" placeholder="0–100" /></label>
+            <label>数据盘文件系统<select v-model="dataDisk.fs_type"><option value="">不添加</option><option value="ext4">ext4</option><option value="xfs">XFS</option></select></label>
+            <label v-if="dataDisk.fs_type">数据盘大小（GiB）<input v-model.number="dataDisk.gib" type="number" min="1" max="100" /></label>
+            <label v-if="dataDisk.fs_type">数据盘挂载点<input v-model.trim="dataDisk.mount_point" maxlength="41" /></label>
+          </div>
+          <p v-if="dataDisk.fs_type === 'xfs'" class="muted">XFS 需要镜像内已有 xfsprogs，或在下方登记兼容的离线 DEB 及所需依赖。</p>
+        </details>
+        <details class="template-details">
+          <summary>Ubuntu 离线依赖</summary>
+          <form class="row" @submit.prevent="findOfflineDebs">
+            <label for="offline-ubuntu">目标版本</label>
+            <select id="offline-ubuntu" v-model="offlineForm.release"><option>22.04</option><option>24.04</option></select>
+            <input v-model.trim="offlineForm.query" aria-label="查找离线 DEB" placeholder="文件名或制品编号" />
+            <button :disabled="offlineBusy">查找离线制品</button>
+          </form>
+          <form class="row" @submit.prevent="addOfflineDeb">
+            <select v-model.number="offlineForm.artifactId" aria-label="环境依赖制品" required>
+              <option value="">选择分析成功的 DEB</option>
+              <option v-for="deb in offlineMatches" :key="deb.id" :value="deb.id">{{ deb.name }} · #{{ deb.id }}</option>
+            </select>
+            <input v-model.trim="offlineForm.source" aria-label="离线依赖来源" placeholder="HTTPS 来源" type="url" required />
+            <input v-model.trim="offlineForm.license" aria-label="离线依赖许可证" placeholder="许可证标识" maxlength="80" required />
+            <button :disabled="!offlineForm.artifactId">加入离线清单</button>
+          </form>
+          <p v-if="offlineError" class="inline-error" role="alert">{{ offlineError }}</p>
+          <ul v-if="offlineDebs.length">
+            <li v-for="(item, index) in offlineDebs" :key="item.artifact_id" class="row">
+              <span>{{ item.name }}</span><code>{{ item.sha256.slice(0, 12) }}</code><span>{{ item.license }}</span>
+              <button type="button" class="text-button" :aria-label="'移除 ' + item.name" @click="offlineDebs.splice(index, 1)">移除</button>
+            </li>
+          </ul>
+        </details>
       </div>
 
       <section v-show="section === 'nodes'" class="surface" aria-labelledby="execution-nodes-heading">
@@ -640,4 +722,13 @@ onMounted(loadAll)
 .admin-node-facts dt { color: var(--muted); font-size: 12px; }
 .admin-node-facts dd { margin: 4px 0 0; }
 .admin-node-details summary { cursor: pointer; color: var(--brand-text); }
+.template-heading { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); margin-block: var(--space-4) var(--space-3); }
+.template-heading h4 { margin: 0; }
+.template-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: var(--space-3); }
+.template-fields label { display: grid; gap: var(--space-1); min-width: 0; }
+.template-fields :is(input, select) { width: 100%; min-width: 0; }
+.template-details { border-top: 1px solid var(--line); padding-block: var(--space-3); margin-top: var(--space-2); }
+.template-details summary { cursor: pointer; color: var(--brand-text); }
+.template-details[open] summary { margin-bottom: var(--space-3); }
+.template-details form + form { margin-top: var(--space-2); }
 </style>
