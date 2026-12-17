@@ -34,6 +34,12 @@ routes.push(
     meta: { title: '沙箱详情', group: '执行与结果', parent: 'sandboxes' },
   },
   {
+    path: '/projects/:projectId(\\d+)/deployments/:runId(\\d+)',
+    name: 'deployment-detail',
+    component: views.deployments,
+    meta: { title: '部署详情', group: '执行与结果', parent: 'deployments' },
+  },
+  {
     path: '/projects/:projectId(\\d+)/environments/:snapshotId(\\d+)',
     name: 'environment-detail',
     component: views.environments,

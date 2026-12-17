@@ -275,9 +275,10 @@ export const api = {
   createPreview: (projectId, sandboxId, body) => post(`/projects/${projectId}/sandboxes/${sandboxId}/preview-sessions`, body),
   revokePreview: (projectId, id) => del(`/projects/${projectId}/preview-sessions/${id}`),
 
-  deploymentRuns: (projectId, { page = 1, page_size = 30, state = '', mode = '' } = {}) =>
-    get(`/projects/${projectId}/deployment-runs?${new URLSearchParams({ page, page_size, state, mode })}`),
-  deploymentRun: (projectId, id) => get(`/projects/${projectId}/deployment-runs/${id}`),
+  deploymentRuns: (projectId, { page = 1, page_size = 30, state = '', mode = '' } = {}, signal) =>
+    get(`/projects/${projectId}/deployment-runs?${new URLSearchParams({ page, page_size, state, mode })}`, signal),
+  deploymentRun: (projectId, id, signal) => get(`/projects/${projectId}/deployment-runs/${id}`, signal),
+  deploymentStepLog: (projectId, runId, step, signal) => get(`/projects/${projectId}/deployment-runs/${runId}/steps/${step}/log`, signal),
   createDeployment: (projectId, body) => post(`/projects/${projectId}/deployment-runs`, body),
   rerunChecks: (projectId, id) => post(`/projects/${projectId}/deployment-runs/${id}/checks`),
   submitAcceptance: (projectId, id, body) => post(`/projects/${projectId}/deployment-runs/${id}/acceptance`, body),
@@ -399,7 +400,7 @@ export async function waitJob(jobId, { timeoutMs = 900000, intervalMs = 2000, on
   let job = null
   while (Date.now() < deadline) {
     job = await api.job(jobId, signal)
-    if (onTick) onTick(job)
+    if (onTick) await onTick(job)
     if (['SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED', 'NEEDS_MANUAL_RECOVERY'].includes(job.status)) return job
     await delay(intervalMs, signal)
   }

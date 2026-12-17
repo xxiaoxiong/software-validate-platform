@@ -6,6 +6,9 @@ import { api, downloadReport, waitJob } from '../api'
 import { RouterLink, useRoute } from 'vue-router'
 import ValidationSteps from '../components/domain/ValidationSteps.vue'
 import JobActivity from '../components/domain/JobActivity.vue'
+import DeploymentSteps from '../components/domain/DeploymentSteps.vue'
+import DeploymentChecks from '../components/domain/DeploymentChecks.vue'
+import DeploymentDrift from '../components/domain/DeploymentDrift.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import { errorMessage, jobLabel } from '../app/presentation'
 
@@ -207,7 +210,18 @@ async function followOperation(data, kind, resourceId, options) {
   pendingOperation.value = { id: data.job_id, kind, resourceId }
   job.value = { id: data.job_id }
   persist()
-  const state = await waitJob(data.job_id, { ...options, onTick: row => { job.value = row } })
+  let lastDeploymentEvent = -1
+  const state = await waitJob(data.job_id, { ...options, onTick: async row => {
+    job.value = row
+    if (kind === 'deploy' && !terminalJobs.has(row.status) && row.event_seq !== lastDeploymentEvent) {
+      try {
+        deployRun.value = await api.deploymentRun(props.projectId, resourceId)
+        lastDeploymentEvent = row.event_seq
+      } catch (failure) {
+        if (failure.name === 'AbortError') throw failure
+      }
+    }
+  } })
   if (!state || !terminalJobs.has(state.status)) {
     throw new Error('任务仍由服务端执行，请在任务中心查看或刷新跟踪。')
   }
@@ -529,6 +543,7 @@ async function createDeployment() {
       diagnostic_mode: gate !== 'VERIFIED'
     }
     const data = await api.createDeployment(props.projectId, body)
+    deployRun.value = data.deployment_run
     job.value = await followOperation(data, 'deploy', data.deployment_run.id, { timeoutMs: 3600000, intervalMs: 3000 })
     deployRun.value = await api.deploymentRun(props.projectId, data.deployment_run.id)
     finishOperation()
@@ -1024,7 +1039,7 @@ onMounted(async () => {
 
     <div v-if="activeStep === 6" class="card">
       <h3>6. 执行部署</h3>
-      <p class="muted">部署在沙箱 Guest 内按配方步骤真实执行；失败时保留失败步骤与错误原文。</p>
+      <p class="muted">部署按配方在实际 Guest 内执行。步骤结束后可查看其脱敏输出。</p>
       <div class="row">
         <span v-if="sandbox">沙箱 #{{ sandbox.id }} · {{ sandbox.state }} · 门禁 {{ sandbox.repro_status }}</span>
         <label class="row" v-if="sandbox && sandbox.repro_status !== 'VERIFIED'">
@@ -1039,24 +1054,8 @@ onMounted(async () => {
           · 漂移 <span class="badge" :class="(deployRun.drift || {}).status">{{ (deployRun.drift || {}).status }}</span>
         </p>
         <p v-if="deployRun.result && deployRun.result.diagnostic_mode" style="color: var(--warn)">本次为诊断模式运行</p>
-        <div v-if="deployRun.result && deployRun.result.failed_step" class="card" style="border-color: #fca5a5">
-          <p style="color: var(--fail)">失败步骤：{{ deployRun.result.failed_step }}</p>
-          <pre>{{ deployRun.result.error }}</pre>
-        </div>
-        <div style="overflow-x: auto">
-          <table>
-            <tr><th>#</th><th>步骤</th><th>状态</th><th>退出码</th><th>耗时</th><th>命令</th></tr>
-            <tr v-for="s in deployRun.steps" :key="s.seq">
-              <td>{{ s.seq }}</td>
-              <td>{{ s.name }}</td>
-              <td><span class="badge" :class="s.status">{{ s.status }}</span></td>
-              <td>{{ s.exit_code }}</td>
-              <td>{{ Math.round(s.duration_seconds || 0) }}s</td>
-              <td class="muted">{{ (s.command || '').slice(0, 140) }}</td>
-            </tr>
-          </table>
-        </div>
-        <button style="margin-top: 8px" @click="go(7)">下一步：查看自动检查</button>
+        <DeploymentSteps :project-id="projectId" :run="deployRun" />
+        <button style="margin-top: 8px" :disabled="!!busy || !!pendingOperation" @click="go(7)">下一步：查看自动检查</button>
       </div>
       <p v-else class="muted">尚未执行部署。</p>
     </div>
@@ -1065,30 +1064,14 @@ onMounted(async () => {
       <h3>7. 自动检查结果</h3>
       <div class="row">
         <button :disabled="!!busy || !deployRun" @click="rerunChecks">重新执行检查</button>
-        <span class="muted" v-if="latestCheckRun">最近一轮 {{ latestCheckRun.state }} · {{ latestCheckRun.started_at }}</span>
       </div>
-      <div v-if="latestCheckRun">
-        <div style="overflow-x: auto; margin-top: 8px">
-          <table>
-            <tr><th>检查项</th><th>结果</th><th>期望</th><th>实际</th><th>说明</th></tr>
-            <tr v-for="(item, idx) in latestCheckRun.items" :key="idx">
-              <td>{{ item.name }}</td>
-              <td><span class="badge" :class="item.status">{{ item.status }}</span></td>
-              <td class="muted">{{ item.expected }}</td>
-              <td class="muted">{{ item.actual }}</td>
-              <td class="muted">{{ (item.detail || '').slice(0, 200) }}</td>
-            </tr>
-          </table>
-        </div>
-        <p class="muted">自动检查通过仅代表脚本检查项通过，不代表业务验收完成。</p>
-      </div>
-      <p v-else class="muted">暂无自动检查记录（配方未定义 checks 或部署尚未结束）。</p>
       <div v-if="deployRun">
+        <DeploymentChecks :run="deployRun" />
         <h4>漂移明细</h4>
-        <pre v-if="deployRun.drift">{{ JSON.stringify(deployRun.drift, null, 2) }}</pre>
-        <p v-else class="muted">无漂移记录</p>
+        <DeploymentDrift :drift="deployRun.drift" />
         <button @click="go(8)">下一步：人工验收</button>
       </div>
+      <p v-else class="muted">部署结束后可查看自动检查。</p>
     </div>
 
     <div v-if="activeStep === 8" class="card">
@@ -1131,7 +1114,7 @@ onMounted(async () => {
           <summary>尝试历史（{{ task.attempts.length }}）</summary>
           <ul><li v-for="row in task.attempts" :key="row.id" :aria-current="Number(route.query.attempt) === row.id ? 'true' : undefined">
             <span>v{{ row.revision }} · {{ row.binding.version_name }}</span>
-            <RouterLink v-if="row.deployment_run_id" :to="{ name: 'deployments', params: { projectId }, query: { run: row.deployment_run_id } }">部署 #{{ row.deployment_run_id }}</RouterLink>
+            <RouterLink v-if="row.deployment_run_id" :to="{ name: 'deployment-detail', params: { projectId, runId: row.deployment_run_id } }">部署 #{{ row.deployment_run_id }}</RouterLink>
             <RouterLink v-if="row.report_id" :to="{ name: 'reports', params: { projectId }, query: { report: row.report_id } }">报告 #{{ row.report_id }}</RouterLink>
           </li></ul>
         </details>

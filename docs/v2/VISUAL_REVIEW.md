@@ -32,3 +32,5 @@ Chrome 158 首批浏览器执行包含登录、十个功能入口、环境快照
 空项目完整原生链路的工作台与 Guest 应用已录制。工作台末帧包含通过结论、报告版本、摘要和关联对象。应用末帧显示真实 HTTP 写入一次并在刷新后保留。两段录像的路径、时长与校验记录可从证据索引打开。[录像与报告索引](../../artifacts/v2/test-evidence/browser-empty-native-delivery.json) · [画面检查](../../artifacts/v2/test-evidence/browser-empty-video-review.json) · [报告界面](../../artifacts/v2/screenshots/after/1440x900/empty-delivery-workbench-playback.jpg)
 
 验证任务的名称搜索与进阶筛选共用一个表单。1280×720 的实际任务确认日期控件、阶段和结论在同屏可读，过滤后打开实测详情再返回仍保留原条件。[列表截图](../../artifacts/v2/screenshots/after/1280x720/validation-filters.jpg) · [浏览器断言](../../artifacts/v2/test-evidence/browser-validation-filters.json)
+
+部署详情采用独立路由和五个分区，历史失败可以定位日志。Chrome 复核日志面板对键盘焦点的转移和恢复、Docker 探测提醒、漂移分区刷新与返回后保留筛选。[实际失败](../../artifacts/v2/screenshots/after/1440x900/deployment-failed-log.jpg) · [漂移分区](../../artifacts/v2/screenshots/after/1440x900/deployment-detail-drift.jpg)

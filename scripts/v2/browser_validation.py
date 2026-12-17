@@ -6,14 +6,96 @@ import os
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 from playwright.sync_api import expect, sync_playwright
 
-from browser_workbench import BASE, EVIDENCE, PROJECT, ROOT, login, screenshot
+from browser_workbench import BASE, EVIDENCE, PROJECT, ROOT, login, no_overflow, screenshot
+from guest_profile import wait_job
 
 
-def main(mode, record_video=False, sample_path=None, template_id=1):
+def verify_step_log(page, client, run_id, name=None):
+    region = page.get_by_role("region", name="部署步骤", exact=True)
+    button = region.get_by_role("button", name=f"查看日志 {name}" if name else re.compile(r"^查看日志 "), exact=bool(name)).first
+    expect(button).to_be_visible(timeout=60000)
+    with page.expect_response(re.compile(rf"/deployment-runs/{run_id}/steps/\d+/log$")) as receipt:
+        button.click()
+    assert receipt.value.status == 200 and receipt.value.headers["cache-control"] == "no-store"
+    log = receipt.value.json()
+    assert log["shown_bytes"] <= 65536 and len(log["sha256"]) == 64
+    if not log["truncated"]:
+        assert hashlib.sha256(log["text"].encode()).hexdigest() == log["sha256"]
+    rendered = page.get_by_label("脱敏日志内容")
+    expect(rendered).to_contain_text("--- stdout ---")
+    page.get_by_role("button", name="复制脱敏日志").click()
+    expect(page.get_by_text("已复制脱敏日志。", exact=True)).to_be_visible()
+    copied = page.evaluate("navigator.clipboard.readText()")
+    assert copied.replace("\r\n", "\n").endswith(log["text"].replace("\r\n", "\n"))
+    path = receipt.value.url.split("/api/v1/", 1)[1]
+    other_project = next(p["id"] for p in client.get("projects").raise_for_status().json() if p["id"] != PROJECT)
+    wrong_scope = path.replace(f"projects/{PROJECT}/", f"projects/{other_project}/", 1)
+    assert client.get(wrong_scope).status_code == 404
+    no_overflow(page)
+    rendered.scroll_into_view_if_needed()
+    view = screenshot(page, "1440x900", "deployment-failed-log" if name else "deployment-live-log")
+    page.get_by_role("button", name="关闭日志").click()
+    expect(button).to_be_focused()
+    return {"stored_sha256": log["sha256"], "bytes": log["shown_bytes"], "exit_line": log["text"].splitlines()[-1],
+            "wrong_project_http": 404, "copy_matches": True, "focus_restored": True, "screenshot": view}
+
+
+def verify_deployment_workspace(page, client, run_id, job_id, task_url, docker):
+    base = f"{BASE}/projects/{PROJECT}/deployments"
+    mode = "docker" if docker else "native"
+    page.goto(f"{base}?mode={mode}&state=SUCCEEDED")
+    page.get_by_role("link", name=f"运行 #{run_id}", exact=True).click()
+    assert urlsplit(page.url).path.endswith(f"/deployments/{run_id}")
+    expect(page.get_by_role("heading", name=f"部署 #{run_id}", exact=True)).to_be_visible()
+    run_path = f"projects/{PROJECT}/deployment-runs/{run_id}"
+    before = client.get(run_path).raise_for_status().json()
+    steps = before["steps"]
+    if docker:
+        probe = next(step for step in steps if step["name"] == "docker-presence")
+        assert probe["status"] == "WARNING" and probe["exit_code"] == 3
+        assert any(step["name"] == "install-docker" and step["status"] == "SUCCEEDED" for step in steps)
+        expect(page.get_by_role("row").filter(has_text="docker-presence")).to_contain_text("需关注")
+    recorded = client.get(f"jobs/{job_id}/events").raise_for_status().json()["items"]
+    events = [event for event in recorded if event["type"] == "step_finished"]
+    assert [event["payload"]["step_seq"] for event in events] == [step["seq"] for step in steps]
+    nav = page.get_by_role("navigation", name="部署工作区")
+    nav.get_by_role("link", name="自动检查").click()
+    expect(nav.get_by_role("link", name="自动检查")).to_have_attribute("aria-current", "page")
+    with page.expect_response(re.compile(rf"/deployment-runs/{run_id}/checks$")) as response:
+        page.get_by_role("button", name="重新执行检查").click()
+    assert response.value.status == 202
+    checks_job = response.value.json()["job_id"]
+    assert wait_job(client, checks_job)["status"] == "SUCCEEDED"
+    expect(page.get_by_label("检查轮次", exact=True)).to_be_visible(timeout=20000)
+    after = client.get(run_path).raise_for_status().json()
+    assert after["job_id"] == before["job_id"] and after["steps"] == steps
+    assert len(after["check_runs"]) == len(before["check_runs"]) + 1
+    table = page.get_by_role("region", name="自动检查结果")
+    expect(table.get_by_role("columnheader", name="Guest 实测")).to_be_visible()
+    page.get_by_label("检查轮次", exact=True).select_option(str(before["check_runs"][0]["id"]))
+    expect(table.get_by_text("通过", exact=True).first).to_be_visible()
+    nav.get_by_role("link", name="环境漂移").click()
+    page.reload()
+    expect(page.get_by_role("navigation", name="部署工作区").get_by_role("link", name="环境漂移")).to_have_attribute("aria-current", "page")
+    expect(page.get_by_role("region", name="部署前后环境漂移")).to_be_visible()
+    no_overflow(page)
+    view = screenshot(page, "1440x900", "deployment-detail-drift")
+    page.get_by_role("link", name="返回部署列表").click()
+    expect(page.get_by_label("执行模式")).to_have_value(mode)
+    expect(page.get_by_label("部署状态")).to_have_value("SUCCEEDED")
+    page.goto(task_url)
+    page.get_by_role("navigation", name="验证操作步骤").get_by_role("button", name="人工验收").click()
+    return {"run": run_id, "step_events": len(events), "checks_job": checks_job, "check_rounds": len(after["check_runs"]),
+            "original_deployment_unchanged": True, "checks_and_drift_tabs": True, "list_filters_restored": True,
+            "workspace_screenshot": view, "offline_docker_probe_warned": docker}
+
+
+def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=False):
     native = mode == "native"
     tests = [
         ("page-load", "样例页面加载", "打开受控预览", "Delivery check 页面显示"),
@@ -35,6 +117,7 @@ def main(mode, record_video=False, sample_path=None, template_id=1):
                       if any(row["id"] == version_id for row in client.get(scope + "products/" + str(product["id"])).json()["versions"]))
     evidence = {"mode": mode, "checks": {}}
     guest_id = None
+    deployment_job = None
 
     def save_archive(record, contents):
         if "project_id" not in sample:
@@ -56,6 +139,8 @@ def main(mode, record_video=False, sample_path=None, template_id=1):
                 "record_video_size": layout,
             }
             context = browser.new_context(viewport=layout, **video_options)
+            if step_logs:
+                context.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE)
             page = context.new_page()
             login(page, secret, "1440x900")
             page.goto(BASE + "/" + scope + f"products/{product_id}")
@@ -128,9 +213,21 @@ def main(mode, record_video=False, sample_path=None, template_id=1):
             assert status == "SUCCEEDED"
             page.goto(task_url)
             page.get_by_role("navigation", name="验证操作步骤").get_by_role("button", name="执行部署").click()
-            page.get_by_role("button", name="执行部署", exact=True).last.click()
+            with page.expect_response(re.compile(r"/api/v1/projects/\d+/deployment-runs$")) as deploying:
+                page.get_by_role("button", name="执行部署", exact=True).last.click()
+            assert deploying.value.status == 202
+            deployment_job = deploying.value.json()["job_id"]
+            if step_logs:
+                run_id = deploying.value.json()["deployment_run"]["id"]
+                expect(page.get_by_role("region", name="部署步骤", exact=True)).to_be_visible(timeout=120000)
+                state_at_first_step = client.get(f"jobs/{deployment_job}").raise_for_status().json()["status"]
+                assert state_at_first_step == "RUNNING", state_at_first_step
+                evidence["live_step_log"] = verify_step_log(page, client, run_id)
+                evidence["live_step_log"].update(run_id=run_id, job=deployment_job, job_state_on_first_step=state_at_first_step)
             page.get_by_role("button", name="下一步：查看自动检查").click(timeout=210000)
             page.get_by_role("button", name="下一步：人工验收").click()
+            if step_logs:
+                evidence["deployment_workspace"] = verify_deployment_workspace(page, client, run_id, deployment_job, task_url, not native)
             expect(page.get_by_text("0/2 项必测", exact=False)).to_be_visible()
             expect(page.get_by_role("button", name="提交签验")).to_be_disabled()
             deployed = client.get(scope + f"validation-tasks/{task_id}").raise_for_status().json()["current_attempt"]
@@ -229,6 +326,14 @@ def main(mode, record_video=False, sample_path=None, template_id=1):
                 assert [row["id"] for row in detail["revisions"]] == revisions and detail["validation_task_id"] == task_id
                 evidence["checks"]["archived_versions_are_immutable_and_traceable"] = True
             save_archive(evidence["report"], report_bytes)
+            if step_logs:
+                recovery = json.loads((EVIDENCE / "validation-recovery.json").read_text("utf8"))["failed"]
+                failed_id = recovery["deployment_id"]
+                page.goto(f"{BASE}/projects/{PROJECT}/deployments?run={failed_id}")
+                expect(page.get_by_text(re.compile(rf"失败步骤 {recovery['failed_step']}"))).to_be_visible()
+                evidence["historical_failed_step_log"] = verify_step_log(page, client, failed_id, recovery["failed_step"])
+                evidence["historical_failed_step_log"]["run_id"] = failed_id
+                assert evidence["historical_failed_step_log"]["exit_line"] != "exit=0"
             if "project_id" in sample:
                 task = client.get(scope + f"validation-tasks/{task_id}").raise_for_status().json()
                 attempt = task["current_attempt"]
@@ -259,6 +364,8 @@ def main(mode, record_video=False, sample_path=None, template_id=1):
             browser.close()
     finally:
         if guest_id:
+            if deployment_job:
+                wait_job(client, deployment_job, timeout=240)
             outcome = client.delete(scope + f"sandboxes/{guest_id}").raise_for_status().json()
             for _ in range(90):
                 terminal = client.get(f"jobs/{outcome['job_id']}").raise_for_status().json()["status"]
@@ -271,7 +378,9 @@ def main(mode, record_video=False, sample_path=None, template_id=1):
                 evidence["persisted_chain"]["sandbox_state"] = box["state"]
                 evidence["persisted_chain"]["cleanup_status"] = box["cleanup_status"]
         client.close()
-        dest = "browser-empty-native-delivery.json" if "project_id" in sample else ("browser-validation.json" if native else "browser-docker.json")
+        dest = "browser-deployment-step-logs.json" if step_logs else (
+            "browser-empty-native-delivery.json" if "project_id" in sample else ("browser-validation.json" if native else "browser-docker.json")
+        )
         (EVIDENCE / dest).write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
     assert evidence.get("cleanup") == "SUCCEEDED"
     if "persisted_chain" in evidence:
@@ -285,5 +394,6 @@ if __name__ == "__main__":
     parser.add_argument("--record-video", action="store_true", help="Save workbench and preview viewport recordings")
     parser.add_argument("--sample", type=Path, help="Use the asset binding produced by browser_assets.py")
     parser.add_argument("--template", type=int, default=1)
+    parser.add_argument("--verify-step-logs", action="store_true", help="Read live and historical logs in the prepared local project")
     arguments = parser.parse_args()
-    main(arguments.mode, arguments.record_video, arguments.sample, arguments.template)
+    main(arguments.mode, arguments.record_video, arguments.sample, arguments.template, arguments.verify_step_logs)

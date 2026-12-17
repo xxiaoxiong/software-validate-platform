@@ -16,6 +16,7 @@ from app.db import SessionLocal
 from app.errors import ApiError
 from app.execution.adapters import StepFailure, StepResult, adapter_for
 from app.execution.checks import collect_key_facts, compare_drift, run_checks
+from app.jobs.queue import append_event
 from app.models import (
     Artifact,
     CheckItem,
@@ -66,9 +67,9 @@ def redact_log(value: str) -> str:
     )
 
 
-def guard_job(session: Session, job: Job | None) -> None:
+def guard_job(session: Session, job: Job | None) -> Job | None:
     if not job:
-        return
+        return None
     current = session.get(Job, job.id, populate_existing=True, with_for_update=True)
     if (not current or current.fencing_token != job.fencing_token or current.status not in {"RUNNING", "CANCEL_REQUESTED"}
             or not current.lease_expires_at or current.lease_expires_at <= utcnow()):
@@ -77,6 +78,7 @@ def guard_job(session: Session, job: Job | None) -> None:
         raise ApiError("CANCELLED", "收到取消请求，停止后续步骤", status_code=409)
     if current.started_at and (utcnow() - current.started_at).total_seconds() >= current.timeout_seconds:
         raise ApiError("TIMED_OUT", "部署超时，停止后续步骤", status_code=409)
+    return current
 
 
 def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
@@ -183,8 +185,13 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         def persist_step(step: StepResult) -> None:
             seq_holder["seq"] += 1
             with SessionLocal() as s2:
-                guard_job(s2, job)
-                _save_step(s2, run_id, seq_holder["seq"], step)
+                current = guard_job(s2, job)
+                seq = seq_holder["seq"]
+                _save_step(s2, run_id, seq, step)
+                if current is not None:
+                    append_event(s2, current, "step_finished", redact_log(step.name),
+                                 {"step_seq": seq, "exit_code": step.exit_code, "status": step.status})
+                s2.commit()
 
         executor.before_step = before_step
         executor.on_step = persist_step
@@ -346,7 +353,7 @@ def _save_step(session: Session, run_id: int, seq: int, step: StepResult) -> Non
             seq=seq,
             name=step.name,
             kind=step.kind,
-            status="SUCCEEDED" if step.exit_code == 0 else "FAILED",
+            status=step.status,
             command=redact_log(step.command)[:4000],
             exit_code=step.exit_code,
             log_path=relative,
@@ -355,7 +362,6 @@ def _save_step(session: Session, run_id: int, seq: int, step: StepResult) -> Non
             finished_at=utcnow(),
         )
     )
-    session.commit()
 
 
 def _project_of_run(session: Session, run_id: int) -> int:

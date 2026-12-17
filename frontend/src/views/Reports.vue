@@ -154,7 +154,7 @@ watch(selection, load)
       <section v-if="current.deployment_run_id || current.revisions?.length" class="surface">
         <header class="section-heading"><h2>关联运行与归档版本</h2></header>
         <div class="toolbar">
-          <RouterLink v-if="current.deployment_run_id" :to="{ name: 'deployments', params: { projectId }, query: { run: current.deployment_run_id } }">部署 #{{ current.deployment_run_id }}</RouterLink>
+          <RouterLink v-if="current.deployment_run_id" :to="{ name: 'deployment-detail', params: { projectId, runId: current.deployment_run_id } }">部署 #{{ current.deployment_run_id }}</RouterLink>
           <RouterLink v-if="current.validation_task_id" :to="{ name: 'validation-task', params: { projectId, taskId: current.validation_task_id }, query: { attempt: current.validation_attempt_id } }">验证任务 #{{ current.validation_task_id }}</RouterLink>
           <RouterLink v-for="row in current.revisions" :key="row.id" class="button" :aria-current="row.id === current.id ? 'page' : undefined"
             :to="{ query: { report: row.id } }">v{{ row.version }} · <StatusBadge :status="row.verdict" /></RouterLink>

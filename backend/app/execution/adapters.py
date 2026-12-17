@@ -27,6 +27,13 @@ class StepResult:
     stderr: str
     duration_seconds: float
     kind: str = "shell"
+    required: bool = True
+
+    @property
+    def status(self) -> str:
+        if self.exit_code == 0:
+            return "SUCCEEDED"
+        return "FAILED" if self.required else "WARNING"
 
 
 @dataclass
@@ -64,6 +71,7 @@ class DeploymentExecutor:
             stdout=result.stdout[-20000:],
             stderr=result.stderr[-20000:],
             duration_seconds=result.duration_seconds,
+            required=required,
         )
         if self.on_step is not None:
             self.on_step(step)
@@ -100,22 +108,18 @@ class DockerAdapter(DeploymentExecutor):
         for step in self.spec.get("steps", []):
             steps.append(self._run_step(step["name"], step["command"], timeout=int(step.get("timeout_seconds", 600)),
                                         required=bool(step.get("required", True))))
+        install = self.spec.get("install_docker")
         steps.append(
             self._run_step(
                 "docker-presence",
                 f"if command -v docker >/dev/null 2>&1; then {docker} version --format '{{{{.Server.Version}}}}'; "
                 f"{docker} compose version --short 2>/dev/null || {docker}-compose --version; else echo DOCKER_ABSENT; exit 3; fi",
                 timeout=120,
-                required=False,
+                required=not bool(install),
             )
         )
         if steps[-1].exit_code != 0:
-            install = self.spec.get("install_docker")
-            if not install:
-                raise StepFailure(steps[-1])
-            steps.append(self._run_step("install-docker", str(install), timeout=DOCKER_INSTALL_TIMEOUT, required=False))
-            if steps[-1].exit_code != 0:
-                raise StepFailure(steps[-1])
+            steps.append(self._run_step("install-docker", str(install), timeout=DOCKER_INSTALL_TIMEOUT))
             steps.append(self._run_step("verify-docker", f"{docker} version --format '{{{{.Server.Version}}}}'", timeout=180))
 
         steps.append(self._run_step("prepare-dir", f"sudo mkdir -p {shlex.quote(remote_dir)} && sudo chown $(id -u):$(id -g) {shlex.quote(remote_dir)}", timeout=120))
@@ -132,7 +136,10 @@ class DockerAdapter(DeploymentExecutor):
             if self.before_step:
                 self.before_step()
             self.connector.write_text(f"{remote_dir}/{compose_file}", content)
-            steps.append(StepResult("write-compose", "write compose file", 0, f"{len(content)} bytes", "", 0.0, "file"))
+            step = StepResult("write-compose", "write compose file", 0, f"{len(content.encode('utf-8'))} bytes", "", 0.0, "file")
+            if self.on_step is not None:
+                self.on_step(step)
+            steps.append(step)
         steps.append(
             self._run_step(
                 "compose-config",

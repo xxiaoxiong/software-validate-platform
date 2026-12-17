@@ -138,7 +138,7 @@ onMounted(() => load())
           <div><dt>报告结论</dt><dd><StatusBadge :status="entry.verdict" /></dd></div></dl>
         <div class="row">
           <button type="button" @click="openRun(entry)">打开预检证据</button>
-          <RouterLink v-if="entry.deployment_id" :to="{ name: 'deployments', params: { projectId }, query: { run: entry.deployment_id } }">部署 #{{ entry.deployment_id }}</RouterLink>
+          <RouterLink v-if="entry.deployment_id" :to="{ name: 'deployment-detail', params: { projectId, runId: entry.deployment_id } }">部署 #{{ entry.deployment_id }}</RouterLink>
           <RouterLink v-if="entry.report_id" :to="{ name: 'reports', params: { projectId }, query: { report: entry.report_id } }">报告 #{{ entry.report_id }}</RouterLink>
         </div>
       </article>

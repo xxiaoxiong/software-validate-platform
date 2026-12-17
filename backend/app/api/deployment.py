@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, select
@@ -25,6 +25,7 @@ from app.models import (
     DeploymentContractVersion,
     DeploymentRecipe,
     DeploymentRun,
+    DeploymentStep,
     EnvironmentProfile,
     EnvironmentSnapshot,
     Product,
@@ -138,6 +139,7 @@ def run_to_dict(run: DeploymentRun, *, include_steps: bool = False) -> dict[str,
     if include_steps:
         payload["steps"] = [
             {
+                "id": s.id,
                 "seq": s.seq,
                 "name": s.name,
                 "status": s.status,
@@ -145,6 +147,7 @@ def run_to_dict(run: DeploymentRun, *, include_steps: bool = False) -> dict[str,
                 "command": s.command,
                 "duration_seconds": (s.detail or {}).get("duration_seconds"),
                 "log_path": s.log_path,
+                "has_log": bool(s.log_path),
             }
             for s in run.steps
         ]
@@ -362,6 +365,29 @@ def get_deployment_run(project_id: int, run_id: int, user: CurrentUser, session:
         for r in reports
     ]
     return data
+
+
+@router.get("/projects/{project_id}/deployment-runs/{run_id}/steps/{step_id}/log")
+def get_step_log(project_id: int, run_id: int, step_id: int, user: CurrentUser, session: DbSession,
+                 response: Response) -> dict:
+    ensure_project_access(session, user, project_id)
+    step = session.scalar(select(DeploymentStep).join(DeploymentRun).where(
+        DeploymentRun.project_id == project_id, DeploymentStep.run_id == run_id, DeploymentStep.id == step_id,
+    ))
+    if step is None or not step.log_path:
+        raise ApiError("NOT_FOUND", "该步骤没有可用日志", status_code=404)
+    path = storage.object_path(step.log_path)
+    if not path.is_relative_to(storage.object_path(f"logs/p{project_id}/deployment")):
+        raise ApiError("NOT_FOUND", "该步骤没有可用日志", status_code=404)
+    maximum = 64 * 1024
+    with storage.stream_read(step.log_path) as stream:
+        total = stream.seek(0, 2)
+        start = max(0, total - maximum)
+        stream.seek(start)
+        tail = stream.read(maximum)
+    response.headers["Cache-Control"] = "no-store"
+    return {"text": tail.decode("utf-8", errors="replace"), "total_bytes": total, "shown_bytes": len(tail),
+            "truncated": start > 0, "sha256": (step.detail or {}).get("log_sha256")}
 
 
 @router.post("/projects/{project_id}/deployment-runs/{run_id}/checks", status_code=202)
