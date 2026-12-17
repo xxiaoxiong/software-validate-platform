@@ -35,7 +35,7 @@
 |R2-03|PASS|最近异常进入真实任务事件，更新时不传其他项目异常|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
 |R2-04|PASS|客户、主机和全部快照可搜索，真实后端分页及返回条件保持。Chrome 下载并核对两种架构的本地发行版，在断网 Linux 容器执行下载的 AMD64 文件，实际采集结果经界面入库。缺发行文件返回不可用|[采集器与真实搜索](../../artifacts/v2/test-evidence/browser-collector-release.json) · [空文件回归](../../artifacts/v2/test-evidence/environment-workspace-ci.log)|
 |R2-05|IN_PROGRESS|可筛选事实域、原始报告与摘要，主机详情披露与字段显示尚有缺项|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
-|R2-06|IN_PROGRESS|Chrome 通过服务端搜索选中旧 ARM64 和新 AMD64 快照，保留基准后真实比较得到 CPU 架构变化。默认差异、领域和影响筛选仍待专项复测|[跨架构差异](../../artifacts/v2/test-evidence/browser-collector-release.json)|
+|R2-06|PASS|Chrome 在真实跨架构与重复采集中核对架构变化、已实测的一致值和两侧无实测值的未知项。默认展示变化、未知与关键事实，可按领域、影响和采集状态筛选并展开两侧证据|[差异复测](../../artifacts/v2/test-evidence/browser-snapshot-diff.json)|
 |R2-07|IN_PROGRESS|产品可搜索，独立详情、版本切换和用途栏目；历史、架构与状态覆盖未全|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |R2-08|IN_PROGRESS|暂停、选择文件、SHA-256 校验与分片续传实测。尚缺完整拖放和失效分支|[browser-transfer.json](../../artifacts/v2/test-evidence/browser-transfer.json)|
 |R2-09|IN_PROGRESS|保留制品分析，未知二进制只保留元数据；OCI 多架构页面需专项测试|[browser-transfer.json](../../artifacts/v2/test-evidence/browser-transfer.json)|
@@ -151,7 +151,7 @@
 |---|---|---|---|
 |V2-01|IN_PROGRESS|三尺寸 37 张真实截图，待全覆盖与人工视觉评审|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
 |V2-02|PASS|Chrome 在独立空库创建项目、登记专用 Agent 并同步能力、登记 Jammy 镜像、真实启动采集清理和建立环境模板。全部写入来自正常界面|[browser-initial-setup.json](../../artifacts/v2/test-evidence/browser-initial-setup.json)|
-|V2-03|PASS|Chrome 导入真实 amd64 与 arm64 报告，实测 50 项变更、5 项无法判定，重复内容复用原快照，格式错误返回 422|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
+|V2-03|PASS|Chrome 导入真实 amd64 与 arm64 报告，实测 50 项变更、11 项无法判定。重复内容复用原快照，格式错误返回 422。两侧同为未测的事实计入未知|[真实资产](../../artifacts/v2/test-evidence/browser-assets.json) · [差异专项](../../artifacts/v2/test-evidence/browser-snapshot-diff.json)|
 |V2-04|PASS|Chrome 创建产品与版本，分片发布实际 nginx 制品并分析为 amd64，发布经编辑的契约、两个独立配方版本和必测验收清单|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |V2-05|PASS|Chrome 从空库在同一项目完成资产、预检、复现计划、实际 KVM、复采和原生部署。原生与 Docker 另有双样例证据。制品、计划、部署和归档绑定经服务端逐项复核|[独立空项目闭环](../../artifacts/v2/test-evidence/browser-empty-native-delivery.json) · [双样例流程](../../artifacts/v2/test-evidence/workflow-evidence.json)|
 |V2-06|PASS|Chrome 刷新、重新登录、双击、断网重试、项目切换通过。服务端同幂等键返回原任务，另一个项目无原列表记录|[browser-task-continuity.json](../../artifacts/v2/test-evidence/browser-task-continuity.json) · [browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
@@ -167,6 +167,6 @@
 |V2-16|PASS|实际 Worker 强制退出、Agent/DB/SSH 故障、受控取消与超时、配额、覆盖盘删除错误及隔离盘 ENOSPC。没有重复执行，无法核验的副作用标为人工恢复。清理失败保持配额，重试清除后才释放|[恢复](../../artifacts/v2/test-evidence/recovery-faults.json) · [SSH](../../artifacts/v2/test-evidence/recovery-ssh.json) · [取消和超时](../../artifacts/v2/test-evidence/managed-deployment.json) · [清理](../../artifacts/v2/test-evidence/recovery-cleanup.json) · [ENOSPC](../../artifacts/v2/test-evidence/recovery-enospc.json) · [配额](../../artifacts/v2/test-evidence/concurrency/result.json)|
 |V2-17|IN_PROGRESS|Chrome 四角色、配额与访问可见性，跨项目对象和票据拒绝，撤销成员后不可读，实际出站规则和启动保持均验证。全部危险输入与生产安全复核待完成|[Chrome](../../artifacts/v2/test-evidence/browser-admin.json) · [对象权限](../../artifacts/v2/test-evidence/project-policy-matrix.json) · [出站](../../artifacts/v2/test-evidence/guest-egress-matrix.json)|
 |V2-18|BLOCKED|缺合法国产目标系统、两类公司交付包和业务方签验|—|
-|V2-19|PASS|锁定依赖的同一包在两种干净 Ubuntu Guest 各通过 29 项，含备份恢复、启动、重启后 Chrome。b709a64fd812 迁移升级回滚 14 项通过。Linux AMD64 清洁源码构建及实际发行依赖审计归档，追溯 3 个镜像、43 个 Python 包、30 个 JS 包、222 个系统包及静态组件|[升级](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-locked-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-locked-noble/result.json) · [构建](../../artifacts/v2/test-evidence/linux-source-locked.log) · [清单](../../artifacts/v2/test-evidence/offline-inventory-b709-locked.json) · [系统许可](../../artifacts/v2/test-evidence/offline-license-b709-locked.json)|
+|V2-19|PASS|包含客户环境工作区和两种架构采集器的同一候选包，在两种干净 Ubuntu Guest 各通过 29 项。重启后 Chrome 核对发行采集器 SHA-256。b709a64fd812 的迁移升级回滚 14 项通过，发行清单保存 3 个镜像、43 个 Python 包、30 个 JS 包和 222 个系统包|[升级](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-environments-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-environments-noble/result.json) · [两种架构下载](../../artifacts/v2/test-evidence/clean-linux-environments-noble/web-e2e-result.json) · [清单](../../artifacts/v2/test-evidence/offline-inventory-b709-environments.json) · [系统许可](../../artifacts/v2/test-evidence/offline-license-b709-environments.json)|
 
 V1 AT-01～AT-14 的历史索引仍在 artifacts/test-evidence。本轮 10 项通过，AT-13 的完整隔离验证继续推进，AT-07、AT-08、AT-10 等待公司制品和正式签验。新增 AT-06 的系统和容器差异、AT-09 的实际部署故障与修正、AT-11 的同模板重建和三版历史报告均已复核。[V2 与 V1 回归索引](../../artifacts/v2/acceptance-index.json)

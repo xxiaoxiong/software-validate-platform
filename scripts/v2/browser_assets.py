@@ -87,7 +87,7 @@ def main(project=None, native_delivery=False):
         delta = comparison.value.json()
         assert delta["summary"]["changed"] > 0
         assert any(fact["fact_key"] == "cpu.arch" for fact in delta["changed"])
-        expect(page.get_by_role("cell", name="cpu.arch", exact=True).first).to_be_visible()
+        expect(page.get_by_role("region", name="快照差异明细").get_by_role("rowheader").filter(has_text="cpu.arch").first).to_be_visible()
         result["diff"] = delta["summary"]
         result["diff_image"] = screenshot(page, "1440x900", "environment-architecture-diff")
 

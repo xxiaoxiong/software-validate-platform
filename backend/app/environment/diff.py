@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.environment.normalize import CRITICAL_FACTS
 from app.models import EnvironmentFact, EnvironmentSnapshot
 
 COMPARABLE_STATUS = {"COLLECTED"}
@@ -43,49 +44,34 @@ def compare_snapshots(
     removed: list[dict] = []
     changed: list[dict] = []
     unknown: list[dict] = []
+    unchanged_critical: list[dict] = []
     unchanged = 0
 
     for key in sorted(set(base_facts) | set(target_facts)):
         b = base_facts.get(key)
         t = target_facts.get(key)
         if b is None and t is not None:
-            added.append(_entry(t))
+            added.append({**_entry(t), **_context(None, t)})
             continue
         if t is None and b is not None:
-            removed.append(_entry(b))
+            removed.append({**_entry(b), **_context(b, None)})
             continue
         assert b is not None and t is not None
-        if b.status not in COMPARABLE_STATUS or t.status not in COMPARABLE_STATUS:
-            if b.status == t.status and b.status != "COLLECTED":
-                unchanged += 1
-                continue
-            unknown.append(
-                {
-                    "scope": key[0],
-                    "subject_id": key[1],
-                    "fact_key": key[2],
-                    "base_status": b.status,
-                    "target_status": t.status,
-                    "reason": "至少一侧未成功采集，无法判定是否相同",
-                }
-            )
+        if b.status not in COMPARABLE_STATUS or t.status not in COMPARABLE_STATUS or b.value is None or t.value is None:
+            unknown.append(_unverified(b, t, "至少一侧缺少实测值，无法判定是否相同"))
             continue
         if b.value_type != t.value_type:
-            unknown.append(
-                {
-                    "scope": key[0],
-                    "subject_id": key[1],
-                    "fact_key": key[2],
-                    "reason": f"值类型不同: {b.value_type} vs {t.value_type}",
-                }
-            )
+            unknown.append(_unverified(b, t, f"值类型不同: {b.value_type} vs {t.value_type}"))
             continue
         if _values_equal(b.value, t.value):
             unchanged += 1
+            if t.fact_key in CRITICAL_FACTS:
+                unchanged_critical.append({**_entry(t), **_context(b, t), "base_value": b.value, "base_status": b.status})
         else:
             changed.append(
                 {
                     **_entry(t),
+                    **_context(b, t),
                     "base_value": b.value,
                     "base_status": b.status,
                     "unit": t.unit or b.unit,
@@ -111,7 +97,27 @@ def compare_snapshots(
         "removed": removed,
         "changed": changed,
         "unknown": unknown,
+        "unchanged_critical": unchanged_critical,
     }
+
+
+def _context(base: EnvironmentFact | None, target: EnvironmentFact | None) -> dict:
+    fact = target or base
+    assert fact is not None
+    return {"critical": fact.fact_key in CRITICAL_FACTS, "base_evidence": _source(base), "target_evidence": _source(target)}
+
+
+def _source(fact: EnvironmentFact | None) -> dict | None:
+    if fact is None:
+        return None
+    return {"status": fact.status, "source": fact.source, "reference": fact.evidence_ref, "value_type": fact.value_type}
+
+
+def _unverified(base: EnvironmentFact, target: EnvironmentFact, reason: str) -> dict:
+    return {**_entry(target), **_context(base, target), "reason": reason,
+            "base_status": base.status, "target_status": target.status,
+            "base_value": base.value if base.status in COMPARABLE_STATUS else None,
+            "value": target.value if target.status in COMPARABLE_STATUS else None}
 
 
 def _entry(fact: EnvironmentFact) -> dict[str, Any]:

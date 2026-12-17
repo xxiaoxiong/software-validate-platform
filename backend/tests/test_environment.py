@@ -135,6 +135,12 @@ def test_snapshot_diff_reports_changes_and_unknowns(client, auth, project_id):
     assert data["summary"]["changed"] >= 1
     # 无权限不等于相同：必须进入 unknown
     assert any(u["fact_key"] == "os.package_manager" for u in data["unknown"])
+    java = next(row for row in data["unknown"] if row["fact_key"] == "lib.runtime.java")
+    assert java["base_status"] == java["target_status"] == "NOT_PRESENT"
+    assert java["base_value"] is None and java["value"] is None
+    assert java["base_evidence"]["status"] == "NOT_PRESENT"
+    architecture = next(row for row in data["unchanged_critical"] if row["fact_key"] == "cpu.arch")
+    assert architecture["critical"] and architecture["base_value"] == architecture["value"] == "x86_64"
 
 
 def test_snapshot_facts_domain_filter_and_permission_status(client, auth, project_id):

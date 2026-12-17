@@ -57,7 +57,7 @@ def read_v1():
 
 def regression_evidence(item):
     known = {
-        "AT-01": ("v1-core-current/result.json", "v1-core-current/repeat-diff.json", "browser-assets.json"),
+        "AT-01": ("v1-core-current/result.json", "v1-core-current/repeat-diff.json", "browser-assets.json", "browser-snapshot-diff.json"),
         "AT-02": ("v1-core-current/result.json", "v1-core-current/artifacts.json", "browser-assets.json"),
         "AT-03": ("v1-core-current/result.json", "v1-core-current/compatibility-unmeasured.json"),
         "AT-04": ("cpu-baselines.json",),
@@ -70,7 +70,7 @@ def regression_evidence(item):
         "AT-11": ("template-report-regression.json", "browser-evidence-views.json"),
         "AT-12": ("recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json", "recovery-enospc.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
-        "AT-14": ("clean-linux-locked-jammy/result.json", "clean-linux-locked-noble/result.json"),
+        "AT-14": ("clean-linux-environments-jammy/result.json", "clean-linux-environments-noble/result.json"),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
     evidence = [file_reference(path) for path in paths]
@@ -86,6 +86,9 @@ def regression_evidence(item):
     }
     if item in core_checks:
         passed = records[0].get("status") == "PASS" and all(records[0]["checks"].get(key) for key in core_checks[item])
+        if item == "AT-01":
+            repeat = records[-1]["repeat_collection"]
+            passed = passed and repeat["base"] != repeat["target"] and repeat["summary"]["unknown"] > 0 and repeat["measured_architecture_remained_equal"]
     elif item == "AT-04":
         v2, v3 = records[0]["v2"], records[0]["v3"]
         passed = (v2["avx2"]["executed"] is False and v2["aes"]["advertised"] is False

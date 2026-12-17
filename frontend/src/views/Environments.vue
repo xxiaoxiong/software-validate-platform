@@ -6,6 +6,7 @@ import { FileUp, Plus, RefreshCw } from '@lucide/vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import CollectorDownload from '../components/domain/CollectorDownload.vue'
 import DataTable from '../components/ui/DataTable.vue'
+import StatusBadge from '../components/ui/StatusBadge.vue'
 import { formatTime } from '../app/presentation'
 import { api } from '../api'
 
@@ -85,9 +86,11 @@ const diffTargetId = ref('')
 const diffResult = ref(null)
 const diffLoading = ref(false)
 const diffError = ref('')
-const diffMode = ref('')
+const diffMode = ref('focus')
 const diffStatus = ref('')
 const diffQuery = ref('')
+const diffDomain = ref('')
+const diffImpact = ref('')
 const comparisonLookup = ref('')
 const comparisonOptions = ref([])
 const comparisonLoading = ref(false)
@@ -118,12 +121,13 @@ function fmtValue(value) {
 function domainOf(factKey) {
   const prefix = String(factKey || '').split('.')[0]
   if (prefix === 'mem' || prefix === 'device') return 'cpu'
-  return prefix || 'other'
+  if (['filesystem', 'disk', 'mount'].includes(prefix)) return 'storage'
+  return DOMAINS.some(domain => domain.key === prefix) ? prefix : 'other'
 }
 
 function domainLabel(key) {
   const hit = DOMAINS.find((item) => item.key === key)
-  return hit ? hit.label : key
+  return hit ? hit.label : '其他'
 }
 
 function factStatusClass(status) {
@@ -350,18 +354,18 @@ const diffRows = computed(() => {
   if (!diffResult.value) return []
   const map = (items, category) => (items || []).map((item) => ({ ...item, _category: category }))
   return [
+    ...map(diffResult.value.changed, 'changed'),
+    ...map(diffResult.value.unknown, 'unknown'),
     ...map(diffResult.value.added, 'added'),
     ...map(diffResult.value.removed, 'removed'),
-    ...map(diffResult.value.changed, 'changed'),
-    ...map(diffResult.value.unknown, 'unknown')
-  ]
+    ...map(diffResult.value.unchanged_critical, 'unchanged'),
+  ].sort((left, right) => Number(right.critical) - Number(left.critical))
 })
 
 const diffCategories = {
-  added: '新增',
-  removed: '缺失（目标不存在）',
-  changed: '变更',
-  unknown: '无法判定'
+  added: { label: '新增', status: 'RISK' }, removed: { label: '目标报告缺项', status: 'RISK' },
+  changed: { label: '值已变化', status: 'RISK' }, unknown: { label: '无法判定', status: 'UNVERIFIED' },
+  unchanged: { label: '实测一致', status: 'STABLE' },
 }
 
 const diffStatusOptions = computed(() => {
@@ -374,32 +378,25 @@ const diffStatusOptions = computed(() => {
   return Array.from(set).sort()
 })
 
-function diffBaseValue(row) {
-  if (row._category === 'added' || row._category === 'unknown') return '—'
-  if (row._category === 'changed') return row.base_value
-  return row.value
-}
-
-function diffTargetValue(row) {
-  if (row._category === 'removed' || row._category === 'unknown') return '—'
-  return row.value
+function diffValue(row, side) {
+  if (side === 'base' && row._category === 'added') return '基准报告无此项'
+  if (side === 'target' && row._category === 'removed') return '目标报告无此项'
+  const value = side === 'base' && row._category !== 'removed' ? row.base_value : row.value
+  return value == null ? '无实测值' : fmtValue(value)
 }
 
 function isMissingRow(row) {
-  if (row._category === 'removed') return true
-  const status = row.status || row.target_status || row.base_status
-  return Boolean(status) && status !== 'COLLECTED'
-}
-
-function isRiskRow(row) {
-  return row._category === 'changed' || row._category === 'unknown'
+  return ['removed', 'unknown'].includes(row._category) || [row.base_evidence?.status, row.target_evidence?.status]
+    .some(status => status && status !== 'COLLECTED')
 }
 
 const filteredDiffRows = computed(() => {
   const query = diffQuery.value.trim().toLowerCase()
   return diffRows.value.filter((row) => {
+    if (diffMode.value === 'focus' && !row.critical && !['changed', 'unknown'].includes(row._category)) return false
     if (diffMode.value === 'missing' && !isMissingRow(row)) return false
-    if (diffMode.value === 'risk' && !isRiskRow(row)) return false
+    if (diffDomain.value && domainOf(row.fact_key) !== diffDomain.value) return false
+    if (diffImpact.value && row.critical !== (diffImpact.value === 'critical')) return false
     if (diffStatus.value) {
       const statuses = [row.status, row.base_status, row.target_status].filter(Boolean)
       if (!statuses.includes(diffStatus.value)) return false
@@ -651,21 +648,21 @@ watch([snapshotQuery, snapshotPage], () => {
         <label for="comparison-lookup">查找比较快照</label><input id="comparison-lookup" v-model="comparisonLookup" maxlength="160" placeholder="主机别名、快照 ID 或报告 ID" />
         <button type="submit" :disabled="comparisonLoading">搜索候选</button>
       </form>
-      <div class="row" style="margin-bottom: 8px">
-        <label for="snapshot-diff-base">基准快照</label>
+      <div class="comparison-selection">
+        <div class="diff-field"><label for="snapshot-diff-base">基准快照</label>
         <select id="snapshot-diff-base" v-model="diffBaseId">
           <option value="">选择基准快照</option>
           <option v-for="s in comparisonOptions" :key="`base-${s.id}`" :value="String(s.id)">
-            #{{ s.id }} · {{ s.anonymous_host_alias }} · {{ s.collected_at }}
+            #{{ s.id }} · {{ s.anonymous_host_alias }} · {{ formatTime(s.collected_at) }}
           </option>
-        </select>
-        <label for="snapshot-diff-target">目标快照</label>
+        </select></div>
+        <div class="diff-field"><label for="snapshot-diff-target">目标快照</label>
         <select id="snapshot-diff-target" v-model="diffTargetId">
           <option value="">选择目标快照</option>
           <option v-for="s in comparisonOptions" :key="`target-${s.id}`" :value="String(s.id)">
-            #{{ s.id }} · {{ s.anonymous_host_alias }} · {{ s.collected_at }}
+            #{{ s.id }} · {{ s.anonymous_host_alias }} · {{ formatTime(s.collected_at) }}
           </option>
-        </select>
+        </select></div>
         <button class="primary" :disabled="diffLoading || comparisonLoading" @click="runDiff">
           {{ diffLoading ? '比较中…' : '比较' }}
         </button>
@@ -673,8 +670,10 @@ watch([snapshotQuery, snapshotPage], () => {
       <p v-if="diffError" style="color: var(--fail)">{{ diffError }}</p>
       <template v-if="diffResult">
         <p>
-          基准 #{{ diffResult.base_snapshot_id }} → 目标 #{{ diffResult.target_snapshot_id }}
-          <span class="muted">（{{ diffResult.base_collected_at }} → {{ diffResult.target_collected_at }}）</span>
+          <RouterLink :to="{ name: 'environment-detail', params: { projectId, snapshotId: diffResult.base_snapshot_id } }">基准 #{{ diffResult.base_snapshot_id }}</RouterLink>
+          <span class="muted"> {{ formatTime(diffResult.base_collected_at) }} → </span>
+          <RouterLink :to="{ name: 'environment-detail', params: { projectId, snapshotId: diffResult.target_snapshot_id } }">目标 #{{ diffResult.target_snapshot_id }}</RouterLink>
+          <span class="muted"> {{ formatTime(diffResult.target_collected_at) }}</span>
         </p>
         <div class="grid" style="margin-bottom: 12px">
           <div class="kpi"><span class="muted">新增</span><b>{{ diffResult.summary.added }}</b></div>
@@ -683,39 +682,49 @@ watch([snapshotQuery, snapshotPage], () => {
           <div class="kpi"><span class="muted">无法判定</span><b>{{ diffResult.summary.unknown }}</b></div>
           <div class="kpi"><span class="muted">未变</span><b>{{ diffResult.summary.unchanged }}</b></div>
         </div>
-        <div class="row" style="margin-bottom: 8px">
-          <select v-model="diffMode">
-            <option value="">全部条目</option>
-            <option value="missing">仅缺失/未成功采集</option>
-            <option value="risk">仅风险（变更/无法判定）</option>
-          </select>
-          <select v-model="diffStatus">
-            <option value="">全部状态</option>
-            <option v-for="s in diffStatusOptions" :key="s" :value="s">{{ s }}</option>
-          </select>
-          <input v-model="diffQuery" placeholder="按 fact_key / 主体 / 值搜索" style="width: 260px" />
-          <span class="muted">命中 {{ filteredDiffRows.length }} / {{ diffRows.length }}</span>
+        <div class="diff-filter-grid" aria-label="差异筛选">
+          <div class="diff-field"><label for="diff-mode">比较范围</label><select id="diff-mode" v-model="diffMode">
+            <option value="focus">变化、未知与关键事实</option><option value="">全部已列条目</option>
+            <option value="missing">缺失或未成功采集</option></select></div>
+          <div class="diff-field"><label for="diff-domain">领域</label><select id="diff-domain" v-model="diffDomain">
+            <option value="">全部领域</option><option v-for="domain in DOMAINS" :key="domain.key" :value="domain.key">{{ domain.label }}</option>
+            <option value="other">其他</option></select></div>
+          <div class="diff-field"><label for="diff-impact">影响</label><select id="diff-impact" v-model="diffImpact">
+            <option value="">全部</option><option value="critical">关键影响</option><option value="normal">一般影响</option></select></div>
+          <div class="diff-field"><label for="diff-status">采集状态</label><select id="diff-status" v-model="diffStatus">
+            <option value="">全部状态</option><option v-for="s in diffStatusOptions" :key="s" :value="s">{{ s }}</option></select></div>
+          <div class="diff-field"><label for="diff-search">搜索事实</label><input id="diff-search" v-model="diffQuery" placeholder="事实键、主体或值" /></div>
         </div>
-        <div style="overflow-x: auto; max-height: 480px">
-          <table>
-            <tr><th>类别</th><th>事实键</th><th>主体</th><th>基准值</th><th>目标值</th><th>状态</th><th>说明</th></tr>
-            <tr v-for="(row, index) in filteredDiffRows" :key="`${row._category}-${row.fact_key}-${row.subject_id}-${index}`">
-              <td>{{ diffCategories[row._category] }}</td>
-              <td>{{ row.fact_key }}</td>
-              <td class="muted">{{ row.subject_id || 'host' }}</td>
-              <td style="word-break: break-all">{{ fmtValue(diffBaseValue(row)) }}</td>
-              <td style="word-break: break-all">{{ fmtValue(diffTargetValue(row)) }}</td>
-              <td class="muted">
-                <span v-if="row.status">{{ row.status }}</span>
-                <span v-else>{{ row.base_status || '—' }} → {{ row.target_status || '—' }}</span>
-              </td>
-              <td class="muted">{{ row.reason || '' }}</td>
-            </tr>
-          </table>
-        </div>
-        <p v-if="!filteredDiffRows.length" class="muted">当前筛选条件下无差异条目</p>
+        <p class="muted" role="status">命中 {{ filteredDiffRows.length }} / {{ diffRows.length }}</p>
+        <DataTable v-if="filteredDiffRows.length" class="diff-table" label="快照差异明细">
+          <thead><tr><th scope="col">字段</th><th scope="col">基准值</th><th scope="col">目标值</th><th scope="col">状态</th><th scope="col">影响</th><th scope="col">证据</th></tr></thead>
+          <tbody><tr v-for="row in filteredDiffRows" :key="`${row.scope}-${row.subject_id}-${row.fact_key}`">
+            <th scope="row"><code>{{ row.fact_key }}</code><div class="muted">{{ row.subject_id || '主机' }}</div></th>
+            <td>{{ diffValue(row, 'base') }}</td><td>{{ diffValue(row, 'target') }}</td>
+            <td><StatusBadge :status="diffCategories[row._category].status" :label="diffCategories[row._category].label" /></td>
+            <td>{{ row.critical ? '关键影响' : '一般影响' }}</td>
+            <td><details><summary>原始证据</summary>
+              <div v-if="row.reason">{{ row.reason }}</div>
+              <div v-if="row.base_evidence">基准 {{ row.base_evidence.status }} · {{ row.base_evidence.reference || row.base_evidence.source || '来源未记录' }}</div>
+              <div v-if="row.target_evidence">目标 {{ row.target_evidence.status }} · {{ row.target_evidence.reference || row.target_evidence.source || '来源未记录' }}</div>
+            </details></td>
+          </tr></tbody>
+        </DataTable>
+        <StatePanel v-else title="当前筛选下没有差异条目" />
       </template>
       <p v-else-if="!diffLoading" class="muted">选择两个快照后点击比较；未采集事实不会被当作相同。</p>
     </div>
   </div>
 </template>
+
+<style scoped>
+.comparison-selection { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: var(--space-3); }
+.diff-field, .diff-filter-grid { display: grid; min-width: 0; gap: var(--space-2); }
+.diff-field :is(input, select) { min-width: 0; width: 100%; }
+.diff-filter-grid { grid-template-columns: repeat(auto-fit, minmax(min(156px, 100%), 1fr)); }
+.diff-table { max-height: 31rem; }
+.diff-table td, .diff-table th { overflow-wrap: anywhere; }
+.diff-table td:nth-child(-n+3) { min-width: 100px; }
+.diff-table summary { white-space: nowrap; cursor: pointer; }
+@media (max-width: 600px) { .comparison-selection { grid-template-columns: minmax(0, 1fr); } }
+</style>
