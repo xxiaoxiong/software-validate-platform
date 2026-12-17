@@ -42,6 +42,7 @@ from app.sandbox.service import (
     _ssh_connector,  # noqa: PLC2701 - 复用同一连接策略
     allocate_preview_relay_port,
     allocate_relay_port,
+    finish_preview_relay,
     sandbox_to_dict,
     snapshot_sandbox,
 )
@@ -437,6 +438,8 @@ def create_sandbox_endpoint(
             raise ApiError("NOT_FOUND", "复现计划不存在", status_code=404)
         if plan.state != "CONFIRMED":
             raise ApiError("PLAN_NOT_CONFIRMED", "复现计划未确认，不能创建沙箱", status_code=409)
+        if ((plan.plan.get("image") or {}).get("match") or {}).get("grade") == "MISMATCH":
+            raise ApiError("PLAN_IMAGE_OS_MISMATCH", "镜像实测操作系统与目标不匹配，请准备目标系统镜像并重新规划", status_code=409)
         if plan.os_image_id and plan.os_image_id != image.id:
             raise ApiError("PLAN_IMAGE_MISMATCH", "镜像与已确认计划不符", status_code=409)
         if plan.plan.get("backend") and plan.plan["backend"] != template.backend:
@@ -968,13 +971,14 @@ def list_previews(project_id: int, user: CurrentUser, session: DbSession, sandbo
     if sandbox_id:
         stmt = stmt.where(PreviewSession.sandbox_id == sandbox_id)
     rows = session.scalars(stmt.order_by(PreviewSession.created_at.desc())).all()
+    now = utcnow()
     return [
         {
             "id": p.id,
             "sandbox_id": p.sandbox_id,
             "port": p.port,
             "relay_port": p.relay_port,
-            "state": p.state,
+            "state": "EXPIRED" if p.state == "ACTIVE" and p.expires_at and p.expires_at <= now else p.state,
             "expires_at": p.expires_at.isoformat() if p.expires_at else None,
             "created_at": p.created_at.isoformat() if p.created_at else None,
         }
@@ -985,21 +989,20 @@ def list_previews(project_id: int, user: CurrentUser, session: DbSession, sandbo
 @router.delete("/projects/{project_id}/preview-sessions/{preview_id}", status_code=204)
 def revoke_preview(project_id: int, preview_id: str, user: CurrentUser, session: DbSession) -> Response:
     ensure_project_access(session, user, project_id, "delivery")
-    preview = session.get(PreviewSession, preview_id)
+    preview = session.get(PreviewSession, preview_id, with_for_update=True)
     if preview is None or preview.project_id != project_id:
         raise ApiError("NOT_FOUND", "预览会话不存在", status_code=404)
-    preview.state = "REVOKED"
+    if preview.state in {"REVOKED", "EXPIRED"}:
+        return Response(status_code=204)
+    preview.state = "REVOKING"
     preview.revoked_at = utcnow()
-    sandbox = session.get(Sandbox, preview.sandbox_id)
-    if sandbox is not None and sandbox.node_id:
-        node = session.get(ExecutionNode, sandbox.node_id)
-        if node is not None and preview.relay_port:
-            try:
-                from app.sandbox.agent_client import HostAgentClient
-
-                HostAgentClient(node).remove_relays(sandbox.domain_name, [preview.relay_port])
-            except Exception:
-                pass
     record_audit(session, action="preview.revoke", user=user, project_id=project_id, object_type="preview_session", object_id=preview.id)
     session.commit()
+    preview = session.get(PreviewSession, preview_id, with_for_update=True, populate_existing=True)
+    if preview and preview.state == "REVOKING":
+        try:
+            finish_preview_relay(session, preview)
+        except ApiError:
+            return Response(status_code=202)
+        session.commit()
     return Response(status_code=204)

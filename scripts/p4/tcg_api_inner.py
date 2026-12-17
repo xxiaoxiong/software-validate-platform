@@ -58,6 +58,9 @@ snap = client.post(p+"environment-reports/import", files={"file": ("arm.json", P
                    data={"host_alias": "offline-arm"}).raise_for_status().json()
 prod = post(p+"products", name="ARM offline application")
 ver = post(p+f"products/{prod['id']}/versions", version="1.0")
+checklist = post(p+f"product-versions/{ver['id']}/acceptance-checklists", items=[
+    {"id": "http", "title": "诊断样例访问", "procedure": "打开实际 Guest 服务并写入一次，重新读取。",
+     "expected": "HTTP 200 且持久化计数一致。"}])
 contract = post(p+f"product-versions/{ver['id']}/contracts", rules=[
     {"id": "ARM-ARCH", "fact_key": "cpu.arch", "operator": "eq", "expected": "aarch64", "fidelity": "EXACT", "severity": "blocker"}])
 post(p+f"contracts/{contract['id']}/publish")
@@ -101,6 +104,7 @@ try:
     detail = client.get(p+f"deployment-runs/{run['deployment_run']['id']}").raise_for_status().json()
     save("deployment", detail)
     assert detail["state"] == "SUCCEEDED"
+    assert detail["checklist"]["id"] == checklist["id"] and detail["result"]["diagnostic_mode"] is True
     grant = post(url+"/preview-sessions", port=18080)
     target = grant["url"].replace("http://127.0.0.1:8089/", "http://gateway:8089/")
     with httpx.Client(timeout=40, trust_env=False) as preview:
@@ -111,7 +115,17 @@ try:
         client.delete(p+f"preview-sessions/{grant['id']}").raise_for_status()
         assert preview.get(target).status_code == 403
         save("preview", {"http": page.status_code, "count": count, "revoked": 403})
+    run_path = p + f"deployment-runs/{detail['id']}"
+    observed = post(run_path + "/acceptance", items=[{"item": "http", "status": "PASS", "note": f"HTTP 200，实际 Guest 保存计数 {count}。"}])
+    assert observed["coverage"]["completed_count"] == observed["coverage"]["required_count"] == 1
+    rejected = client.post(run_path + "/acceptance", json={"sign": True})
+    assert rejected.status_code == 409 and rejected.json()["error_code"] == "ACCEPTANCE_NOT_SIGNABLE"
+    archived = post(run_path + "/reports")
+    assert archived["verdict"] == "INCOMPLETE"
+    save("report-gate", {"signature_status": rejected.status_code, "signature_code": rejected.json()["error_code"],
+                         "completed": 1, "report_id": archived["report_id"], "verdict": archived["verdict"], "sha256": archived["sha256"]})
     checks = {"create_running": box["state"] == "RUNNING", "reproduction": box["repro_status"] == "DEGRADED",
+              "diagnostic_cannot_sign_or_pass": rejected.status_code == 409 and archived["verdict"] == "INCOMPLETE",
               "http": page.status_code == 200, "write": count > 0}
     for action, state in (("stop", "STOPPED"), ("start", "RUNNING"), ("reset", "RUNNING")):
         wait(post(url+"/"+action)["job_id"])

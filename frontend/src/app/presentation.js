@@ -1,8 +1,9 @@
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+const secondFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
 
-export function formatTime(value) {
+export function formatTime(value, { includeSeconds = false } = {}) {
   const time = value ? new Date(value) : null
-  return time && Number.isFinite(time.getTime()) ? timeFormat.format(time) : '—'
+  return time && Number.isFinite(time.getTime()) ? (includeSeconds ? secondFormat : timeFormat).format(time) : '—'
 }
 
 const jobTypes = {
@@ -10,6 +11,7 @@ const jobTypes = {
   'sandbox.delete': '删除沙箱', 'sandbox.reset': '重置沙箱', 'sandbox.snapshot': '创建快照',
   'deployment.execute': '执行部署', 'deployment.checks': '运行检查', 'report.generate': '生成报告',
   'image.validate': '系统镜像实测', 'node.reconcile': '执行节点对账', 'sandbox.reap': '清理过期沙箱',
+  'sandbox.guest_collect': '采集 Guest 事实', 'sandbox.environment_config': '应用环境配置',
 }
 
 export function jobLabel(type) {

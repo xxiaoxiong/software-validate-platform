@@ -64,7 +64,8 @@ def probe_image(payload: dict, job: Job) -> dict:
             if snapshot and snapshot.sandbox_id == guest.id:
                 facts = session.scalars(select(EnvironmentFact).where(
                     EnvironmentFact.snapshot_id == snapshot.id, EnvironmentFact.scope == "host",
-                    EnvironmentFact.status == "COLLECTED", EnvironmentFact.fact_key.in_(("cpu.arch", "os.id", "os.kernel_release")),
+                    EnvironmentFact.status == "COLLECTED",
+                    EnvironmentFact.fact_key.in_(("cpu.arch", "os.id", "os.version_id", "os.kernel_release")),
                 ))
                 details = {fact.fact_key: fact.value for fact in facts}
             if normalize_arch(str(details.get("cpu.arch", ""))) != arch or not details.get("os.kernel_release"):

@@ -14,10 +14,12 @@
 - 客户环境导入和筛选、产品版本与制品、可视化配方、发布契约及验收清单。浏览器操作由实际接口完成。
 - PostgreSQL 验证任务和历史尝试、资产与摘要绑定、任务 ID 联合事务保存。报告按版本归档，验收人来自登录身份，必测项与签名固定。
 - 实际 Guest PTY、一次性终端票据、分块浏览器 SHA-256、分片续传、Guest 配置与多节点的同节点能力匹配。Chrome 完成文件上传与下载、独立源预览、连续两次停止与启动、重置和删除。[沙箱工作区实测](../../artifacts/v2/test-evidence/browser-guest.json)
-- Chrome 在不同 KVM Guest 对原生和 Docker 离线样例完成实机部署、应用验证、固定清单签验和报告下载。两份报告为 `PASS_IN_SCOPE`。另一原生样例先真实失败，再用相同制品的新配方重新部署成功，保留失败版本及未签验报告。[测试证据](TEST_EVIDENCE.md)
+- Chrome 在不同 KVM Guest 对原生和 Docker 离线样例完成实机部署、应用验证、固定清单签验和报告下载。两份报告为 `PASS_IN_SCOPE`。同一原生部署的三个版次依次保留实际预览失败、只完成一项必测、完整签验，历史摘要逐一核对。另一原生样例失败后用相同制品的新配方重新部署，保留先前失败版本。[测试证据](TEST_EVIDENCE.md)
 - 1 GiB、5 GiB 实测浏览器断点续传、流式下载和 Guest SFTP 往返，SHA-256 一致。并发 1、2、4 的 KVM 沙箱均实际启动并清理，节点按 8 vCPU 配额拒绝超额请求。[测试证据](TEST_EVIDENCE.md)
-- 真实 Agent 重启、Worker 强制退出和数据库断开均在独立栈复测。实际安装取消与超时均确认 Guest 进程已停止，并标记剩余副作用待人工恢复。连续两小时完成 76 次 KVM 创建、运行与清理循环。[故障](../../artifacts/v2/test-evidence/recovery-faults.json) · [安装任务](../../artifacts/v2/test-evidence/managed-deployment.json) · [长稳](../../artifacts/v2/test-evidence/v2-soak-1797406867126.json)
+- 真实 Agent 重启、Worker 强制退出、数据库断开、SSH 断连及测试盘空间耗尽均在独立栈复测。实际安装取消与超时均确认 Guest 进程已停止，并标记剩余副作用待人工恢复。覆盖盘清理失败时保留配额，成功重试再释放。连续两小时完成 76 次 KVM 创建、运行与清理循环。[故障与稳定性](TEST_EVIDENCE.md)
 - 当前 92 项后端测试通过，Go 检查和前端构建通过。[本轮检查](../../artifacts/v2/test-evidence/lifecycle-ci.log) · [运行说明](USER_GUIDE.md) · [视觉审查](VISUAL_REVIEW.md) · [验收索引](../../artifacts/v2/acceptance-index.json)
+- 独立 ARM64 TCG 实测应用访问、持久写入和清理。即使完成已固定的必测清单，诊断部署仍禁止签验，实际报告为 `INCOMPLETE`。[诊断和报告门禁](../../artifacts/v2/test-evidence/arm64-tcg-report/report-gate.json)
+- Ubuntu 22.04 和 24.04 的离线部署、备份恢复、重启及 Chrome 验收各通过 29 项。Linux AMD64 从清洁源码构建两种采集器、Agent 和前端通过。[22.04](../../artifacts/v2/test-evidence/clean-linux-a61-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-a61-noble/result.json) · [源码构建](../../artifacts/v2/test-evidence/linux-source-build-retry.log)
 
 ## 启动及回退
 

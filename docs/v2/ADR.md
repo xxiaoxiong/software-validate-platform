@@ -1,5 +1,11 @@
 # 第二轮架构决策
 
+## 历史敏感文件的处置范围
+
+`backend/.env` 曾含数据库连接和 JWT 密钥配置项。`var/storage/keys/sandbox-147/id_ed25519` 为旧沙箱密钥路径。历史的 `var/logs` 及 `var/storage/evidence` 另有运行日志和环境报告。当前提交范围中已查不到这些路径，测试凭据和证据按项目忽略规则保存在本机。[脱敏核查](../../artifacts/v2/test-evidence/git-history-audit.json)
+
+需要管理员核对使用范围与有效性。如仍在使用，按登记的数据库账号、JWT 签发密钥和沙箱 SSH 授权逐项轮换或撤销，并核对远端、备份及代理中的历史副本。仓库历史处置由仓库管理员统一授权，避免影响仍在使用的克隆和部署。
+
 ## V2-01 路由与渐进类型迁移
 
 保留 Vue 3、Vite、FastAPI、PostgreSQL、Worker 和 Agent。Vue Router history 路由使用现有 Nginx 回退。路由变更取消上一工作区读取，组件按路径重新挂载，已提交写操作以服务端任务为准。新语义组件与状态助手使用 TypeScript，旧业务页面随流程重构逐步迁移。vue-tsc 目前检查 TS 与 Vue 文件的可解析性，现有普通 JS 业务尚未达到全部严格类型覆盖。

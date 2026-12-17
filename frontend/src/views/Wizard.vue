@@ -45,9 +45,15 @@ const pendingOperation = ref(null)
 const terminalJobs = new Set(['SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED', 'NEEDS_MANUAL_RECOVERY'])
 
 const snapshots = ref([])
+const snapshotsBusy = ref(false)
+const snapshotFilters = ref({ input: '', q: '', page: 1, total: 0, size: 20 })
 const products = ref([])
 const versions = ref([])
 const artifacts = ref([])
+const retainedArtifact = ref(null)
+const artifactLoading = ref(false)
+const artifactFilters = ref({ input: '', q: '', page: 1, total: 0, size: 20 })
+let artifactRequest = 0
 const recipes = ref([])
 const contracts = ref([])
 const templates = ref([])
@@ -66,6 +72,12 @@ const sel = ref({
 })
 
 const snapshotDetail = ref(null)
+const retainedSnapshot = ref(null)
+const snapshotOptions = computed(() => {
+  const current = retainedSnapshot.value
+  if (current?.id === sel.value.snapshotId && !snapshots.value.some(row => row.id === current.id)) return [current, ...snapshots.value]
+  return snapshots.value
+})
 const compatRun = ref(null)
 const plan = ref(null)
 const confirmNote = ref('')
@@ -82,9 +94,11 @@ const factRows = computed(() => {
   for (const fact of facts) byKey[fact.fact_key] = fact
   return KEY_FACT_KEYS.map((key) => ({ key, fact: byKey[key] || null }))
 })
-const versionArtifacts = computed(() =>
-  artifacts.value.filter((a) => !a.product_version_id || a.product_version_id === Number(sel.value.versionId))
-)
+const versionArtifacts = computed(() => {
+  const current = retainedArtifact.value
+  if (current?.id === sel.value.artifactId && !artifacts.value.some(row => row.id === current.id)) return [current, ...artifacts.value]
+  return artifacts.value
+})
 const selectedTemplate = computed(
   () => templates.value.find((t) => t.id === Number(sel.value.templateId)) || null
 )
@@ -184,6 +198,7 @@ function clearDerived(stage = 'analysis') {
 }
 
 function snapshotChanged() {
+  retainedSnapshot.value = snapshots.value.find(row => row.id === sel.value.snapshotId) || retainedSnapshot.value
   snapshotDetail.value = null
   clearDerived()
 }
@@ -234,11 +249,9 @@ async function loadLists() {
   loading.value = true
   error.value = ''
   try {
-    const snap = await api.snapshots(props.projectId)
-    snapshots.value = snap.items || snap
+    await loadSnapshots(snapshotFilters.value.page)
     products.value = await api.products(props.projectId)
-    const arts = await api.artifacts(props.projectId)
-    artifacts.value = arts.items || arts
+    if (sel.value.versionId) await loadVersionArtifacts(artifactFilters.value.page)
     templates.value = await api.templates(props.projectId)
     images.value = await api.images(props.projectId)
   } catch (e) {
@@ -248,12 +261,69 @@ async function loadLists() {
   }
 }
 
+async function loadSnapshots(page) {
+  if (snapshotsBusy.value) return
+  snapshotsBusy.value = true
+  try {
+    const filters = snapshotFilters.value
+    const data = await api.snapshots(props.projectId, { page, page_size: filters.size, q: filters.q, origin: 'customer' })
+    snapshots.value = data.items
+    Object.assign(filters, { page: data.page, total: data.total })
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    snapshotsBusy.value = false
+  }
+}
+
+function searchSnapshots() {
+  if (snapshotsBusy.value) return
+  error.value = ''
+  snapshotFilters.value.q = snapshotFilters.value.input.trim()
+  loadSnapshots(1)
+}
+
+async function loadVersionArtifacts(page) {
+  const versionId = Number(sel.value.versionId)
+  if (!versionId) return
+  const requestId = ++artifactRequest
+  artifactLoading.value = true
+  const filters = artifactFilters.value
+  try {
+    const data = await api.artifacts(props.projectId, { versionId, page, page_size: filters.size, q: filters.q })
+    if (requestId !== artifactRequest) return
+    artifacts.value = data.items
+    Object.assign(filters, { page: data.page, total: data.total })
+  } catch (failure) {
+    if (requestId === artifactRequest) error.value = failure.message
+  } finally {
+    if (requestId === artifactRequest) artifactLoading.value = false
+  }
+}
+
+function resetArtifactSelection() {
+  artifactRequest++
+  artifacts.value = []
+  retainedArtifact.value = null
+  artifactLoading.value = false
+  Object.assign(artifactFilters.value, { input: '', q: '', page: 1, total: 0 })
+  sel.value.artifactId = ''
+}
+
+function searchArtifacts() {
+  if (artifactLoading.value) return
+  error.value = ''
+  artifactFilters.value.q = artifactFilters.value.input.trim()
+  loadVersionArtifacts(1)
+}
+
 async function openSnapshot() {
   error.value = ''
   notice.value = ''
   if (!sel.value.snapshotId) return
   try {
     snapshotDetail.value = await api.snapshot(props.projectId, Number(sel.value.snapshotId))
+    retainedSnapshot.value = snapshotDetail.value
     notice.value = `已加载快照 #${snapshotDetail.value.id}`
     persist()
   } catch (e) {
@@ -266,13 +336,13 @@ async function onProductChange() {
   recipes.value = []
   contracts.value = []
   sel.value.versionId = ''
-  sel.value.artifactId = ''
+  resetArtifactSelection()
   sel.value.recipeId = ''
   sel.value.contractId = ''
   clearDerived()
   if (!sel.value.productId) return persist()
   try {
-    const product = await api.product(props.projectId, Number(sel.value.productId))
+    const product = await api.product(props.projectId, Number(sel.value.productId), { includeArtifacts: false })
     if (sel.value.productId === product.id) versions.value = product.versions || []
   } catch (e) {
     error.value = e.message
@@ -285,13 +355,13 @@ async function onVersionChange() {
   contracts.value = []
   sel.value.recipeId = ''
   sel.value.contractId = ''
-  sel.value.artifactId = ''
+  resetArtifactSelection()
   clearDerived()
   if (!sel.value.versionId) return persist()
   try {
     const versionId = Number(sel.value.versionId)
     const [nextContracts, nextRecipes] = await Promise.all([
-      api.contracts(props.projectId, versionId), api.recipes(props.projectId, versionId)
+      api.contracts(props.projectId, versionId), api.recipes(props.projectId, versionId), loadVersionArtifacts(1),
     ])
     if (versionId !== Number(sel.value.versionId)) return
     contracts.value = nextContracts
@@ -548,7 +618,10 @@ async function restore() {
     attempt.value = task.value.current_attempt
     if (!attempt.value) {
       const snapshot = Number(route.query.snapshot)
-      if (snapshot) sel.value.snapshotId = snapshot
+      if (snapshot) {
+        sel.value.snapshotId = snapshot
+        if (!snapshots.value.some(row => row.id === snapshot)) retainedSnapshot.value = await api.snapshot(props.projectId, snapshot)
+      }
       return
     }
     const current = attempt.value
@@ -557,17 +630,23 @@ async function restore() {
       versionId: binding.product_version_id, artifactId: binding.artifact_id,
       contractId: binding.contract_version_id, recipeId: binding.recipe_id })
     const loaded = await Promise.all([
-      api.product(props.projectId, binding.product_id), api.contracts(props.projectId, binding.product_version_id),
+      api.product(props.projectId, binding.product_id, { includeArtifacts: false }), api.contracts(props.projectId, binding.product_version_id),
       api.recipes(props.projectId, binding.product_version_id), api.snapshot(props.projectId, binding.snapshot_id),
       current.compatibility_run_id ? api.compatRun(props.projectId, current.compatibility_run_id) : null,
       current.plan_id ? api.plan(props.projectId, current.plan_id) : null,
       current.sandbox_id ? api.sandbox(props.projectId, current.sandbox_id) : null,
       current.deployment_run_id ? api.deploymentRun(props.projectId, current.deployment_run_id) : null,
       current.report_id ? api.report(props.projectId, current.report_id) : null,
+      api.artifact(props.projectId, binding.artifact_id).catch(failure => {
+        if (failure.status === 404) return null
+        throw failure
+      }), loadVersionArtifacts(1),
     ])
     versions.value = loaded[0].versions || []
     ;[contracts.value, recipes.value, snapshotDetail.value, compatRun.value, plan.value,
       sandbox.value, deployRun.value] = loaded.slice(1, 8)
+    retainedSnapshot.value = snapshotDetail.value
+    retainedArtifact.value = loaded[9]
     if (sandbox.value) sel.value.templateId = sandbox.value.template_id
     if (loaded[8]) {
       const report = loaded[8]
@@ -636,17 +715,27 @@ onMounted(async () => {
     <div v-if="activeStep === 1" class="card">
       <h3>1. 选择客户环境快照</h3>
       <p class="muted">快照来自真实采集报告导入，兼容性预检与复现计划都基于该快照的目标事实。</p>
+      <form class="row" @submit.prevent="searchSnapshots">
+        <input v-model="snapshotFilters.input" aria-label="查找客户快照" placeholder="快照编号或主机别名" maxlength="160" />
+        <button :disabled="snapshotsBusy">搜索快照</button>
+        <span class="muted" aria-live="polite">{{ snapshotsBusy ? '正在搜索' : `共 ${snapshotFilters.total} 条客户快照` }}</span>
+      </form>
       <div class="row">
         <select v-model.number="sel.snapshotId" aria-label="客户环境快照" :disabled="Boolean(busy || pendingOperation)" @change="snapshotChanged">
           <option value="">请选择快照</option>
-          <option v-for="s in snapshots" :key="s.id" :value="s.id">
+          <option v-for="s in snapshotOptions" :key="s.id" :value="s.id">
             #{{ s.id }} · {{ s.anonymous_host_alias }} · {{ factValue(s, 'os.id') }} {{ factValue(s, 'os.version_id') }} · {{ factValue(s, 'cpu.arch') }} · {{ s.collected_at }}
           </option>
         </select>
         <button :disabled="!sel.snapshotId" @click="openSnapshot">加载快照事实</button>
         <button :disabled="!snapshotDetail" @click="go(2)">下一步：产品与制品</button>
       </div>
-      <p v-if="!snapshots.length" class="muted">暂无环境快照，请先在“客户环境”导入真实采集报告。</p>
+      <div v-if="snapshotFilters.total > snapshotFilters.size" class="row" aria-label="客户快照分页">
+        <button :disabled="snapshotsBusy || snapshotFilters.page === 1" @click="loadSnapshots(snapshotFilters.page - 1)">上一页快照</button>
+        <span class="muted">第 {{ snapshotFilters.page }} 页</span>
+        <button :disabled="snapshotsBusy || snapshotFilters.page * snapshotFilters.size >= snapshotFilters.total" @click="loadSnapshots(snapshotFilters.page + 1)">下一页快照</button>
+      </div>
+      <p v-if="!snapshotsBusy && !snapshots.length" class="muted">{{ snapshotFilters.q ? '没有匹配的客户快照。' : '暂无环境快照，请先在“客户环境”导入真实采集报告。' }}</p>
       <div v-if="snapshotDetail">
         <h4>关键事实</h4>
         <div style="overflow-x: auto">
@@ -678,7 +767,8 @@ onMounted(async () => {
           <option value="">选择版本</option>
           <option v-for="v in versions" :key="v.id" :value="v.id">{{ v.version }}</option>
         </select>
-        <select v-model.number="sel.artifactId" aria-label="软件制品" :disabled="!sel.versionId || Boolean(busy || pendingOperation)" @change="clearDerived()">
+        <select v-model.number="sel.artifactId" aria-label="软件制品" :disabled="!sel.versionId || artifactLoading || Boolean(busy || pendingOperation)"
+          @change="retainedArtifact = artifacts.find(a => a.id === sel.artifactId) || retainedArtifact; clearDerived()">
           <option value="">选择制品</option>
           <option v-for="a in versionArtifacts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.kind }} · {{ a.arch }}</option>
         </select>
@@ -687,6 +777,15 @@ onMounted(async () => {
           <option v-for="r in recipes" :key="r.id" :value="r.id">{{ r.name }} · {{ r.mode }} · v{{ r.version }}</option>
         </select>
       </div>
+      <form v-if="sel.versionId" class="row" @submit.prevent="searchArtifacts">
+        <input v-model="artifactFilters.input" aria-label="查找软件制品" placeholder="制品名称或编号" maxlength="160" />
+        <button :disabled="artifactLoading">搜索制品</button>
+        <span class="muted" aria-live="polite">{{ artifactLoading ? '正在搜索' : `共 ${artifactFilters.total} 个版本制品` }}</span>
+        <template v-if="artifactFilters.total > artifactFilters.size">
+          <button type="button" :disabled="artifactLoading || artifactFilters.page === 1" @click="loadVersionArtifacts(artifactFilters.page - 1)">上一页制品</button>
+          <button type="button" :disabled="artifactLoading || artifactFilters.page * artifactFilters.size >= artifactFilters.total" @click="loadVersionArtifacts(artifactFilters.page + 1)">下一页制品</button>
+        </template>
+      </form>
       <div class="row" style="margin-top: 8px">
         <span class="muted">已发布契约</span>
         <select v-model.number="sel.contractId" aria-label="已发布契约" :disabled="Boolean(busy || pendingOperation)" @change="clearDerived()">
@@ -774,16 +873,25 @@ onMounted(async () => {
             <tr>
               <td>目标操作系统</td>
               <td>{{ (((plan.plan || {}).target_os || {}).id) }} {{ (((plan.plan || {}).target_os || {}).version_id) }}</td>
-              <td class="muted">来自客户快照 os.id / os.version_id</td>
+              <td class="muted">目标内核 <code>{{ plan.plan?.target_os?.kernel_release || '未采集' }}</code></td>
             </tr>
             <tr>
               <td>系统镜像</td>
               <td>{{ ((plan.plan || {}).image || {}).name || '无可用镜像' }}</td>
               <td class="muted">
                 <template v-if="(plan.plan || {}).image">
-                  架构 {{ ((plan.plan || {}).image).arch }} · 已实测验证 {{ ((plan.plan || {}).image).verified ? '是' : '否' }} ·
+                  架构 {{ ((plan.plan || {}).image).arch }} · 已登记验证 {{ ((plan.plan || {}).image).verified ? '是' : '否' }} ·
                   节点已登记 {{ ((plan.plan || {}).image).registered_on_node === null ? '未上报' : (((plan.plan || {}).image).registered_on_node ? '是' : '否') }}
                 </template>
+              </td>
+            </tr>
+            <tr v-if="plan.plan?.image?.match">
+              <td>镜像匹配</td>
+              <td>{{ { EXACT: '系统和内核实测匹配', APPROXIMATE: '内核有差异', MISMATCH: '系统不匹配', UNVERIFIED: '精确性待复核' }[plan.plan.image.match.grade] }}</td>
+              <td class="muted">
+                实测 {{ plan.plan.image.match.measured.id || '未知' }} {{ plan.plan.image.match.measured.version_id }} ·
+                <code>{{ plan.plan.image.match.measured.kernel_release || '内核未知' }}</code>
+                <template v-if="plan.plan.image.match.verified_node_id"> · 节点 #{{ plan.plan.image.match.verified_node_id }}</template>
               </td>
             </tr>
             <tr>

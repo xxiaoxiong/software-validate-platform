@@ -381,15 +381,13 @@ def trigger_reap(user: CurrentUser, session: DbSession) -> dict:
 
 
 @router.get("/preview/authorize")
-def preview_authorize(session: DbSession, token: str = "", x_preview_token: str = Header(default="")) -> Response:
+def preview_authorize(session: DbSession, x_preview_token: str = Header(default="")) -> Response:
     """Nginx auth_request 子请求：校验预览令牌并返回上游 relay 地址。"""
     settings = get_settings()
-    preview = session.scalar(select(PreviewSession).where(PreviewSession.token_hash == token_hash(x_preview_token or token)))
+    preview = session.scalar(select(PreviewSession).where(PreviewSession.token_hash == token_hash(x_preview_token)))
     if preview is None or preview.state != "ACTIVE":
         raise ApiError("PREVIEW_DENIED", "预览链接无效或已撤销", status_code=403)
     if preview.expires_at and preview.expires_at < utcnow():
-        preview.state = "EXPIRED"
-        session.commit()
         raise ApiError("PREVIEW_EXPIRED", "预览链接已过期", status_code=403)
     sandbox = session.get(Sandbox, preview.sandbox_id)
     if sandbox is None or sandbox.state != "RUNNING":

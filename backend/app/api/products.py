@@ -107,7 +107,7 @@ def create_product(project_id: int, payload: ProductCreate, user: CurrentUser, s
 
 
 @router.get("/projects/{project_id}/products/{product_id}")
-def get_product(project_id: int, product_id: int, user: CurrentUser, session: DbSession) -> dict:
+def get_product(project_id: int, product_id: int, user: CurrentUser, session: DbSession, include_artifacts: bool = True) -> dict:
     ensure_project_access(session, user, project_id)
     product = session.get(Product, product_id)
     if product is None or product.project_id != project_id:
@@ -115,10 +115,9 @@ def get_product(project_id: int, product_id: int, user: CurrentUser, session: Db
     versions = session.scalars(
         select(ProductVersion).where(ProductVersion.product_id == product_id).order_by(ProductVersion.id)
     ).all()
-    version_ids = [v.id for v in versions] or [-1]
-    artifacts = session.scalars(
-        select(Artifact).where(Artifact.product_version_id.in_(version_ids)).order_by(Artifact.id.desc())
-    ).all()
+    artifacts = session.scalars(select(Artifact).where(
+        Artifact.project_id == project_id, Artifact.product_version_id.in_([v.id for v in versions]),
+    ).order_by(Artifact.id.desc())).all() if include_artifacts and versions else []
     return {
         "id": product.id,
         "name": product.name,
@@ -379,13 +378,23 @@ def artifact_to_dict(artifact: Artifact | None) -> dict:
 
 @router.get("/projects/{project_id}/artifacts")
 def list_artifacts(
-    project_id: int, user: CurrentUser, session: DbSession, page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=200)
+    project_id: int, user: CurrentUser, session: DbSession, page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=200), version_id: int | None = Query(default=None, gt=0),
+    q: str = Query(default="", max_length=160),
 ) -> dict:
     ensure_project_access(session, user, project_id)
-    total = session.scalar(select(func.count(Artifact.id)).where(Artifact.project_id == project_id)) or 0
+    conditions = [Artifact.project_id == project_id]
+    if version_id is not None:
+        conditions.append(Artifact.product_version_id == version_id)
+    term = q.strip().removeprefix("#")
+    if term.isascii() and term.isdecimal() and len(term) <= 18:
+        conditions.append(Artifact.id == int(term))
+    elif term:
+        conditions.append(Artifact.name.icontains(term, autoescape=True))
+    total = session.scalar(select(func.count(Artifact.id)).where(*conditions)) or 0
     rows = session.scalars(
         select(Artifact)
-        .where(Artifact.project_id == project_id)
+        .where(*conditions)
         .order_by(Artifact.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)

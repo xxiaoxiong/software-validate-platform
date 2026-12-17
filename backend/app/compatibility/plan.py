@@ -94,7 +94,8 @@ def _node_capabilities(nodes: list[ExecutionNode]) -> dict[str, Any]:
 
 
 def _pick_image(
-    session: Session, project_id: int, arch: str, os_id: str, os_version: str, allowed_images: list[str] | None = None
+    session: Session, project_id: int, arch: str, target: dict[str, str],
+    allowed_images: list[str] | None = None, node_id: int | None = None,
 ) -> tuple[OSImage | None, bool | None]:
     """选择系统镜像；第二个返回值表示该镜像是否已登记在节点（None 表示节点未上报允许清单）。"""
     rows = session.scalars(
@@ -103,14 +104,7 @@ def _pick_image(
         )
     ).all()
     candidates = [img for img in rows if normalize_arch(img.arch) == normalize_arch(arch)]
-    if os_id:
-        exact = [img for img in candidates if os_id in (img.os_version or "").lower() or os_id in (img.name or "").lower()]
-        if exact:
-            candidates = exact + [img for img in candidates if img not in exact]
-    candidates.sort(key=lambda img: (
-        not img.verified, not _image_matches_os(img, os_id),
-        bool(os_version) and not (img.os_version or "").startswith(os_version), img.id
-    ))
+    candidates.sort(key=lambda image: _image_rank(image, target, node_id))
     if not candidates:
         return None, None
     if allowed_images:
@@ -127,11 +121,47 @@ def _baseline_rank(name: str) -> int:
 
 
 def _image_matches_os(image: OSImage, os_id: str) -> bool:
-    """登记镜像是否属于目标 OS；镜像只按架构筛选会把 Ubuntu 镜像套到 CentOS 目标上。"""
     probe = os_id.strip().lower()
     if not probe:
         return True
-    return probe in (image.name or "").lower() or probe in (image.os_version or "").lower()
+    measured_os = _measured_image_facts(image).get("os.id")
+    if measured_os:
+        return str(measured_os).lower() == probe
+    name = f"{image.name or ''} {image.os_version or ''}".lower()
+    return re.search(rf"(?<![a-z0-9]){re.escape(probe)}(?![a-z0-9])", name) is not None
+
+
+def _measured_image_facts(image: OSImage) -> dict[str, Any]:
+    proof = image.verification or {}
+    if image.verified and proof.get("method") == "agent_boot" and proof.get("actual_sha256") == image.sha256:
+        return proof.get("guest_facts") or {}
+    return {}
+
+
+def _image_match(image: OSImage, target: dict[str, str], node_id: int | None) -> dict[str, Any]:
+    proof = image.verification or {}
+    measured = _measured_image_facts(image)
+    observed = {key: str(measured.get(f"os.{key}") or "") for key in target}
+    release_mismatch = bool(target["version_id"] and observed["version_id"] and target["version_id"] != observed["version_id"])
+    if not _image_matches_os(image, target["id"]) or release_mismatch:
+        grade = "MISMATCH"
+    elif all(target.values()) and target == observed and node_id is not None and proof.get("node_id") == node_id:
+        grade = "EXACT"
+    elif observed["kernel_release"] and target["kernel_release"] and observed["kernel_release"] != target["kernel_release"]:
+        grade = "APPROXIMATE"
+    else:
+        grade = "UNVERIFIED"
+    return {"grade": grade, "target": target, "measured": observed,
+            "verified_node_id": proof.get("node_id") if measured else None, "release_mismatch": release_mismatch}
+
+
+def _image_rank(image: OSImage, target: dict[str, str], node_id: int | None) -> tuple:
+    match = _image_match(image, target, node_id)
+    declared_version = (image.os_version or "").strip()
+    wanted = target["version_id"]
+    declared_match = not wanted or declared_version == wanted or declared_version.startswith(f"{wanted}.")
+    return (match["grade"] == "MISMATCH", not image.verified, match["grade"] != "EXACT",
+            not declared_match, match["grade"] == "APPROXIMATE", image.id)
 
 
 def _node_backend(node: ExecutionNode, arch: str) -> str:
@@ -147,7 +177,7 @@ def _node_backend(node: ExecutionNode, arch: str) -> str:
     return ""
 
 
-def _node_routes(session, nodes, project_id, arch, os_id, os_version, required_baseline):
+def _node_routes(session, nodes, project_id, arch, target, required_baseline):
     """Pair each node with a bootable image and CPU capability reported by that same node."""
     routes = []
     for node in nodes:
@@ -155,11 +185,12 @@ def _node_routes(session, nodes, project_id, arch, os_id, os_version, required_b
         if not backend:
             continue
         capabilities = node.capabilities or {}
-        image, registered = _pick_image(session, project_id, arch, os_id, os_version, capabilities.get("allowed_images"))
+        image, registered = _pick_image(session, project_id, arch, target, capabilities.get("allowed_images"), node.id)
         baseline = resolve_cpu_baseline(arch, required_baseline, capabilities.get("allowed_cpu_baselines", []))
-        feasible = bool(image and image.verified and registered and _image_matches_os(image, os_id) and baseline["exact"] is not False)
-        routes.append((node, backend, image, registered, baseline, feasible))
-    return sorted(routes, key=lambda row: (not row[5], row[1] != "kvm", row[0].id))
+        grade = _image_match(image, target, node.id)["grade"] if image else "UNVERIFIED"
+        feasible = bool(image and image.verified and registered and grade != "MISMATCH" and baseline["exact"] is not False)
+        routes.append((node, backend, image, registered, baseline, feasible, grade))
+    return sorted(routes, key=lambda row: (not row[5], row[1] != "kvm", row[6] != "EXACT", row[0].id))
 
 
 def resolve_cpu_baseline(arch: str, required: str | None, allowed: list[str]) -> dict[str, Any]:
@@ -310,19 +341,21 @@ def build_plan(
     os_version_fact = _key_fact(facts, "os.version_id")
     os_id = str(os_id_fact.value) if os_id_fact and os_id_fact.status == "COLLECTED" else ""
     os_version = str(os_version_fact.value) if os_version_fact and os_version_fact.status == "COLLECTED" else ""
+    target_os = {"id": os_id, "version_id": os_version,
+                 "kernel_release": str(_measured(_key_fact(facts, "os.kernel_release")) or "")}
 
     nodes = list(session.scalars(select(ExecutionNode).where(ExecutionNode.enabled.is_(True))).all())
     caps = _node_capabilities(nodes)
     image, image_on_node = _pick_image(
-        session, project_id, target_arch, os_id, os_version, caps["allowed_images"]
+        session, project_id, target_arch, target_os, caps["allowed_images"]
     )
     flags = _key_fact(facts, "cpu.flags")
     visible_flags = flags.value if flags and isinstance(flags.value, list) else []
     required_baseline = detect_baseline(target_arch, visible_flags) if target_arch else None
-    candidates = _node_routes(session, nodes, project_id, target_arch, os_id, os_version, required_baseline)
+    candidates = _node_routes(session, nodes, project_id, target_arch, target_os, required_baseline)
     selected = candidates[0] if candidates else None
     if selected:
-        node, backend, image, image_on_node, baseline_info, feasible = selected
+        node, backend, image, image_on_node, baseline_info, feasible, _ = selected
         route = "L2" if backend == "kvm" else "L3"
         route_reason = "同架构 KVM 运行真实内核" if route == "L2" else "授权隔离节点可进行跨架构 TCG 诊断"
         node_caps = node.capabilities or {}
@@ -390,6 +423,7 @@ def build_plan(
         deviations.append({"id": "CPU_BASELINE", "severity": "warn", "message": baseline_info["reason"]})
 
     image_os_match = _image_matches_os(image, os_id) if image else None
+    image_match = _image_match(image, target_os, selected[0].id if selected else None) if image else None
     if not image:
         blocking.append("NO_OS_IMAGE")
     elif image_on_node is False:
@@ -412,6 +446,15 @@ def build_plan(
                 "message": f"目标 OS 为 {os_id}，但已登记镜像 {image.name} 与之不匹配；不得用其他发行版镜像冒充目标环境",
             }
         )
+    if image_match and image_match["release_mismatch"]:
+        blocking.append("OS_IMAGE_RELEASE_MISMATCH")
+        measured_version = image_match["measured"]["version_id"]
+        deviations.append({"id": "OS_IMAGE_RELEASE", "severity": "blocker",
+                           "message": f"目标系统版本 {os_version}，镜像实测版本 {measured_version}。请准备该版本的合规镜像。"})
+    if image_match and image_match["grade"] in {"APPROXIMATE", "UNVERIFIED"}:
+        deviations.append({"id": "OS_IMAGE_FIDELITY", "severity": "warn", "message":
+                           "镜像实测内核与目标有差异，启动后必须按契约重新核验。" if image_match["grade"] == "APPROXIMATE"
+                           else "缺少该节点上同时匹配目标系统版本与内核的实测，镜像精确性需要复核。"})
     if route == "L4":
         blocking.append("NO_EXECUTION_BACKEND")
 
@@ -420,7 +463,7 @@ def build_plan(
         "route_reason": route_reason,
         "backend": backend,
         "target_arch": target_arch,
-        "target_os": {"id": os_id, "version_id": os_version},
+        "target_os": target_os,
         "cpu": cpu_config,
         "image": (
             {
@@ -432,6 +475,7 @@ def build_plan(
                 "sha256": image.sha256,
                 "registered_on_node": image_on_node,
                 "os_match": image_os_match,
+                "match": image_match,
             }
             if image
             else None
@@ -444,7 +488,7 @@ def build_plan(
         "node_capabilities": caps,
         "selected_node_id": selected[0].id if selected else None,
         "compatible_node_ids": [
-            candidate.id for candidate, mode, node_image, _, _, fits in candidates
+            candidate.id for candidate, mode, node_image, _, _, fits, _ in candidates
             if fits and mode == backend and node_image is not None and image is not None and node_image.id == image.id
         ],
         "environment_spec": build_environment_spec(facts),

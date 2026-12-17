@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import os
+import logging
 import re
 import secrets
 import shlex
+import time
 import uuid
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -43,6 +45,7 @@ RELAY_PORT_MIN = 22000
 RELAY_PORT_MAX = 22199
 # Agent 自身维护的内部域（例如预览/中继用 VM），不对应平台沙箱，不能算作孤儿域。
 INTERNAL_DOMAIN_SANDBOX_IDS = {"relay"}
+logger = logging.getLogger("app.sandbox")
 
 
 def _settings():
@@ -56,7 +59,7 @@ def allocate_relay_port(session: Session, *, exclude_sandbox_id: int | None = No
             select(Sandbox.ssh_port).where(Sandbox.state.notin_(("DELETED",)))
         ).all()
     )
-    used.update(session.scalars(select(PreviewSession.relay_port).where(PreviewSession.state == "ACTIVE")))
+    used.update(session.scalars(select(PreviewSession.relay_port).where(PreviewSession.state.in_(("ACTIVE", "REVOKING")))))
     if exclude_sandbox_id is not None:
         used.discard(
             session.scalar(select(Sandbox.ssh_port).where(Sandbox.id == exclude_sandbox_id)) or 0
@@ -76,7 +79,7 @@ def allocate_preview_relay_port(session: Session, *, exclude_preview_id: str | N
     used |= set(
         session.scalars(
             select(PreviewSession.relay_port).where(
-                PreviewSession.state == "ACTIVE", PreviewSession.relay_port > 0
+                PreviewSession.state.in_(("ACTIVE", "REVOKING")), PreviewSession.relay_port > 0
             )
         ).all()
     )
@@ -256,7 +259,10 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
             )
         plan = session.get(ReproductionPlan, sandbox.plan_id) if sandbox.plan_id else None
         if plan is not None:
-            planned_sha = str(((plan.plan or {}).get("image") or {}).get("sha256") or "")
+            planned_image = (plan.plan or {}).get("image") or {}
+            if (planned_image.get("match") or {}).get("grade") == "MISMATCH":
+                raise ApiError("PLAN_IMAGE_OS_MISMATCH", "镜像实测操作系统与目标不匹配，请重新规划", status_code=409)
+            planned_sha = str(planned_image.get("sha256") or "")
             if planned_sha and planned_sha != image.sha256:
                 raise ApiError("PLAN_IMAGE_CHANGED", "镜像摘要已变化，需要重新生成并确认复现计划", status_code=409)
             target_arch = normalize_arch(str((plan.plan or {}).get("target_arch") or ""))
@@ -1216,13 +1222,47 @@ def _revoke_sessions(session: Session, sandbox_id: int) -> None:
     for preview in session.scalars(
         select(PreviewSession).where(PreviewSession.sandbox_id == sandbox_id, PreviewSession.state == "ACTIVE")
     ):
-        preview.state = "REVOKED"
+        preview.state = "REVOKING"
         preview.revoked_at = utcnow()
     for term in session.scalars(select(TerminalSession).where(
         TerminalSession.sandbox_id == sandbox_id, TerminalSession.state == "ACTIVE"
     )):
         term.state = "CLOSED"
         term.closed_at = utcnow()
+
+
+def finish_preview_relay(session: Session, preview: PreviewSession) -> None:
+    sandbox = session.get(Sandbox, preview.sandbox_id)
+    if sandbox and sandbox.cleanup_status != "DONE" and preview.relay_port:
+        node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
+        if not node or not sandbox.domain_name:
+            raise ApiError("PREVIEW_CLEANUP_PENDING", "暂时无法确认预览端口释放", status_code=502)
+        HostAgentClient(node).remove_relays(sandbox.domain_name, [preview.relay_port], timeout=5)
+    preview.state = "REVOKED" if preview.revoked_at else "EXPIRED"
+
+
+def reap_preview_relays() -> None:
+    now = utcnow()
+    with SessionLocal() as session:
+        pending = session.scalars(select(PreviewSession.id).where(or_(
+            PreviewSession.state == "REVOKING",
+            and_(PreviewSession.state == "ACTIVE", PreviewSession.expires_at <= now),
+        )).order_by(PreviewSession.updated_at).limit(20)).all()
+    deadline = time.monotonic() + 12
+    for preview_id in pending:
+        if time.monotonic() >= deadline:
+            break
+        with SessionLocal() as db:
+            preview = db.get(PreviewSession, preview_id, with_for_update=True)
+            if preview is None or preview.state not in {"ACTIVE", "REVOKING"}:
+                continue
+            try:
+                finish_preview_relay(db, preview)
+            except ApiError as error:
+                preview.state = "REVOKING"
+                preview.updated_at = utcnow()
+                logger.warning("preview.cleanup_pending", extra={"sandbox_id": preview.sandbox_id, "error_code": error.error_code})
+            db.commit()
 
 
 def stop_sandbox(sandbox_id: int, *, force: bool = False) -> dict[str, Any]:
@@ -1329,6 +1369,10 @@ def delete_sandbox(sandbox_id: int) -> dict[str, Any]:
                 select(Reservation).where(Reservation.sandbox_id == sandbox_id, Reservation.state == "RESERVED")
             ):
                 reservation.state = "RELEASED"
+            for preview in session.scalars(select(PreviewSession).where(
+                PreviewSession.sandbox_id == sandbox_id, PreviewSession.state == "REVOKING",
+            )):
+                preview.state = "REVOKED" if preview.revoked_at else "EXPIRED"
             sandbox.state = "DELETED"
             sandbox.cleanup_status = "DONE"
             sandbox.ip_address = ""
@@ -1354,6 +1398,7 @@ def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
         for d in actual.get("domains", [])
         if d.get("name") and str(d.get("sandbox_id") or "") not in INTERNAL_DOMAIN_SANDBOX_IDS
     }
+    names.difference_update(report.get("missing") or [])
     db_sandboxes = session.scalars(
         select(Sandbox).where(Sandbox.node_id == node.id, Sandbox.state.in_(("RUNNING", "STOPPED", "CREATING")))
     ).all()
@@ -1368,8 +1413,9 @@ def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
         }
     )
     for sandbox in db_sandboxes:
-        if sandbox.domain_name in missing and sandbox.state == "RUNNING":
+        if sandbox.domain_name in missing and sandbox.state in {"RUNNING", "STOPPED"}:
             sandbox.state = "ERROR"
+            sandbox.cleanup_status = "PENDING"
             detail = dict(sandbox.detail or {})
             detail["reconcile"] = "域在节点上不存在"
             sandbox.detail = detail
@@ -1404,6 +1450,7 @@ def reap_expired(session: Session) -> dict[str, Any]:
             results.append({"sandbox_id": sandbox_id, "result": "DELETED"})
         except Exception as exc:
             results.append({"sandbox_id": sandbox_id, "result": "FAILED", "error": str(exc)})
+    reap_preview_relays()
     return {"processed": len(targets), "results": results}
 
 

@@ -43,7 +43,7 @@
 |R2-11|IN_PROGRESS|实际通过浏览器发布、修订与保留配方。执行身份、secret 引用和全离线配置待补|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |R2-12|IN_PROGRESS|已建立不可变清单与操作端，部署签验需完成实际闭环|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 |R2-13|IN_PROGRESS|服务端验证任务及历史尝试列表已经实现，分页、筛选与重新登录恢复未全覆盖|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
-|R2-14|IN_PROGRESS|快照入口和发布版本选择实跑，阻断与候选提示、历史发起仍可完善|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
+|R2-14|IN_PROGRESS|快照入口与发布选择已实测，支持按项目搜索旧客户快照、按产品版本筛选与分页制品及历史任务恢复。所有阻断与候选提示仍需扩测|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json) · [browser-binding.json](../../artifacts/v2/test-evidence/browser-binding.json)|
 |R2-15|IN_PROGRESS|保留真实预检结果，视觉优先级与全部判定分支待复查|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R2-16|IN_PROGRESS|同节点约束、镜像摘要、候选节点与配置显示，节点或模板切换待补验证|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
 |R2-17|IN_PROGRESS|实际创建、事务存 job ID、刷新恢复以及任务中心已测；多种异常和重试待补|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
@@ -51,7 +51,7 @@
 |R2-19|IN_PROGRESS|检查重跑、实际比对与漂移仍需完整浏览器复测|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R2-20|IN_PROGRESS|实测预览读写与刷新，签验流程接入固定清单；以最新原生脚本为准|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R2-21|IN_PROGRESS|报告详情、阶段、差异、下载摘要。新任务报告生成与签验需完整复测|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
-|R2-22|IN_PROGRESS|验证选择更新生成新尝试，拒绝旧绑定。尚缺全并发回归|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
+|R2-22|IN_PROGRESS|Chrome 更换快照、制品、配方和契约后生成新尝试，保留原计划，直接 API 拒绝旧尝试和错误资产绑定。尚缺全并发回归|[browser-binding.json](../../artifacts/v2/test-evidence/browser-binding.json)|
 |R2-23|IN_PROGRESS|沙箱列表、搜索及真实创建经过浏览器验证，列表资源和任务信息未全|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
 |R2-24|PASS|沙箱独立路由、六个工作区、任务与操作记录；独立 KVM 由 Chrome 实际创建、连续停止/启动两次、重置和删除，刷新保留文件标签|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
 |R2-25|IN_PROGRESS|xterm、PTY、Ctrl+C、切页关闭与真实 Guest 命令已测，全屏及跨浏览器交互未全覆盖|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
@@ -77,7 +77,7 @@
 |R3-06|IN_PROGRESS|产品、配方、契约、节点登记与项目准备入口；配置能力与全场景未验证|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |R3-07|IN_PROGRESS|Chrome 触发真实 Ubuntu KVM 启动、文件摘要、SSH、实测快照及清理；多节点、镜像变化与 TCG 实测待补|[browser-image.json](../../artifacts/v2/test-evidence/browser-image.json)|
 |R3-08|IN_PROGRESS|新增业务签验、报告和成员能力检查，Chrome 实测四角色与全局角色上限。旧 API 全面迁移及对象级组合尚需补测|[browser-admin.json](../../artifacts/v2/test-evidence/browser-admin.json)|
-|R3-09|IN_PROGRESS|终端短票据、报告 Bearer 下载、部署 REST 事件及旧 SSE 请求头鉴权。还需专用下载票据、重放/撤销与全量权限回归|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json) · [final-frontend-ci.log](../../artifacts/v2/test-evidence/final-frontend-ci.log)|
+|R3-09|IN_PROGRESS|终端短票据、报告 Bearer 下载、部署 REST 事件及旧 SSE 请求头鉴权。实测终端票据重放拒绝，预览停用及到期均拒绝访问；还需专用下载与 SSE 票据及对象权能全矩阵|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json) · [preview-expiry.json](../../artifacts/v2/test-evidence/preview-expiry.json)|
 |R3-10|PASS|真实原生与 Docker 样例分别绑定不同的固定清单版本，集成测试核对未绑定的旧记录|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json) · [browser-docker.json](../../artifacts/v2/test-evidence/browser-docker.json) · [current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 |R3-11|IN_PROGRESS|真实双样例分别完成两项必测并签验。证据要求、选测跳过及失败状态仍需扩大浏览器覆盖|[browser-docker.json](../../artifacts/v2/test-evidence/browser-docker.json)|
 |R3-12|IN_PROGRESS|报告需清单、签名、复核、摘要与检查一致。全状态覆盖待扩展|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
@@ -87,10 +87,10 @@
 
 |任务|状态|进度、验证结果与缺项|本轮证据|
 |---|---|---|---|
-|R4-01|IN_PROGRESS|已识别镜像、CPU、数据盘、安全、运行库与复采路径，完整能力矩阵待补|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
+|R4-01|PASS|能力矩阵明确输入、测量、失败状态及可执行边界，真实验证记录覆盖可支持组合|[planned-profile.json](../../artifacts/v2/test-evidence/planned-profile.json) · [能力矩阵](SUPPORT_MATRIX.md)|
 |R4-02|IN_PROGRESS|版本化 SystemProfile 和实测三值。通用离线动作类型仍需拓展|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
 |R4-03|IN_PROGRESS|规划使用同节点且启动前重验，尚缺混合节点实际资源测试|—|
-|R4-04|IN_PROGRESS|镜像摘要及 OS 差异仍进门禁，完整内核精确匹配需要补齐|—|
+|R4-04|IN_PROGRESS|镜像以节点、摘要和实际采集为证。实测目标与镜像版本内核一致、同发行版内核近似、Ubuntu 24.04 目标缺匹配资产三种结果；受控更换内核待实现|[planned-profile.json](../../artifacts/v2/test-evidence/planned-profile.json)|
 |R4-05|TODO|离线依赖版本、许可和校验清单仍待建设|—|
 |R4-06|IN_PROGRESS|真实 Guest 时区与 vm.swappiness 配置及重启复核通过，未覆盖所有环境适配器|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
 |R4-07|IN_PROGRESS|实际客户事实样本生成的计划保存时区及 sysctl 配置前后测量，失败样例留有命令退出码；v2/v3 CPU 可见与执行分别采集。其他配置类型需补|[planned-profile.json](../../artifacts/v2/test-evidence/planned-profile.json) · [cpu-baselines.json](../../artifacts/v2/test-evidence/cpu-baselines.json)|
@@ -122,19 +122,19 @@
 |R6-04|IN_PROGRESS|1 GiB 与 5 GiB 实测浏览器续传、平台下载与 Guest 往返，摘要一致并清理 Guest。隔离复测的进程内存、文件缓存和磁盘峰值仍待补|[browser-transfer-5gib.json](../../artifacts/v2/test-evidence/browser-transfer-5gib.json) · [guest-transfer-5gib.json](../../artifacts/v2/test-evidence/guest-transfer-5gib.json)|
 |R6-05|IN_PROGRESS|复用既有 claim、lease、fencing，本轮完整外部副作用审计未完成|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 |R6-06|IN_PROGRESS|安装步骤使用独立运行 ID 和 systemd 单元，真实取消和超时确认进程终止，副作用保留人工恢复；真实 Worker 丢失的安装步骤未重放，待补旧步骤恢复核验操作|[managed-deployment.json](../../artifacts/v2/test-evidence/managed-deployment.json) · [recovery-faults.json](../../artifacts/v2/test-evidence/recovery-faults.json)|
-|R6-07|IN_PROGRESS|实际 Agent 重启、Worker kill、数据库故障、取消、超时、配额与 Guest 清理有证据；其余 SSH、启动中断、测试盘空间耗尽、清理失败继续验证|[recovery-faults.json](../../artifacts/v2/test-evidence/recovery-faults.json) · [managed-deployment.json](../../artifacts/v2/test-evidence/managed-deployment.json)|
-|R6-08|IN_PROGRESS|终端会话释放、临时 Guest 清理有记录，长期对账和失败队列待验|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
-|R6-09|IN_PROGRESS|真实 PTY、一次性短票据、Ctrl+C、尺寸与切页验证；重放、过期、节流持续测试待补|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
-|R6-10|IN_PROGRESS|保留历史凭据风险记录，审查本轮新增内容后再定结论|—|
+|R6-07|IN_PROGRESS|实际 Agent 重启、Worker 强制退出、数据库断开、SSH 中断、取消、超时、配额、测试盘 ENOSPC 与覆盖盘删除故障已测。启动时平台中断与浏览器退出组合仍需扩大覆盖|[恢复](../../artifacts/v2/test-evidence/recovery-faults.json) · [SSH](../../artifacts/v2/test-evidence/recovery-ssh.json) · [ENOSPC](../../artifacts/v2/test-evidence/recovery-enospc.json) · [清理失败](../../artifacts/v2/test-evidence/recovery-cleanup.json)|
+|R6-08|IN_PROGRESS|终端会话释放有证据。覆盖盘删除失败保留 Agent 记录和配额，修复后重试释放。测试盘空间耗尽后覆盖盘、域、网络及中继均复核清理。定期对账的完整异常覆盖待补|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json) · [recovery-cleanup.json](../../artifacts/v2/test-evidence/recovery-cleanup.json) · [recovery-enospc.json](../../artifacts/v2/test-evidence/recovery-enospc.json)|
+|R6-09|IN_PROGRESS|真实 PTY、票据重放拒绝、同沙箱会话限额、Ctrl+C、尺寸与切页验证。长空闲到期和持续节流待测|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
+|R6-10|IN_PROGRESS|完成跟踪路径与配置项名核查，历史环境配置和沙箱私钥在当前源码已无跟踪。旧凭据有效性、吊销与外部历史副本由授权管理员复核|[git-history-audit.json](../../artifacts/v2/test-evidence/git-history-audit.json) · [处置记录](ADR.md)|
 |R6-11|IN_PROGRESS|保留现有类型化 Agent。最小权限部署与专项防御复测未完成|—|
 |R6-12|IN_PROGRESS|Guest 继续默认隔离，本轮完整授权/撤销/DNS/重启回归未做|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R6-13|IN_PROGRESS|独立无默认路由的外层 KVM 内完成 ARM64 TCG 真实诊断与清理，镜像使用已校验摘要；独立负向组合继续验证|[arm64-tcg/result.json](../../artifacts/v2/test-evidence/arm64-tcg/result.json)|
-|R6-14|IN_PROGRESS|真实独立源预览带来一次持久写入，其他代理行为及短票据专项未完整|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
+|R6-14|IN_PROGRESS|实际独立源预览持久写入，错端口显示不可达，撤销及真实 TTL 到期均拒绝访问。Agent 离线时端口等待清理，恢复后复用且旧链接仍返回 403。代理其余模式待复测|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json) · [preview-expiry.json](../../artifacts/v2/test-evidence/preview-expiry.json)|
 |R6-15|IN_PROGRESS|修复总览项目隔离与部分通用 JWT 暴露，权能全矩阵和遗留入口需专项复测|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 |R6-16|IN_PROGRESS|真实 KVM 1/2/4 均成功，墙钟约 36/62/129 秒，内存采样约 1682/2616/4469 MiB，实际超额拒绝。持续峰值采样与前端长列表专项待补|[concurrency/result.json](../../artifacts/v2/test-evidence/concurrency/result.json)|
 |R6-17|PASS|独立项目连续运行 7233.44 秒，实际创建、复采、运行与删除 76 个 KVM Guest，无欠清理节点域、覆盖盘或活动项目预留。过程采样包含 readiness、磁盘及节点资源|[初轮](../../artifacts/v2/test-evidence/kvm-soak.log) · [复测](../../artifacts/v2/test-evidence/v2-soak-1797406867126.json)|
 |R6-18|IN_PROGRESS|数据库真实停止时存活 200、就绪 503，恢复后就绪 200；隔离 Worker 强制退出后的任务状态实测保留。磁盘水位与指标采样待补|[recovery-faults.json](../../artifacts/v2/test-evidence/recovery-faults.json)|
-|R6-19|IN_PROGRESS|真实升级回滚 14 项通过，Ubuntu 22.04 和 24.04 干净 Guest 离线安装、恢复、重启及 Chrome 分别通过 29 项。发行清单已生成，正式目标物理节点和许可复核尚缺|[升级](../../artifacts/v2/test-evidence/upgrade/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-browser/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-noble/result.json)|
+|R6-19|IN_PROGRESS|真实升级回滚 14 项通过，a61fb2d539e4 发行包在 Ubuntu 22.04 和 24.04 干净 Guest 离线安装、恢复、重启及 Chrome 分别通过 29 项。发行清单已生成，正式目标物理节点、完整构建和许可复核尚缺|[升级](../../artifacts/v2/test-evidence/upgrade-a61fb2d539e4/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-a61-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-a61-noble/result.json)|
 |R6-20|IN_PROGRESS|本机 Ruff、pytest、Go 和前端检查通过；CI 远端和许可审查未全|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 
 ## R7
@@ -155,18 +155,18 @@
 |V2-04|PASS|Chrome 创建产品与版本，分片发布实际 nginx 制品并分析为 amd64，发布经编辑的契约、两个独立配方版本和必测验收清单|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |V2-05|PASS|Chrome 创建任务、固定版本、预检、生成和确认计划。独立 KVM Guest 完成复采，各 104 项事实，且制品、计划、部署和归档绑定一致|[workflow-evidence.json](../../artifacts/v2/test-evidence/workflow-evidence.json) · [browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |V2-06|PASS|Chrome 刷新、重新登录、双击、断网重试、项目切换通过。服务端同幂等键返回原任务，另一个项目无原列表记录|[browser-task-continuity.json](../../artifacts/v2/test-evidence/browser-task-continuity.json) · [browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
-|V2-07|IN_PROGRESS|新增数据库集成测试验证非法绑定与旧版本拒绝，浏览器尚需扩大覆盖|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
+|V2-07|PASS|Chrome 按编号找到旧快照，更换绑定后当前尝试不再有旧计划，历史仍可追溯；直接 API 对旧尝试和错误快照分别返回 409|[browser-binding.json](../../artifacts/v2/test-evidence/browser-binding.json)|
 |V2-08|PASS|真实样例从采集事实形成计划，参数应用、复采、重启保持和部署通过。无效时区应用失败并阻断部署|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json) · [planned-profile.json](../../artifacts/v2/test-evidence/planned-profile.json)|
 |V2-09|PASS|真实 KVM 的 v2 与 v3 Guest 分别实测 AVX2 不可执行、可执行。独立无默认出口 ARM64 TCG 以真实部署、应用持久写入、重启、重置和清理完成诊断，结论 DEGRADED|[cpu-baselines.json](../../artifacts/v2/test-evidence/cpu-baselines.json) · [arm64-tcg/result.json](../../artifacts/v2/test-evidence/arm64-tcg/result.json) · [arm64-tcg/outer-cleanup.json](../../artifacts/v2/test-evidence/arm64-tcg/outer-cleanup.json)|
 |V2-10|PASS|独立 KVM Guest 离线安装 Docker 并启动 Compose 样例，Chrome 访问、刷新、签验、报告摘要和清理均通过。公司包见 V2-18|[browser-docker.json](../../artifacts/v2/test-evidence/browser-docker.json)|
 |V2-11|PASS|独立 KVM Guest 原生样例完成自动检查、预览写入与刷新持久化、签验、报告摘要和清理。公司包见 V2-18|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |V2-12|PASS|Chrome 在真实 KVM 上完成 PTY、文件往返摘要、独立源预览与刷新、两轮停止启动、重置擦除、删除与域和覆盖盘无残留|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
-|V2-13|IN_PROGRESS|固定清单、伪造身份拒绝、缺测试项拒绝有数据库集成证据|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
-|V2-14|IN_PROGRESS|报告阶段视图及 HTML 真实摘要已验证，历史关联需扩展|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
+|V2-13|PASS|Chrome 和直接 API 拒绝缺项签验。实际 Guest 错端口访问失败，报告 FAILED。只记录一项通过时报告 INCOMPLETE，完整清单签验后才通过。实际 ARM64 诊断完成全部必测时仍拒绝签验，报告 INCOMPLETE|[原生签验](../../artifacts/v2/test-evidence/browser-validation.json) · [ARM64 诊断](../../artifacts/v2/test-evidence/arm64-tcg-report/report-gate.json)|
+|V2-14|PASS|原生真实报告保留失败、未完成、签验通过连续三个不可变版本，下载摘要逐一核对；关联任务、实际预检与复采可追溯。Chrome 进一步查看了阶段、差异、未知与关联证据|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json) · [browser-evidence-views.json](../../artifacts/v2/test-evidence/browser-evidence-views.json) · [workflow-evidence.json](../../artifacts/v2/test-evidence/workflow-evidence.json)|
 |V2-15|IN_PROGRESS|1 GiB 与 5 GiB 浏览器续传、流式下载、Guest 往返、摘要和清理完成；峰值测量仍需补|[browser-transfer-5gib.json](../../artifacts/v2/test-evidence/browser-transfer-5gib.json) · [guest-transfer-5gib.json](../../artifacts/v2/test-evidence/guest-transfer-5gib.json)|
-|V2-16|IN_PROGRESS|本轮实际 Worker、Agent、数据库故障及恢复、取消、超时和配额已测。SSH 断连及其余清理失败组合待实测|[recovery-faults.json](../../artifacts/v2/test-evidence/recovery-faults.json) · [managed-deployment.json](../../artifacts/v2/test-evidence/managed-deployment.json)|
+|V2-16|PASS|实际 Worker 强制退出、Agent/DB/SSH 故障、受控取消与超时、配额、覆盖盘删除错误及隔离盘 ENOSPC。没有重复执行，无法核验的副作用标为人工恢复。清理失败保持配额，重试清除后才释放|[恢复](../../artifacts/v2/test-evidence/recovery-faults.json) · [SSH](../../artifacts/v2/test-evidence/recovery-ssh.json) · [取消和超时](../../artifacts/v2/test-evidence/managed-deployment.json) · [清理](../../artifacts/v2/test-evidence/recovery-cleanup.json) · [ENOSPC](../../artifacts/v2/test-evidence/recovery-enospc.json) · [配额](../../artifacts/v2/test-evidence/concurrency/result.json)|
 |V2-17|IN_PROGRESS|Chrome 四角色、项目可见性及配额拒绝通过。完整网络与 Guest 文件路径权限矩阵待验|[browser-admin.json](../../artifacts/v2/test-evidence/browser-admin.json) · [workspace-ci.log](../../artifacts/v2/test-evidence/workspace-ci.log)|
 |V2-18|BLOCKED|缺合法国产目标系统、两类公司交付包和业务方签验|—|
-|V2-19|IN_PROGRESS|最新 a61fb2d539e4 在独立栈升级回滚 14 项通过。两种干净 Ubuntu Guest 分别以真实 Chrome 验收 29 项。公开依赖记录已生成，最新构建的干净安装、独立物理 Linux 节点与许可复核仍需完成|[升级](../../artifacts/v2/test-evidence/upgrade-a61fb2d539e4/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-browser/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-noble/result.json)|
+|V2-19|IN_PROGRESS|a61fb2d539e4 独立栈升级回滚 14 项通过，离线包经两种干净 Ubuntu Guest 分别验收 29 项。清洁 Linux AMD64 从源码构建通过，实际包依赖已清点，完整许可复核尚待确认|[升级](../../artifacts/v2/test-evidence/upgrade-a61fb2d539e4/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-a61-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-a61-noble/result.json) · [构建](../../artifacts/v2/test-evidence/linux-source-build-retry.log) · [清单](../../artifacts/v2/test-evidence/offline-inventory-a61-current.json)|
 
-V1 AT-01～AT-14 的历史索引仍在 artifacts/test-evidence。当前尚未完整按 V2 重新执行，详细分开统计。
+V1 AT-01～AT-14 的历史索引仍在 artifacts/test-evidence。当前批已实测离线采集、两个架构的 ELF、关键事实未验证、CPU、隔离 TCG、故障恢复、清理及干净 Linux 安装。详细状态按场景索引。[V2 与 V1 回归索引](../../artifacts/v2/acceptance-index.json)

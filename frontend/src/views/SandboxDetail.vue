@@ -306,7 +306,8 @@ async function revokePreview(preview) {
     delete next[preview.id]
     previewUrls.value = next
     previews.value = await api.previews(props.projectId, props.sandboxId)
-    notice.value = '预览已撤销'
+    notice.value = previews.value.find(item => item.id === preview.id)?.state === 'REVOKING'
+      ? '预览链接已停用，节点中继等待清理。' : '预览已撤销'
   } catch (e) {
     error.value = e.message
   }
@@ -484,10 +485,10 @@ onMounted(async () => {
         <table>
           <tr><th>类型</th><th>状态</th><th>开始</th><th>结束</th><th>错误</th></tr>
           <tr v-for="op in sandbox.operations" :key="op.operation_id">
-            <td>{{ op.op_type }}</td>
+            <td>{{ jobLabel(`sandbox.${op.op_type}`) }}</td>
             <td><StatusBadge :status="op.state" /></td>
-            <td class="muted">{{ formatTime(op.started_at) }}</td>
-            <td class="muted">{{ formatTime(op.finished_at) }}</td>
+            <td class="muted">{{ formatTime(op.started_at, { includeSeconds: true }) }}</td>
+            <td class="muted">{{ formatTime(op.finished_at, { includeSeconds: true }) }}</td>
             <td class="muted">{{ op.error }}</td>
           </tr>
         </table>
@@ -574,7 +575,7 @@ onMounted(async () => {
             <td class="muted">{{ p.id }}</td>
             <td>{{ p.port }}</td>
             <td>HTTP</td>
-            <td><StatusBadge :status="p.state" :label="{ ACTIVE: '可访问', REVOKED: '已撤销', EXPIRED: '已过期' }[p.state]" /></td>
+            <td><StatusBadge :status="p.state" :label="{ ACTIVE: '可访问', REVOKING: '中继待清理', REVOKED: '已撤销', EXPIRED: '已过期' }[p.state]" /></td>
             <td class="muted">{{ formatTime(p.expires_at) }}</td>
             <td>
               <template v-if="previewLink(p)">

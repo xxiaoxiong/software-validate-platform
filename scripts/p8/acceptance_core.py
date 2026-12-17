@@ -32,8 +32,9 @@ EVID.mkdir(parents=True, exist_ok=True)
 TIMELINE = EVID / "timeline.log"
 STAMP = time.strftime("%H%M%S")
 
-REPORT_AMD64 = ROOT / "artifacts/test-evidence/p0-collector/report-amd64.json"
+REPORT_AMD64 = Path(os.environ.get("VVP_REPORT_AMD64", ROOT / "artifacts/test-evidence/p0-collector/report-amd64.json")).resolve()
 REPORT_ARM64 = ROOT / "artifacts/test-evidence/p0-04-arm64-tcg/guest-environment-report.json"
+REPORT_REPEAT = Path(os.environ["VVP_REPORT_REPEAT"]).resolve() if "VVP_REPORT_REPEAT" in os.environ else None
 BIN_AMD64 = ROOT / "artifacts/bin/vvp-collector-linux-amd64"
 BIN_ARM64 = ROOT / "artifacts/bin/vvp-collector-linux-arm64"
 
@@ -151,6 +152,14 @@ def main() -> int:
         json.dumps(arch_change, ensure_ascii=False)[:300],
     )
     check("diff_separates_unknown", "unknown" in diff_data, str(list(diff_data.keys())))
+    if REPORT_REPEAT:
+        repeated = import_report(client, REPORT_REPEAT, f"p8-amd-{STAMP}")
+        repetition = client.post(f"{API}/projects/{PROJECT_ID}/environment-diffs", json={
+            "base_snapshot_id": snap_amd["id"], "target_snapshot_id": repeated["id"],
+        }).raise_for_status().json()
+        assert repeated["id"] != snap_amd["id"]
+        save("repeat-diff.json", {"first": snap_amd["id"], "second": repeated["id"], "comparison": repetition})
+        check("same_linux_two_offline_collections", bool(repetition["summary"]))
 
     log("=== 3) 真实二进制静态分析 ===")
     product = client.post(f"{API}/projects/{PROJECT_ID}/products", json={"name": f"p8-product-{STAMP}", "description": "P8 acceptance"}).json()
@@ -242,6 +251,17 @@ def main() -> int:
         str((run_block.get("summary") or {}).get("conclusion")),
     )
     check("compat_arm_on_arm_pass", (run_arm_ok.get("summary") or {}).get("conclusion") == "PASS", str((run_arm_ok.get("summary") or {}).get("conclusion")))
+    if REPORT_REPEAT:
+        unknown_key = next(item["fact_key"] for item in amd_detail["facts"] if item["fact_key"] == "os.cgroup_mode")
+        # Run a real rule against a fact scoped to a nonexistent application instead of modifying the collected report.
+        unknown_contract = client.post(f"{API}/projects/{PROJECT_ID}/product-versions/{version['id']}/contracts", json={"rules": [
+            {"id": "AT-UNMEASURED-CONTAINER", "fact_key": unknown_key, "scope": "container", "operator": "eq",
+             "expected": "v2", "fidelity": "EXACT", "severity": "blocker"},
+        ]}).raise_for_status().json()
+        client.post(f"{API}/projects/{PROJECT_ID}/contracts/{unknown_contract['id']}/publish").raise_for_status()
+        unknown_run = run_compat(snap_amd["id"], art_amd["id"], unknown_contract["id"])
+        save("compatibility-unmeasured.json", unknown_run)
+        check("required_unmeasured_fact_rejects_pass", unknown_run["summary"]["conclusion"] == "UNVERIFIED")
 
     passed = sum(1 for value in CHECKS.values() if value)
     total = len(CHECKS)

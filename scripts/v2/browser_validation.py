@@ -77,7 +77,7 @@ def main(mode):
             page.get_by_role("button", name="下一步：产品与制品").click()
             page.get_by_label("产品", exact=True).select_option(str(product_id))
             page.get_by_label("产品版本").select_option(str(version_id))
-            page.get_by_label("软件制品").select_option(str(sample["artifact_id"]))
+            page.get_by_label("软件制品", exact=True).select_option(str(sample["artifact_id"]))
             page.get_by_label("部署配方").select_option(str(sample["recipe_id"]))
             page.get_by_label("已发布契约").select_option(str(sample["contract_version_id"]))
             page.get_by_role("button", name="下一步：兼容性预检").click()
@@ -115,12 +115,49 @@ def main(mode):
             page.get_by_role("button", name="下一步：人工验收").click()
             expect(page.get_by_text("0/2 项必测", exact=False)).to_be_visible()
             expect(page.get_by_role("button", name="提交签验")).to_be_disabled()
+            deployed = client.get(scope + f"validation-tasks/{task_id}").raise_for_status().json()["current_attempt"]
+            run_id = deployed["deployment_run_id"]
+            acceptance_url = f"{scope}deployment-runs/{run_id}/acceptance"
+            rejected = client.post(acceptance_url, json={"sign": True})
+            assert rejected.status_code == 422 and rejected.json()["error_code"] == "ACCEPTANCE_INCOMPLETE"
+            evidence["checks"]["required_items_reject_direct_signature"] = True
+
+            def record_result(key, result, note):
+                page.get_by_label("验收项", exact=True).select_option(key)
+                page.get_by_label("实测结论").select_option(result)
+                page.get_by_label("实测备注").fill(note)
+                with page.expect_response(re.compile(r"/deployment-runs/\d+/acceptance$")) as reply:
+                    page.get_by_role("button", name="保存记录").click()
+                assert reply.value.status == 201
+
+            def generate_report(expected):
+                page.get_by_role("button", name="下一步：生成报告").click()
+                with page.expect_response(re.compile(r"/deployment-runs/\d+/reports$")) as reply:
+                    page.get_by_role("button", name="生成报告", exact=True).last.click()
+                assert reply.value.status == 201
+                data = reply.value.json()
+                assert data["verdict"] == expected
+                return {key: data[key] for key in ("report_id", "version", "verdict", "sha256")}
+
+            if native:
+                page.get_by_role("link", name="打开沙箱预览").click()
+                page.get_by_label("Guest 端口").fill("18081")
+                page.get_by_role("button", name="创建预览", exact=True).click()
+                broken = page.get_by_role("link", name="打开预览", exact=True).get_attribute("href")
+                response = page.request.get(broken, timeout=30000)
+                assert response.status == 502 and "无法连接 Guest 应用" in response.text()
+                page.goto(task_url)
+                page.get_by_role("navigation", name="验证操作步骤").get_by_role("button", name="人工验收").click()
+                record_result("page-load", "FAIL", "实际访问 18081 的预览返回 502，该端口没有样例服务。")
+                evidence["failed_revision"] = generate_report("FAILED")
+                page.get_by_role("navigation", name="验证操作步骤").get_by_role("button", name="人工验收").click()
+
             page.get_by_role("link", name="打开沙箱预览").click()
             page.wait_for_url(re.compile(r"/sandboxes/\d+\?panel=preview$"))
-            page.locator("input[type=number]").first.fill("18080" if native else "8080")
+            page.get_by_label("Guest 端口").fill("18080" if native else "8080")
             page.get_by_role("button", name="创建预览", exact=True).click()
             with page.expect_popup() as popup:
-                page.get_by_role("link", name="打开", exact=True).click()
+                page.get_by_role("link", name="打开预览", exact=True).click()
             app = popup.value
             if native:
                 expect(app.get_by_role("heading", name="Delivery check")).to_be_visible()
@@ -142,13 +179,12 @@ def main(mode):
             page.goto(task_url)
             page.get_by_role("navigation", name="验证操作步骤").get_by_role("button", name="人工验收").click()
             for key, _, _, _ in tests:
-                page.get_by_label("验收项", exact=True).select_option(key)
-                page.get_by_label("实测备注").fill("本机 V2 样例浏览器实测")
-                with page.expect_response(re.compile(r"/deployment-runs/\d+/acceptance$")) as reply:
-                    page.get_by_role("button", name="保存记录").click()
-                assert reply.value.status == 201
+                record_result(key, "PASS", "按清单在实际 Guest 应用完成操作并检查结果。")
                 if key == "page-load":
                     expect(page.get_by_role("button", name="提交签验")).to_be_disabled()
+                    if native:
+                        evidence["incomplete_revision"] = generate_report("INCOMPLETE")
+                        page.get_by_role("navigation", name="验证操作步骤").get_by_role("button", name="人工验收").click()
             expect(page.get_by_role("button", name="提交签验")).to_be_enabled()
             page.get_by_role("button", name="提交签验").click()
             page.get_by_role("dialog", name="确认签验").get_by_role("button", name="提交签验").click()
@@ -156,17 +192,21 @@ def main(mode):
             evidence["checks"]["mandatory_checklist_and_sample_signature"] = True
             evidence["signature_scope"] = "Sample engineering browser exercise only"
             screenshot(page, "1440x900", f"{mode}-checklist-completed")
-            page.get_by_role("button", name="下一步：生成报告").click()
-            with page.expect_response(re.compile(r"/deployment-runs/\d+/reports$")) as reply:
-                page.get_by_role("button", name="生成报告", exact=True).last.click()
-            assert reply.value.status == 201
-            evidence["report"] = {key: reply.value.json()[key] for key in ("report_id", "verdict", "sha256")}
-            assert evidence["report"]["verdict"] == "PASS_IN_SCOPE"
+            evidence["report"] = generate_report("PASS_IN_SCOPE")
             with page.expect_download() as download:
                 page.get_by_role("button", name="打开报告", exact=True).click()
             report_digest = hashlib.sha256(Path(download.value.path()).read_bytes()).hexdigest()
             assert report_digest == evidence["report"]["sha256"]
             evidence["checks"]["browser_report_download_matches_digest"] = True
+            if native:
+                for key in ("failed_revision", "incomplete_revision"):
+                    previous = evidence[key]
+                    contents = client.get(f"{scope}reports/{previous['report_id']}/download").raise_for_status().content
+                    assert hashlib.sha256(contents).hexdigest() == previous["sha256"]
+                detail = client.get(f"{scope}reports/{evidence['report']['report_id']}").raise_for_status().json()
+                revisions = [evidence[key]["report_id"] for key in ("report", "incomplete_revision", "failed_revision")]
+                assert [row["id"] for row in detail["revisions"]] == revisions and detail["validation_task_id"] == task_id
+                evidence["checks"]["archived_versions_are_immutable_and_traceable"] = True
             browser.close()
     finally:
         if guest_id:

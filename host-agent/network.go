@@ -254,6 +254,57 @@ func teardownIsolation(rec *domainRecord) {
 	}
 }
 
+func removeTaggedRelays(rec *domainRecord, ports map[string]bool) error {
+	nat, err := iptRaw("nat", "-S")
+	if err != nil {
+		return err
+	}
+	// A previous attempt may have cleared GuestIP from the record. Match the persisted domain tag.
+	for _, line := range strings.Split(nat, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 || fields[0] != "-A" || (fields[1] != "OUTPUT" && fields[1] != "PREROUTING") {
+			continue
+		}
+		port, owner := "", ""
+		for i := 2; i+1 < len(fields); i++ {
+			switch fields[i] {
+			case "--comment":
+				owner = strings.Trim(fields[i+1], `"`)
+				fields[i+1] = owner
+			case "--dport":
+				port = fields[i+1]
+			}
+		}
+		if owner == rec.Name && (ports == nil || ports[port]) {
+			if _, err := iptRule("nat", "-D", fields[1], fields[2:]...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func cleanupIsolationRules(rec *domainRecord) error {
+	if err := removeTaggedRelays(rec, nil); err != nil {
+		return err
+	}
+	for _, table := range []string{"nat", "filter"} {
+		out, err := iptRaw(table, "-S")
+		if err != nil {
+			return err
+		}
+		for _, line := range strings.Split(out, "\n") {
+			for _, field := range strings.Fields(line) {
+				switch strings.Trim(field, `"`) {
+				case rec.Name, rec.Bridge, isolationChain(rec), isolationChain(rec) + "-IN":
+					return fmt.Errorf("域 %s 的 %s 表仍有隔离或中继规则", rec.Name, table)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // pruneIsolationChains 列出没有对应沙箱记录的残留链（供 Reaper 使用）。
 func pruneIsolationChains(node *nodeState) []string {
 	out, err := iptRaw("filter", "-S")

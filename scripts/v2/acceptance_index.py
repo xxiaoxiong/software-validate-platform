@@ -57,12 +57,20 @@ def read_v1():
 
 def regression_evidence(item):
     known = {
+        "AT-01": ("v1-core-current/result.json", "v1-core-current/repeat-diff.json", "browser-assets.json"),
+        "AT-02": ("v1-core-current/result.json", "v1-core-current/artifacts.json", "browser-assets.json"),
+        "AT-03": ("v1-core-current/result.json", "v1-core-current/compatibility-unmeasured.json"),
         "AT-04": ("cpu-baselines.json",),
         "AT-05": ("arm64-tcg/result.json", "arm64-tcg/outer-cleanup.json"),
+        "AT-06": ("planned-profile.json", "guest-system-profile.json"),
         "AT-07": ("browser-docker.json",),
         "AT-08": ("browser-validation.json",),
+        "AT-09": ("validation-recovery.json",),
         "AT-10": ("browser-guest.json", "browser-validation.json"),
-        "AT-14": ("clean-linux-browser/result.json", "clean-linux-noble/result.json"),
+        "AT-11": ("browser-validation.json", "browser-evidence-views.json"),
+        "AT-12": ("recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json", "recovery-enospc.json"),
+        "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json"),
+        "AT-14": ("clean-linux-a61-jammy/result.json", "clean-linux-a61-noble/result.json"),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
     evidence = [file_reference(path) for path in paths]
@@ -71,7 +79,14 @@ def regression_evidence(item):
     if not paths or not all(ref["present"] for ref in evidence):
         return "IN_PROGRESS", evidence
     records = [json.loads(path.read_text(encoding="utf8")) for path in paths]
-    if item == "AT-04":
+    core_checks = {
+        "AT-01": ("two_real_reports_imported", "duplicate_import_idempotent", "same_linux_two_offline_collections", "diff_separates_unknown"),
+        "AT-02": ("artifact_analysis_amd64", "artifact_analysis_arm64", "compat_x86_pass"),
+        "AT-03": ("compat_amd_on_arm_blocked", "required_unmeasured_fact_rejects_pass"),
+    }
+    if item in core_checks:
+        passed = records[0].get("status") == "PASS" and all(records[0]["checks"].get(key) for key in core_checks[item])
+    elif item == "AT-04":
         v2, v3 = records[0]["v2"], records[0]["v3"]
         passed = (v2["avx2"]["executed"] is False and v2["aes"]["advertised"] is False
                   and v2["aes"]["executed"] is True and v3["avx2"]["executed"] is True
@@ -79,8 +94,16 @@ def regression_evidence(item):
     elif item == "AT-05":
         passed = (records[0].get("status") == "PASS" and records[0].get("reproduction") == "DEGRADED"
                   and records[1].get("cleanup") == "DONE")
-    else:
+    elif item == "AT-12":
+        faults, steps, cleanup, disk = records
+        passed = (faults["checks"].get("worker_loss_does_not_replay_managed_step") is True
+                  and steps["cases"]["cancel"]["interruption"]["unit_stopped"] is True
+                  and cleanup["failed_delete"]["reservation"] == "RESERVED" and cleanup["retry"]["overlay_removed"] is True
+                  and disk["actual_filesystem_enospc"] is True and all(disk["restored"].values()))
+    elif item == "AT-14":
         passed = all(data.get("status") == "PASS" and data.get("checks", {}).get("web_e2e") for data in records)
+    else:
+        passed = False
     return "PASS" if passed else "IN_PROGRESS", evidence
 
 

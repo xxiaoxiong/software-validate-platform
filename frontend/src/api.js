@@ -174,17 +174,28 @@ export const api = {
   profiles: (projectId) => get(`/projects/${projectId}/environment-profiles`),
   profile: (projectId, id) => get(`/projects/${projectId}/environment-profiles/${id}`),
   profileSnapshots: (projectId, id) => get(`/projects/${projectId}/environment-profiles/${id}/snapshots`),
-  snapshots: (projectId) => get(`/projects/${projectId}/environment-snapshots?page_size=50`),
+  snapshots: (projectId, { page = 1, page_size = 50, q = '', origin = '' } = {}) => {
+    const query = new URLSearchParams({ page, page_size })
+    if (q) query.set('q', q)
+    if (origin) query.set('origin', origin)
+    return get(`/projects/${projectId}/environment-snapshots?${query}`)
+  },
   snapshot: (projectId, id) => get(`/projects/${projectId}/environment-snapshots/${id}`),
   snapshotRaw: (projectId, id) => get(`/projects/${projectId}/environment-snapshots/${id}/raw`),
   envDiff: (projectId, body) => post(`/projects/${projectId}/environment-diffs`, body),
 
   products: (projectId) => get(`/projects/${projectId}/products`),
   createProduct: (projectId, body) => post(`/projects/${projectId}/products`, body),
-  product: (projectId, id) => get(`/projects/${projectId}/products/${id}`),
+  product: (projectId, id, { includeArtifacts = true } = {}) =>
+    get(`/projects/${projectId}/products/${id}${includeArtifacts ? '' : '?include_artifacts=false'}`),
   createVersion: (projectId, productId, body) => post(`/projects/${projectId}/products/${productId}/versions`, body),
   uploadArtifact,
-  artifacts: (projectId) => get(`/projects/${projectId}/artifacts`),
+  artifacts: (projectId, { versionId, page = 1, page_size = 20, q = '' } = {}) => {
+    const query = new URLSearchParams({ page, page_size })
+    if (versionId) query.set('version_id', versionId)
+    if (q) query.set('q', q)
+    return get(`/projects/${projectId}/artifacts?${query}`)
+  },
   artifact: (projectId, id) => get(`/projects/${projectId}/artifacts/${id}`),
   analyzeArtifact: (projectId, id) => post(`/projects/${projectId}/artifacts/${id}/analyze`),
   artifactDownloadUrl: (projectId, id) => `${BASE}/projects/${projectId}/artifacts/${id}/download`,

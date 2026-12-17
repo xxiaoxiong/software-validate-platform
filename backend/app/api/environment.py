@@ -211,14 +211,23 @@ def list_snapshots(
     session: DbSession,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
+    q: str = Query(default="", max_length=160),
+    origin: str | None = Query(default=None, pattern=r"^(customer|guest)$"),
 ) -> dict:
     ensure_project_access(session, user, project_id)
-    total = session.scalar(
-        select(func.count(EnvironmentSnapshot.id)).where(EnvironmentSnapshot.project_id == project_id)
-    )
+    conditions = [EnvironmentSnapshot.project_id == project_id]
+    if origin:
+        conditions.append(EnvironmentSnapshot.origin == origin)
+    term = q.strip().removeprefix("#")
+    if term.isascii() and term.isdecimal() and len(term) <= 18:
+        conditions.append(EnvironmentSnapshot.id == int(term))
+    elif term:
+        conditions.append(EnvironmentSnapshot.anonymous_host_alias.icontains(term, autoescape=True)
+                          | EnvironmentSnapshot.report_id.icontains(term, autoescape=True))
+    total = session.scalar(select(func.count(EnvironmentSnapshot.id)).where(*conditions))
     rows = session.scalars(
         select(EnvironmentSnapshot)
-        .where(EnvironmentSnapshot.project_id == project_id)
+        .where(*conditions)
         .order_by(EnvironmentSnapshot.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)

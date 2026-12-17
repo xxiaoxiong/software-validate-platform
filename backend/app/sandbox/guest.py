@@ -176,6 +176,8 @@ class GuestConnector:
             exit_code = channel.recv_exit_status()
         finally:
             channel.close()
+        if exit_code < 0:
+            raise ApiError("GUEST_SSH_RESULT_LOST", "SSH 会话已关闭，未收到 Guest 命令退出状态", status_code=502)
         return CommandResult(
             exit_code=exit_code,
             stdout=out.decode("utf-8", "replace"),
@@ -200,6 +202,8 @@ class GuestConnector:
         except Exception as failure:
             # A job may have lost SSH or its lease after making changes. Stop the named unit and
             # leave the deployment blocked for reconciliation even when termination can be verified.
+            if isinstance(failure, (OSError, paramiko.SSHException)) or getattr(failure, "error_code", "") == "GUEST_SSH_RESULT_LOST":
+                self.close()
             try:
                 verified = self._stop_deployment_unit(unit)
             except (ApiError, OSError, paramiko.SSHException):

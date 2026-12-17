@@ -58,16 +58,22 @@ func domainState(name string) (string, error) {
 }
 
 func domainExists(name string) bool {
-	out, err := virsh(30*time.Second, "list", "--all", "--name")
+	names, err := libvirtNames("list")
+	return err == nil && names[name]
+}
+
+func libvirtNames(listCommand string) (map[string]bool, error) {
+	out, err := virsh(30*time.Second, listCommand, "--all", "--name")
 	if err != nil {
-		return false
+		return nil, err
 	}
+	names := make(map[string]bool)
 	for _, line := range strings.Split(out, "\n") {
-		if strings.TrimSpace(line) == name {
-			return true
+		if name := strings.TrimSpace(line); name != "" {
+			names[name] = true
 		}
 	}
-	return false
+	return names, nil
 }
 
 func listNetworks() []string {

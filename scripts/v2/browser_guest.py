@@ -84,9 +84,41 @@ def main():
             expect(page.get_by_text("执行成功", exact=True).first).to_be_visible(timeout=170000)
             evidence["checks"]["real_kvm_created"] = True
             page.get_by_role("link", name=re.compile("打开关联沙箱")).click()
+            page.get_by_role("button", name="快照", exact=True).click()
+            snapshot = page.get_by_role("dialog", name="创建沙箱快照")
+            snapshot.get_by_label("快照名称").fill("browser-lifecycle")
+            with page.expect_response(re.compile(rf"/api/v1/{guest_path}/snapshots$"), timeout=50000) as captured:
+                snapshot.get_by_role("button", name="创建快照", exact=True).click()
+            assert captured.value.status == 200, captured.value.json().get("error_code")
+            domain = client.get(guest_path).raise_for_status().json()["domain_name"]
+            assert "browser-lifecycle" in node_output("virsh", "snapshot-list", domain, "--name")
+            evidence["checks"]["real_vm_snapshot"] = True
             workspace.get_by_role("button", name="终端", exact=True).click()
-            page.get_by_role("button", name="连接终端").click()
+            with page.expect_response(re.compile(rf"/api/v1/{guest_path}/terminal-sessions$")) as ticket_response:
+                page.get_by_role("button", name="连接终端").click()
             expect(page.get_by_text("已连接", exact=True)).to_be_visible(timeout=30000)
+            ticket = ticket_response.value.json()
+            replay = page.evaluate("""({session, protocol, ticket}) => new Promise(resolve => {
+              const url = new URL(`/api/v1/ws/terminal/${session}`, location.origin)
+              url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+              const socket = new WebSocket(url, [protocol, `ticket.${ticket}`])
+              const timeout = setTimeout(() => { socket.close(); resolve('timeout') }, 5000)
+              socket.addEventListener('open', () => { clearTimeout(timeout); resolve('opened'); socket.close() })
+              socket.addEventListener('close', () => { clearTimeout(timeout); resolve('rejected') })
+            })""", {"session": ticket["id"], "protocol": ticket["protocol"], "ticket": ticket["ticket"]})
+            assert replay == "rejected"
+            evidence["checks"]["consumed_terminal_ticket_rejected"] = True
+            pending = []
+            try:
+                for _ in range(3):
+                    reserved = client.post(f"{guest_path}/terminal-sessions").raise_for_status().json()
+                    pending.append(reserved["id"])
+                excess = client.post(f"{guest_path}/terminal-sessions")
+                assert excess.status_code == 409 and excess.json()["error_code"] == "TERMINAL_LIMIT"
+                evidence["checks"]["terminal_limit_preserves_active_session"] = True
+            finally:
+                for session_id in pending:
+                    client.post(f"projects/{PROJECT}/terminal-sessions/{session_id}/close").raise_for_status()
             xterm = page.locator(".xterm-helper-textarea")
             expect(xterm).to_be_focused(timeout=15000)
             xterm.press("Control+c")
@@ -161,7 +193,7 @@ def main():
             expect(file_row).to_have_count(0, timeout=30000)
             workspace.get_by_role("button", name="操作记录").click()
             expect(page.get_by_role("heading", name="生命周期操作记录")).to_be_visible()
-            expect(page.get_by_role("region", name="生命周期操作明细").get_by_role("row").filter(has_text="reset")).to_be_visible()
+            expect(page.get_by_role("region", name="生命周期操作明细").get_by_role("row").filter(has_text="重置沙箱")).to_be_visible()
             evidence["operations_screenshot"] = screenshot(page, "1440x900", "guest-lifecycle-history")
 
             page.get_by_role("button", name="删除", exact=True).click()

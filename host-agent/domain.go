@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"crypto/rand"
@@ -181,9 +181,17 @@ func ensureNetwork(rec *domainRecord, node *nodeState) error {
 	return nil
 }
 
-func removeNetwork(rec *domainRecord) {
+func removeNetwork(rec *domainRecord) error {
 	_, _ = virsh(60*time.Second, "net-destroy", rec.Network)
-	_, _ = virsh(60*time.Second, "net-undefine", rec.Network)
+	_, undefineErr := virsh(60*time.Second, "net-undefine", rec.Network)
+	networks, err := libvirtNames("net-list")
+	if err != nil {
+		return err
+	}
+	if networks[rec.Network] {
+		return fmt.Errorf("网络 %s 清理后仍存在: %v", rec.Network, undefineErr)
+	}
+	return nil
 }
 
 func createOverlay(rec *domainRecord, node *nodeState) error {
@@ -205,7 +213,8 @@ func createDataDisk(rec *domainRecord) error {
 	return nil
 }
 
-func overlayInfo(path string) string {	out, err := runCmd(30*time.Second, "qemu-img", "info", path)
+func overlayInfo(path string) string {
+	out, err := runCmd(30*time.Second, "qemu-img", "info", path)
 	if err != nil {
 		return ""
 	}

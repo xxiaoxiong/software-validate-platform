@@ -16,3 +16,16 @@
 |实际客户 Docker/原生包|待两类交付包、离线依赖、对应契约与脱敏报告；RPM 与公司多容器生产组合尚需实测|待指定验收人员和真实业务步骤，正式发布 BLOCKED|
 
 干净 Ubuntu 22.04.5 Linux Guest 的控制面离线安装、备份恢复、改端口、重启和 Chrome 复测共 29 项通过。生产目标为独立物理 Linux 节点，部署与授权独立验收。[清洁部署](../../artifacts/v2/test-evidence/clean-linux-browser/result.json) · [复测入口](TEST_EVIDENCE.md)
+
+## 环境复现能力
+
+|因素|程度|输入、实测和失败反馈|
+|---|---|---|
+|架构与 CPU 指令|可执行|节点提供 KVM、TCG 和基线允许表。真实 Guest 记录 CPU 特性可见性与指令结果。关键基线缺失时计划阻断，隔离跨架构维持诊断范围。[CPU 样本](../../artifacts/v2/test-evidence/cpu-baselines.json)|
+|系统和内核|部分|系统镜像使用登记摘要，核验启动后的系统及内核。不同系统阻断，内核实际差异进入计划和部署门禁。核验由合法基础镜像提供，受控更换内核仍待完成。[镜像校验](../../artifacts/v2/test-evidence/browser-image.json) · [计划与实机结果](../../artifacts/v2/test-evidence/planned-profile.json)|
+|时区与 sysctl|可执行|从快照形成版本化计划，Guest 执行并复测时区、`vm.swappiness`，记录请求、应用、测量和命令退出。失败为 BLOCKED，经启动复核实际值。[样本](../../artifacts/v2/test-evidence/guest-system-profile.json) · [失败门禁](../../artifacts/v2/test-evidence/planned-profile.json)|
+|数据盘与挂载|部分|计划配置当前支持独立数据盘及单一挂载点。实际 Guest 使用 `findmnt` 和 `lsblk` 记录设备和文件系统。多挂载、配额和客户权限组合待验证。[实际 ext4](../../artifacts/v2/test-evidence/planned-profile.json)|
+|容器运行时及依赖|部分|受控 Docker/Compose 文件从平台制品区读取，离线在 Guest 安装并启动实际容器。版本化环境资产、依赖许可和 DEB/RPM 适配待补。[离线 Docker](../../artifacts/v2/test-evidence/browser-docker.json)|
+|系统库和语言运行时|只可观测|采集器和契约可读 glibc 等已采集事实，原生样例使用系统提供的 Python。未建立受控替换系统库和语言包的资产与回退机制。[原生样例](../../artifacts/v2/test-evidence/browser-validation.json)|
+|SELinux、AppArmor 与权限|部分|计划和 Guest 采集合并判定配置状态。实验样本实测 AppArmor，尚缺等效策略资产、 enforcing 组合和用户权限完整矩阵。[AppArmor 实测](../../artifacts/v2/test-evidence/planned-profile.json)|
+|网络与外部设备|部分|实际节点建立独立网络并控制中继；未获授权的外部依赖保持阻断或未验证。物理设备直通及真实性能验证超出当前能力。[隔离诊断](../../artifacts/v2/test-evidence/arm64-tcg/result.json)|

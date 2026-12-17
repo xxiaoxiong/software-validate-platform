@@ -259,21 +259,7 @@ func (h *handler) createDomain(w http.ResponseWriter, r *http.Request) {
 
 	started := time.Now()
 	notes := []string{}
-	cleanup := func() {
-		_, _ = virsh(120*time.Second, "destroy", rec.Name)
-		_ = undefineDomain(rec.Name)
-		teardownIsolation(rec)
-		removeNetwork(rec)
-		_ = os.Remove(rec.OverlayPath)
-		if rec.DataDiskPath != "" {
-			_ = os.Remove(rec.DataDiskPath)
-		}
-		_ = removeSeed(h.node, rec.Name)
-		h.node.mu.Lock()
-		delete(h.node.Domains, rec.Name)
-		_ = h.node.persistRecordsLocked()
-		h.node.mu.Unlock()
-	}
+	cleanup := func() { _ = h.removeDomainResources(rec, false) }
 
 	if err := ensureNetwork(rec, h.node); err != nil {
 		cleanup()
@@ -522,24 +508,56 @@ func (h *handler) deleteDomain(w http.ResponseWriter, r *http.Request, name stri
 		return
 	}
 	force := r.URL.Query().Get("force") != "false"
-	_ = shutdownDomain(name, !force)
-	_ = undefineDomain(name)
-	teardownIsolation(rec)
-	removeNetwork(rec)
-	_ = os.Remove(rec.OverlayPath)
-	if rec.DataDiskPath != "" {
-		_ = os.Remove(rec.DataDiskPath)
-	}
-	if err := removeSeed(h.node, rec.Name); err != nil {
-		writeError(w, http.StatusInternalServerError, "SEED_CLEANUP_FAILED", err.Error(), nil)
+	if err := h.removeDomainResources(rec, !force); err != nil {
+		writeError(w, http.StatusInternalServerError, "DOMAIN_CLEANUP_FAILED", err.Error(), nil)
 		return
 	}
-	_ = os.Remove(filepath.Join(h.node.Config.StateDir, "xml", name+".xml"))
-	h.node.mu.Lock()
-	delete(h.node.Domains, name)
-	_ = h.node.persistRecordsLocked()
-	h.node.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"name": name, "deleted": true})
+}
+
+func (h *handler) removeDomainResources(rec *domainRecord, graceful bool) error {
+	names, err := libvirtNames("list")
+	if err != nil {
+		return err
+	}
+	if names[rec.Name] {
+		// Idempotent retries may start with an already stopped domain. Require its actual removal.
+		_ = shutdownDomain(rec.Name, graceful)
+		undefineErr := undefineDomain(rec.Name)
+		names, err = libvirtNames("list")
+		if err != nil {
+			return err
+		}
+		if names[rec.Name] {
+			return fmt.Errorf("域 %s 清理后仍存在: %v", rec.Name, undefineErr)
+		}
+	}
+	teardownIsolation(rec)
+	if err := removeNetwork(rec); err != nil {
+		return err
+	}
+	if err := cleanupIsolationRules(rec); err != nil {
+		return err
+	}
+	for _, path := range []string{rec.OverlayPath, rec.DataDiskPath, filepath.Join(h.node.Config.StateDir, "xml", rec.Name+".xml")} {
+		if path != "" {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
+	if err := removeSeed(h.node, rec.Name); err != nil {
+		return err
+	}
+
+	h.node.mu.Lock()
+	defer h.node.mu.Unlock()
+	delete(h.node.Domains, rec.Name)
+	if err := h.node.persistRecordsLocked(); err != nil {
+		h.node.Domains[rec.Name] = rec
+		return err
+	}
+	return nil
 }
 
 func (h *handler) snapshotDomain(w http.ResponseWriter, r *http.Request, name string) {
@@ -596,26 +614,32 @@ func (h *handler) relayAction(w http.ResponseWriter, r *http.Request, name strin
 		return
 	}
 	ip := rec.GuestIP
-	if ip == "" {
-		ip = h.waitForIP(name, 60)
+	if len(req.Add) > 0 {
+		if ip == "" {
+			ip = h.waitForIP(name, 60)
+		}
+		if ip == "" {
+			writeError(w, http.StatusConflict, "NO_GUEST_IP", "Guest 尚无 IP，无法建立 relay", nil)
+			return
+		}
 	}
-	if ip == "" {
-		writeError(w, http.StatusConflict, "NO_GUEST_IP", "Guest 尚无 IP，无法建立 relay", nil)
-		return
-	}
+	ports := make(map[string]bool)
 	for _, port := range req.RemovePorts {
-		removeRelayRule(rec, port)
+		ports[fmt.Sprint(port)] = true
+	}
+	h.node.mu.Lock()
+	defer h.node.mu.Unlock()
+	if h.node.Domains[name] != rec {
+		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", "未登记的域名", nil)
+		return
 	}
 	kept := []Relay{}
 	for _, relay := range rec.Relays {
-		removed := false
-		for _, port := range req.RemovePorts {
-			if relay.HostPort == port {
-				removed = true
-			}
-		}
-		if !removed {
+		if !ports[fmt.Sprint(relay.HostPort)] {
 			kept = append(kept, relay)
+		} else if relay.GuestPort == h.node.Config.GuestSSHPort {
+			writeError(w, http.StatusBadRequest, "SSH_RELAY_REQUIRED", "沙箱 SSH 中继由生命周期管理", nil)
+			return
 		}
 	}
 	for _, add := range req.Add {
@@ -649,7 +673,6 @@ func (h *handler) relayAction(w http.ResponseWriter, r *http.Request, name strin
 		seen[relay.HostPort] = relay
 		final = append(final, relay)
 	}
-	h.node.mu.Lock()
 	clash := ""
 	for otherName, other := range h.node.Domains {
 		if otherName == name {
@@ -661,22 +684,33 @@ func (h *handler) relayAction(w http.ResponseWriter, r *http.Request, name strin
 			}
 		}
 	}
-	h.node.mu.Unlock()
 	if clash != "" {
 		writeError(w, http.StatusConflict, "RELAY_PORT_IN_USE", clash, nil)
 		return
 	}
-	kept = final
-	if err := applyRelays(rec, ip, kept, h.node); err != nil {
+	if len(ports) > 0 {
+		if err := removeTaggedRelays(rec, ports); err != nil {
+			writeError(w, http.StatusInternalServerError, "RELAY_FAILED", err.Error(), nil)
+			return
+		}
+	}
+	if len(req.Add) > 0 {
+		if err := applyRelays(rec, ip, final, h.node); err != nil {
+			writeError(w, http.StatusInternalServerError, "RELAY_FAILED", err.Error(), nil)
+			return
+		}
+	}
+	previous, previousIP := rec.Relays, rec.GuestIP
+	rec.Relays = final
+	if len(req.Add) > 0 {
+		rec.GuestIP = ip
+	}
+	if err := h.node.persistRecordsLocked(); err != nil {
+		rec.Relays, rec.GuestIP = previous, previousIP
 		writeError(w, http.StatusInternalServerError, "RELAY_FAILED", err.Error(), nil)
 		return
 	}
-	h.node.mu.Lock()
-	rec.Relays = kept
-	rec.GuestIP = ip
-	_ = h.node.persistRecordsLocked()
-	h.node.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"name": name, "ip": ip, "relays": kept})
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "ip": ip, "relays": final})
 }
 
 func (h *handler) serialTail(w http.ResponseWriter, r *http.Request, name string) {
@@ -707,26 +741,18 @@ func (h *handler) serialTail(w http.ResponseWriter, r *http.Request, name string
 }
 
 func (h *handler) reconcile(w http.ResponseWriter, r *http.Request) {
-	liveOut, _ := virsh(60*time.Second, "list", "--all", "--name")
-	live := map[string]bool{}
-	for _, line := range strings.Split(liveOut, "\n") {
-		if nm := strings.TrimSpace(line); nm != "" {
-			live[nm] = true
-		}
+	live, err := libvirtNames("list")
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "RECONCILE_FAILED", err.Error(), nil)
+		return
 	}
-	// 以 libvirt 实际域列表为准：内存里仍登记、但节点上已被外部删除的域属于 missing。
-	// 必须收敛内存记录，否则后续对账永远认为域存在（P7-03 故障注入实测缺陷）。
+	// Keep records for cleanup retries when the domain itself has already disappeared.
 	missing := []string{}
 	h.node.mu.Lock()
-	for name, rec := range h.node.Domains {
+	for name := range h.node.Domains {
 		if !live[name] {
 			missing = append(missing, name)
-			teardownIsolation(rec)
-			delete(h.node.Domains, name)
 		}
-	}
-	if len(missing) > 0 {
-		_ = h.node.persistRecordsLocked()
 	}
 	h.node.mu.Unlock()
 	sort.Strings(missing)

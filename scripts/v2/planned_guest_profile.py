@@ -24,6 +24,16 @@ def measured_report():
     return output, snapshot
 
 
+def imported_target(client, scope, project, snapshot):
+    with httpx.Client(base_url=MAIN_API, timeout=45, trust_env=False) as source:
+        auth = post(source, "auth/login", username="admin", password=os.environ["VVP_ADMIN_PASSWORD"])
+        source.headers["Authorization"] = "Bearer " + auth["access_token"]
+        payload = source.get(f"projects/{project}/environment-snapshots/{snapshot}/raw").raise_for_status().content
+    return client.post(scope + "environment-reports/import",
+                       files={"file": (f"measured-{snapshot}.json", payload, "application/json")},
+                       data={"host_alias": f"measured-image-target-{snapshot}"}).raise_for_status().json()["id"]
+
+
 def provision(client, scope, template, plan, recipe, artifact_id, contract, label):
     created = post(client, scope + "sandboxes", name=f"managed-profile-{label}", template_id=template,
                    plan_id=plan, ttl_hours=1)
@@ -76,6 +86,25 @@ def main():
         plan = post(client, scope + "reproduction-plans", run_id=checked["id"])
         profile = plan["plan"]["environment_spec"]["system_profile"]
         assert profile == {"version": 1, "timezone": "Asia/Shanghai", "vm_swappiness": 33}
+        image_matching = {"exact": plan["plan"]["image"]["match"]}
+        assert image_matching["exact"]["grade"] == "EXACT"
+        for source, expected in ((43, "APPROXIMATE"), (126, "MISMATCH")):
+            incoming = imported_target(client, scope, 1, source)
+            comparison = post(client, scope + "compatibility-runs", snapshot_id=incoming, product_version_id=version,
+                              contract_version_id=contract, artifact_id=artifact_id)
+            candidate = post(client, scope + "reproduction-plans", run_id=comparison["id"])
+            match = candidate["plan"]["image"]["match"]
+            assert match["grade"] == expected, match
+            reasons = candidate["plan"]["blocking_reasons"]
+            saved = {"plan": candidate["id"], "source_snapshot": source, "match": match, "blocking_reasons": reasons}
+            if expected == "MISMATCH":
+                assert "OS_IMAGE_RELEASE_MISMATCH" in reasons and candidate["state"] == "DRAFT_MANUAL_REVIEW"
+                post(client, f"{scope}reproduction-plans/{candidate['id']}/confirm", note="实测不匹配，记录拒绝创建沙箱")
+                blocked = client.post(scope + "sandboxes", json={"name": "mismatched-os", "template_id": template,
+                                                                "plan_id": candidate["id"]})
+                assert blocked.status_code == 409 and blocked.json()["error_code"] == "PLAN_IMAGE_OS_MISMATCH"
+                saved["create_denial"] = blocked.json()["error_code"]
+            image_matching[expected.lower()] = saved
         post(client, f"{scope}reproduction-plans/{plan['id']}/confirm", note="来源于已实测 Guest 的脱敏客户样例")
         template_data = next(row for row in client.get(scope + "sandbox-templates").raise_for_status().json() if row["id"] == template)
         unsupported = post(client, scope + "sandbox-templates", os_image_id=template_data["os_image_id"], name="unknown-timezone",
@@ -84,7 +113,7 @@ def main():
         healthy = provision(client, scope, template, plan["id"], recipe["id"], artifact_id, contract, "success")
         failed = provision(client, scope, unsupported["id"], plan["id"], recipe["id"], artifact_id, contract, "unsupported-zone")
         evidence = {"source_snapshot": actual_source_id, "imported_snapshot": snapshot, "plan_id": plan["id"], "profile": profile,
-                    "image_probe_job": probe, "success": healthy, "failure": failed}
+                    "image_probe_job": probe, "image_matching": image_matching, "success": healthy, "failure": failed}
         (EVIDENCE / "planned-profile.json").write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + "\n", encoding="utf8")
     print("Real profile imported, applied and deployed; unavailable Guest timezone fails configuration and blocks deployment")
 

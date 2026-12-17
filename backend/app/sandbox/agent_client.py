@@ -165,11 +165,12 @@ class HostAgentClient:
             {"operation_id": new_operation_id(), "add": relays, "remove_ports": []},
         )
 
-    def remove_relays(self, name: str, host_ports: list[int]) -> dict[str, Any]:
+    def remove_relays(self, name: str, host_ports: list[int], *, timeout: float | None = None) -> dict[str, Any]:
         return self.call(
             "POST",
             f"/v1/domains/{name}/relays",
             {"operation_id": new_operation_id(), "add": [], "remove_ports": host_ports},
+            timeout=timeout,
         )
 
     def reconcile(self) -> dict[str, Any]:
