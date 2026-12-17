@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	_ "embed"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -17,10 +18,14 @@ import (
 )
 
 const (
-	ToolName    = "vvp-collector"
-	ToolVersion = "0.1.0"
-	SchemaVer   = "1.0"
+	ToolName  = "vvp-collector"
+	SchemaVer = "1.0"
 )
+
+//go:embed VERSION
+var versionFile string
+
+var ToolVersion = strings.TrimSpace(versionFile)
 
 func newReportID() string {
 	buf := make([]byte, 16)

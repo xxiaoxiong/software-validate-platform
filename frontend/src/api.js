@@ -38,6 +38,7 @@ async function request(path, options = {}) {
       const requestSignal = combineSignals(signal, AbortSignal.timeout(options.timeoutMs ?? 45000))
       const resp = await fetch(`${BASE}${path}`, { method, body, headers, signal: requestSignal, cache: 'no-store' })
       if (resp.status === 204) return null
+      if (resp.ok && options.binary) return resp
       const text = await resp.text()
       let data = null
       if (text) {
@@ -188,6 +189,7 @@ export const api = {
     return request(`/projects/${projectId}/environment-reports/import`, { method: 'POST', body: form })
   },
   profiles: (projectId) => get(`/projects/${projectId}/environment-profiles`),
+  collectors: (projectId, signal) => get(`/projects/${projectId}/collectors`, signal),
   profile: (projectId, id) => get(`/projects/${projectId}/environment-profiles/${id}`),
   profileSnapshots: (projectId, id) => get(`/projects/${projectId}/environment-profiles/${id}/snapshots`),
   snapshots: (projectId, { page = 1, page_size = 50, q = '', origin = '' } = {}) => {
@@ -335,6 +337,16 @@ export async function downloadArtifact(projectId, artifact, signal) {
   await downloadFile(projectId, 'artifact.download', id, `/projects/${projectId}/artifacts/${id}/download`, { name, size }, { signal })
 }
 
+export async function downloadCollector(projectId, collector, signal) {
+  const path = `/projects/${projectId}/collectors/${collector.architecture}/download?${new URLSearchParams({ sha256: collector.sha256 })}`
+  const response = await request(path, { signal, binary: true })
+  const blob = await response.blob()
+  if (blob.size !== collector.bytes || await hashFile(blob, { signal }) !== collector.sha256) {
+    throw new ApiError('采集器摘要不匹配，请刷新列表后重试。', { code: 'COLLECTOR_CHANGED' })
+  }
+  saveBlob(blob, collector.name)
+}
+
 async function downloadFile(projectId, purpose, objectId, path, { name, size = 0 }, options) {
   let destination
   const limit = 64 * 1024 * 1024
@@ -359,7 +371,11 @@ async function downloadFile(projectId, purpose, objectId, path, { name, size = 0
     await response.body.cancel()
     throw new Error('无法确认文件可在浏览器缓冲区内保存，请刷新数据后重试。')
   }
-  const url = URL.createObjectURL(await response.blob())
+  saveBlob(await response.blob(), name)
+}
+
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
   link.download = name

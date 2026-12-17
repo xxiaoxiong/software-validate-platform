@@ -33,9 +33,9 @@
 |R2-01|PASS|总览在项目上下文提供新建验证任务；节点、镜像、快照和已发布配方均显示实际状态及操作入口，空库准备使用真实工作台完成|[总览](../../artifacts/v2/test-evidence/browser-dashboard-states.json) · [空库准备](../../artifacts/v2/test-evidence/browser-initial-setup.json)|
 |R2-02|PASS|Chrome 核对运行任务、真实待签验和实际架构阻断的筛选跳转、历史报告及异常。资源展示区分项目预留、项目配额、节点准入上限、宿主采样和同步时间；同机独立空项目核对零预留与单独配额|[总览实测](../../artifacts/v2/test-evidence/browser-dashboard-states.json)|
 |R2-03|PASS|最近异常进入真实任务事件，更新时不传其他项目异常|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
-|R2-04|IN_PROGRESS|环境栏目、搜索、弹窗导入、深链接和真实样例；采集器下载元数据及分页待完善|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
+|R2-04|PASS|客户、主机和全部快照可搜索，真实后端分页及返回条件保持。Chrome 下载并核对两种架构的本地发行版，在断网 Linux 容器执行下载的 AMD64 文件，实际采集结果经界面入库。缺发行文件返回不可用|[采集器与真实搜索](../../artifacts/v2/test-evidence/browser-collector-release.json) · [空文件回归](../../artifacts/v2/test-evidence/environment-workspace-ci.log)|
 |R2-05|IN_PROGRESS|可筛选事实域、原始报告与摘要，主机详情披露与字段显示尚有缺项|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
-|R2-06|IN_PROGRESS|已有真实差异路径迁移到栏目，需补最新筛选与未知态浏览器证据|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
+|R2-06|IN_PROGRESS|Chrome 通过服务端搜索选中旧 ARM64 和新 AMD64 快照，保留基准后真实比较得到 CPU 架构变化。默认差异、领域和影响筛选仍待专项复测|[跨架构差异](../../artifacts/v2/test-evidence/browser-collector-release.json)|
 |R2-07|IN_PROGRESS|产品可搜索，独立详情、版本切换和用途栏目；历史、架构与状态覆盖未全|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |R2-08|IN_PROGRESS|暂停、选择文件、SHA-256 校验与分片续传实测。尚缺完整拖放和失效分支|[browser-transfer.json](../../artifacts/v2/test-evidence/browser-transfer.json)|
 |R2-09|IN_PROGRESS|保留制品分析，未知二进制只保留元数据；OCI 多架构页面需专项测试|[browser-transfer.json](../../artifacts/v2/test-evidence/browser-transfer.json)|
@@ -135,7 +135,7 @@
 |R6-17|PASS|独立项目连续运行 7233.44 秒，实际创建、复采、运行与删除 76 个 KVM Guest，无欠清理节点域、覆盖盘或活动项目预留。过程采样包含 readiness、磁盘及节点资源|[初轮](../../artifacts/v2/test-evidence/kvm-soak.log) · [复测](../../artifacts/v2/test-evidence/v2-soak-1797406867126.json)|
 |R6-18|IN_PROGRESS|数据库真实停止时存活 200、就绪 503，恢复后就绪 200。隔离 Worker 强制退出后的任务状态实测保留，Chrome 断网重连后按序显示实际事件。磁盘水位与指标采样待补|[恢复](../../artifacts/v2/test-evidence/recovery-faults.json) · [事件](../../artifacts/v2/test-evidence/browser-read-tickets.json)|
 |R6-19|PASS|b709a64fd812 升级回滚 14 项通过。锁定 wheel 的候选包于干净 Ubuntu 22.04 和 24.04 通过离线安装、恢复、重启及 Chrome 各 29 项。清洁 Linux 源码构建、许可证元数据、公知漏洞扫描和候选摘要均已归档|[升级](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-locked-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-locked-noble/result.json) · [许可证证据](../../artifacts/v2/test-evidence/offline-license-b709-locked.json)|
-|R6-20|IN_PROGRESS|本机 Ruff、95 项 pytest、Go、类型检查和前端构建通过。已锁定并审计 Python 和 JS 依赖，运行镜像移除有公告的旧 pip。GitHub Actions 的最新分支与正式分发材料仍待复核|[本地回归](../../artifacts/v2/test-evidence/sandbox-lifecycle-ci.log) · [Python 审计](../../artifacts/v2/test-evidence/python-supply-chain-locked.json) · [JS 审计](../../artifacts/v2/test-evidence/npm-supply-chain-baseline.json)|
+|R6-20|IN_PROGRESS|本机 Ruff、96 项 pytest、Go、类型检查和前端构建通过。已锁定并审计 Python 和 JS 依赖，运行镜像移除有公告的旧 pip。GitHub Actions 的最新分支与正式分发材料仍待复核|[本地回归](../../artifacts/v2/test-evidence/environment-workspace-ci.log) · [Python 审计](../../artifacts/v2/test-evidence/python-supply-chain-locked.json) · [JS 审计](../../artifacts/v2/test-evidence/npm-supply-chain-baseline.json)|
 
 ## R7
 

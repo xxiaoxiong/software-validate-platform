@@ -1,4 +1,5 @@
 """Use Chrome against the V2 workbench forwarded from a clean Linux Guest."""
+import hashlib
 import json
 import os
 import re
@@ -44,6 +45,23 @@ def main():
         assert created.value.status == 201
         result["project_id"] = created.value.json()["id"]
         nav.get_by_role("link", name="客户环境").click()
+        manifest_path = os.environ.get("AT14_COLLECTOR_MANIFEST")
+        if manifest_path:
+            expected = json.loads(Path(manifest_path).read_text("utf8"))
+            page.get_by_role("button", name="下载采集器", exact=True).click()
+            collectors = page.get_by_role("dialog", name="Linux 离线采集器")
+            digests = {}
+            for architecture, release in expected.items():
+                expect(collectors.get_by_text(release["sha256"], exact=True)).to_be_visible()
+                with page.expect_download(timeout=45000) as downloaded:
+                    collectors.get_by_role("button", name=f"下载 {architecture} 采集器").click()
+                with downloaded.value.path().open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                assert digest == release["sha256"]
+                digests[architecture] = digest
+            collectors.get_by_role("button", name="关闭", exact=True).click()
+            result["packaged_collectors"] = digests
+            checks["packaged_collector_downloads_match_release"] = True
         page.get_by_role("button", name="导入报告").click()
         dialog = page.get_by_role("dialog", name="导入环境报告")
         dialog.get_by_label("环境报告 JSON").set_input_files(ROOT / "artifacts/test-evidence/p0-collector/repeat-1.json")

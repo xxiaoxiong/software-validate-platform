@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse
@@ -9,7 +10,9 @@ from sqlalchemy import func, select
 
 from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
+from app.config import get_settings
 from app.deps import CurrentUser, DbSession, ensure_project_access
+from app.environment.collector_release import collector_release
 from app.environment.diff import compare_snapshots
 from app.environment.import_service import (
     import_environment_report,
@@ -27,6 +30,26 @@ DOMAINS = ("cpu", "os", "lib", "container", "storage", "network", "security", "p
 class DiffRequest(BaseModel):
     base_snapshot_id: int
     target_snapshot_id: int
+
+
+@router.get("/projects/{project_id}/collectors")
+def collectors(project_id: int, user: CurrentUser, session: DbSession) -> list[dict]:
+    ensure_project_access(session, user, project_id)
+    return collector_release()
+
+
+@router.get("/projects/{project_id}/collectors/{architecture}/download")
+def download_collector(project_id: int, architecture: Literal["amd64", "arm64"], user: CurrentUser, session: DbSession,
+                       sha256: str = Query(pattern=r"^[0-9a-f]{64}$")) -> FileResponse:
+    ensure_project_access(session, user, project_id)
+    entry, = collector_release(architecture)
+    if not entry["available"]:
+        raise ApiError("COLLECTOR_UNAVAILABLE", "该架构的采集器尚未随当前发行包提供", status_code=404)
+    if entry["sha256"] != sha256:
+        raise ApiError("COLLECTOR_CHANGED", "采集器已更新，请刷新下载列表", status_code=409)
+    name = entry["name"]
+    return FileResponse(Path(get_settings().runtime_assets_dir) / name, filename=name, media_type="application/octet-stream",
+                        headers={"Cache-Control": "private, no-store", "X-Checksum-Sha256": entry["sha256"]})
 
 
 @router.post("/projects/{project_id}/customers", status_code=201)

@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "artifacts/offline"
 ASSETS = ("docker-27.5.1.tgz", "docker-compose-linux-x86_64",
-          "vvp-host-agent-linux-amd64", "vvp-collector-linux-amd64", "vvp-collector-linux-arm64")
+          "vvp-host-agent-linux-amd64", "vvp-collector-linux-amd64", "vvp-collector-linux-arm64", "collector-release.json")
 IMAGES = ("vvp/platform-backend:1.0.0", "postgres:16-alpine", "nginx:1.27-alpine")
 
 
@@ -39,7 +39,8 @@ def main(out, frontend):
             if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(ROOT):
                 raise ValueError(name)
             data = tar.gettarinfo(str(path), arcname=name)
-            data.mode = 0o755 if name.endswith(".sh") or name.startswith("artifacts/bin/") else 0o644
+            executable = name.endswith(".sh") or (name.startswith("artifacts/bin/") and not name.endswith(".json"))
+            data.mode = 0o755 if executable else 0o644
             with path.open("rb") as source:
                 tar.addfile(data, source)
     shutil.copyfile(ROOT / "infra/host/offline-deploy.sh", installer)

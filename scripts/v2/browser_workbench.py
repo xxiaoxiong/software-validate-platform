@@ -72,8 +72,9 @@ def run():
                 continue
 
             page.get_by_role("navigation", name="主导航").get_by_role("link", name="客户环境").click()
-            expect(page.get_by_role("link", name="查看快照").first).to_be_visible()
-            page.get_by_role("link", name="查看快照").first.click()
+            snapshot = page.get_by_role("region", name="环境快照列表").get_by_role("link", name=re.compile(r"^快照 #")).first
+            expect(snapshot).to_be_visible()
+            snapshot.click()
             expect(page.get_by_role("heading", level=1, name=re.compile("环境快照 #"))).to_be_visible()
             snapshot_link = page.url
             page.reload()

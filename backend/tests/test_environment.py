@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from app.config import get_settings
+
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "fixtures" / "environment" / "customer-a-ubuntu2204.json"
 FIXTURE_ARM = ROOT / "fixtures" / "environment" / "customer-b-kylin-arm64.json"
@@ -150,3 +152,14 @@ def test_snapshot_facts_domain_filter_and_permission_status(client, auth, projec
         headers=auth,
     ).json()["facts"]
     assert any(f["fact_key"] == "lib.runtime.java" for f in java)
+
+
+def test_unbuilt_collectors_have_no_download(client, auth, project_id, tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "runtime_assets_dir", str(tmp_path))
+    path = f"/api/v1/projects/{project_id}/collectors"
+    response = client.get(path, headers=auth)
+    assert response.status_code == 200
+    assert [(row["architecture"], row["available"]) for row in response.json()] == [("amd64", False), ("arm64", False)]
+    for row in response.json():
+        download = client.get(f"{path}/{row['architecture']}/download", params={"sha256": "0" * 64}, headers=auth)
+        assert download.status_code == 404 and download.json()["error_code"] == "COLLECTOR_UNAVAILABLE"

@@ -1,21 +1,31 @@
 <script setup>
 import PageHeader from "../components/ui/PageHeader.vue"
-import { computed, onMounted, ref } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { FileUp, Plus, RefreshCw } from '@lucide/vue'
 import StatePanel from '../components/ui/StatePanel.vue'
+import CollectorDownload from '../components/domain/CollectorDownload.vue'
+import DataTable from '../components/ui/DataTable.vue'
 import { formatTime } from '../app/presentation'
 import { api } from '../api'
 
 const props = defineProps({ projectId: Number, projectRole: String, user: Object })
 const route = useRoute()
+const router = useRouter()
 const detailId = Number(route.params.snapshotId) || null
 const editingRoles = new Set(['admin', 'engineer', 'delivery'])
 const canEdit = computed(() => editingRoles.has(props.projectRole) && editingRoles.has(props.user?.role))
 const section = ref('snapshots')
 const customerDialog = ref(null)
 const importDialog = ref(null)
-const snapshotFilter = ref('')
+const snapshotQuery = computed(() => typeof route.query.q === 'string' ? route.query.q : '')
+const snapshotPage = computed(() => {
+  const value = Number(route.query.page)
+  return Number.isSafeInteger(value) && value > 0 ? value : 1
+})
+const snapshotFilter = ref(snapshotQuery.value)
+const snapshotListQuery = computed(() => ({ q: snapshotQuery.value || undefined, page: snapshotPage.value > 1 ? String(snapshotPage.value) : undefined }))
+const snapshotPageSize = 20
 const tabs = [{ id: 'snapshots', label: '环境快照' }, { id: 'profiles', label: '环境档案' },
   { id: 'customers', label: '客户' }, { id: 'diff', label: '快照差异' }]
 
@@ -33,29 +43,35 @@ const DOMAINS = [
 
 const customers = ref([])
 const customersLoading = ref(false)
+const customerFilter = ref('')
 const customerForm = ref({ name: '', code: '' })
 
 const profiles = ref([])
 const profilesLoading = ref(false)
+const profileFilter = ref('')
 const profileDetail = ref(null)
 const profileFacts = ref([])
 const profileLoading = ref(false)
 const profileError = ref('')
 const factSearch = ref('')
+const visibleCustomers = computed(() => customers.value.filter(row => matches(customerFilter.value, [row.id, row.name, row.code])))
+const visibleProfiles = computed(() => profiles.value.filter(row => matches(profileFilter.value, [row.id, row.host_alias, row.customer?.name])))
+
+function matches(input, values) {
+  const term = input.trim().toLowerCase()
+  return !term || values.some(value => String(value ?? '').toLowerCase().includes(term))
+}
 
 const snapshots = ref([])
 const snapshotTotal = ref(0)
 const snapshotsLoading = ref(false)
+const snapshotListError = ref('')
+let snapshotRequest = 0
 const snapshotDetail = ref(null)
 const snapshotRawText = ref('')
 const snapshotRawLoading = ref(false)
 const snapshotDetailError = ref('')
 const snapshotSearch = ref('')
-const filteredSnapshots = computed(() => {
-  const query = snapshotFilter.value.trim().toLowerCase()
-  return snapshots.value.filter(row => !query || [row.id, row.anonymous_host_alias, row.report_id]
-    .some(value => String(value || '').toLowerCase().includes(query)))
-})
 const domainFilter = ref('')
 
 const importFile = ref(null)
@@ -72,6 +88,9 @@ const diffError = ref('')
 const diffMode = ref('')
 const diffStatus = ref('')
 const diffQuery = ref('')
+const comparisonLookup = ref('')
+const comparisonOptions = ref([])
+const comparisonLoading = ref(false)
 
 const error = ref('')
 const message = ref('')
@@ -136,16 +155,45 @@ async function loadProfiles() {
 }
 
 async function loadSnapshots() {
+  const request = ++snapshotRequest
   snapshotsLoading.value = true
+  snapshotListError.value = ''
   try {
-    const data = await api.snapshots(props.projectId)
-    snapshots.value = data.items || data || []
-    snapshotTotal.value = data.total ?? snapshots.value.length
+    const data = await api.snapshots(props.projectId, { page: snapshotPage.value, page_size: snapshotPageSize, q: snapshotQuery.value })
+    if (request !== snapshotRequest) return
+    snapshots.value = data.items
+    snapshotTotal.value = data.total
   } catch (e) {
-    handleError(e)
+    if (request === snapshotRequest && e.name !== 'AbortError') snapshotListError.value = describeError(e)
   } finally {
-    snapshotsLoading.value = false
+    if (request === snapshotRequest) snapshotsLoading.value = false
   }
+}
+
+async function goToSnapshots(page, query = snapshotQuery.value) {
+  const next = { q: query.trim() || undefined, page: page > 1 ? String(page) : undefined }
+  if (route.fullPath === router.resolve({ query: next }).fullPath) await loadSnapshots()
+  else await router.push({ query: next })
+}
+
+async function loadComparisonOptions() {
+  if (comparisonLoading.value) return
+  comparisonLoading.value = true
+  diffError.value = ''
+  try {
+    const selected = comparisonOptions.value.filter(item => [diffBaseId.value, diffTargetId.value].includes(String(item.id)))
+    const data = await api.snapshots(props.projectId, { page_size: 50, q: comparisonLookup.value.trim() })
+    comparisonOptions.value = [...new Map([...data.items, ...selected].map(item => [item.id, item])).values()]
+  } catch (failure) {
+    if (failure.name !== 'AbortError') diffError.value = describeError(failure)
+  } finally {
+    comparisonLoading.value = false
+  }
+}
+
+function openSection(id) {
+  section.value = id
+  if (id === 'diff') loadComparisonOptions()
 }
 
 async function loadAll() {
@@ -197,7 +245,7 @@ async function submitImport() {
     message.value = importResult.value.duplicate
       ? `报告已存在（内容一致），复用快照 #${importResult.value.id}`
       : `导入成功：快照 #${importResult.value.id}`
-    await Promise.all([loadProfiles(), loadSnapshots(), loadCustomers()])
+    await Promise.all([loadProfiles(), goToSnapshots(1, ''), loadCustomers()])
   } catch (e) {
     handleError(e)
   } finally {
@@ -390,24 +438,30 @@ async function runDiff() {
 
 async function refresh() {
   if (detailId) await openSnapshot({ id: detailId })
-  else await loadAll()
+  else await Promise.all([loadAll(), section.value === 'diff' ? loadComparisonOptions() : null])
 }
 
 onMounted(refresh)
+watch([snapshotQuery, snapshotPage], () => {
+  if (detailId || route.name !== 'environments') return
+  snapshotFilter.value = snapshotQuery.value
+  loadSnapshots()
+})
 </script>
 
 <template>
   <div>
     <PageHeader :title="detailId ? '环境快照 #' + detailId : '客户环境'" description="从脱敏报告建立环境档案，查看快照与环境差异。">
       <template #actions>
-        <RouterLink v-if="detailId" class="button" :to="{ name: 'environments', params: { projectId } }">返回环境列表</RouterLink>
+        <RouterLink v-if="detailId" class="button" :to="{ name: 'environments', params: { projectId }, query: snapshotListQuery }">返回环境列表</RouterLink>
         <button type="button" @click="refresh"><RefreshCw :size="15" />刷新</button>
+        <CollectorDownload v-if="!detailId" :project-id="projectId" />
         <button v-if="!detailId && canEdit" type="button" @click="customerDialog.showModal()"><Plus :size="15" />新建客户</button>
         <button v-if="!detailId && canEdit" type="button" class="primary" @click="importDialog.showModal()"><FileUp :size="15" />导入报告</button>
       </template>
     </PageHeader>
     <nav v-if="!detailId" class="section-nav" aria-label="环境资料分类">
-      <button v-for="tab in tabs" :key="tab.id" :aria-pressed="section === tab.id" @click="section = tab.id">{{ tab.label }}</button>
+      <button v-for="tab in tabs" :key="tab.id" :aria-pressed="section === tab.id" @click="openSection(tab.id)">{{ tab.label }}</button>
     </nav>
     <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
     <p v-if="message" class="muted">{{ message }}</p>
@@ -415,21 +469,20 @@ onMounted(refresh)
       仅具备 delivery 及以上角色的项目成员可导入报告或维护客户；请切换账号或联系管理员授权。
     </p>
 
-    <div v-if="!detailId && section === 'customers'" class="card">
-      <h3>客户</h3>
-      <div style="overflow-x: auto">
-        <table>
-          <tr><th>ID</th><th>名称</th><th>编码</th></tr>
-          <tr v-for="c in customers" :key="c.id">
+    <section v-if="!detailId && section === 'customers'" class="surface" aria-labelledby="customers-heading">
+      <header class="section-heading"><h2 id="customers-heading">客户</h2></header>
+      <div class="toolbar"><label for="environment-customer-filter">查找客户</label><input id="environment-customer-filter" v-model="customerFilter" placeholder="名称、编码或 ID" /></div>
+      <StatePanel v-if="customersLoading" kind="loading" title="正在读取客户" />
+      <DataTable v-else-if="visibleCustomers.length" label="客户列表">
+        <thead><tr><th scope="col">ID</th><th scope="col">名称</th><th scope="col">编码</th></tr></thead>
+        <tbody><tr v-for="c in visibleCustomers" :key="c.id">
             <td>{{ c.id }}</td>
             <td>{{ c.name }}</td>
             <td class="muted">{{ c.code || '—' }}</td>
-          </tr>
-        </table>
-      </div>
-      <p v-if="customersLoading" class="muted">加载中…</p>
-      <p v-else-if="!customers.length" class="muted">暂无客户</p>
-    </div>
+        </tr></tbody>
+      </DataTable>
+      <StatePanel v-else :title="customerFilter ? '没有匹配的客户' : '暂无客户'" />
+    </section>
 
     <dialog v-if="canEdit" ref="customerDialog" class="confirm-dialog" aria-labelledby="env-customer-title">
       <form class="dialog-form" @submit.prevent="async () => { await createCustomer(); if (!error) { section = 'customers'; customerDialog.close() } }">
@@ -469,24 +522,23 @@ onMounted(refresh)
       </div>
       <RouterLink class="button" :to="{ name: 'environment-detail', params: { projectId, snapshotId: importResult.id } }">查看快照</RouterLink>
     </div>
-    <div v-if="!detailId && section === 'profiles'" class="card">
-      <h3>环境档案</h3>
-      <div style="overflow-x: auto">
-        <table>
-          <tr><th>ID</th><th>主机别名</th><th>客户</th><th>快照数</th><th>说明</th><th>操作</th></tr>
-          <tr v-for="p in profiles" :key="p.id">
+    <section v-if="!detailId && section === 'profiles'" class="surface" aria-labelledby="profiles-heading">
+      <header class="section-heading"><h2 id="profiles-heading">环境档案</h2></header>
+      <div class="toolbar"><label for="environment-profile-filter">查找主机</label><input id="environment-profile-filter" v-model="profileFilter" placeholder="主机别名、客户或档案 ID" /></div>
+      <StatePanel v-if="profilesLoading" kind="loading" title="正在读取环境档案" />
+      <DataTable v-else-if="visibleProfiles.length" label="环境档案列表">
+        <thead><tr><th scope="col">ID</th><th scope="col">主机别名</th><th scope="col">客户</th><th scope="col">快照数</th><th scope="col">说明</th><th scope="col">操作</th></tr></thead>
+        <tbody><tr v-for="p in visibleProfiles" :key="p.id">
             <td>{{ p.id }}</td>
             <td>{{ p.host_alias }}</td>
             <td>{{ (p.customer || {}).name || '—' }}</td>
             <td>{{ p.snapshot_count }}</td>
             <td class="muted">{{ p.description || '—' }}</td>
-            <td><button @click="openProfile(p)">查看画像</button></td>
-          </tr>
-        </table>
-      </div>
-      <p v-if="profilesLoading" class="muted">加载中…</p>
-      <p v-else-if="!profiles.length" class="muted">暂无环境档案，请先导入报告</p>
-    </div>
+            <td><button type="button" @click="openProfile(p)">查看画像</button></td>
+        </tr></tbody>
+      </DataTable>
+      <StatePanel v-else :title="profileFilter ? '没有匹配的主机' : '暂无环境档案'" />
+    </section>
 
     <div v-if="section === 'profiles' && profileLoading" class="card"><p class="muted">画像加载中…</p></div>
     <div v-else-if="section === 'profiles' && profileError" class="card"><p style="color: var(--fail)">{{ profileError }}</p></div>
@@ -524,28 +576,32 @@ onMounted(refresh)
       <p v-if="!profileGroups.length" class="muted">无匹配事实</p>
     </div>
 
-    <div v-if="!detailId && section === 'snapshots'" class="card">
-      <h3>环境快照</h3>
-      <div class="toolbar"><label for="snapshot-filter">查找快照</label><input id="snapshot-filter" v-model="snapshotFilter" placeholder="主机别名、快照 ID 或报告 ID" /></div>
-      <p class="muted">共 {{ snapshotTotal }} 个（最多展示最近 50 个）</p>
-      <div style="overflow-x: auto">
-        <table>
-          <tr><th>ID</th><th>report_id</th><th>主机别名</th><th>采集时间</th><th>深度模式</th><th>事实数</th><th>警告</th><th>操作</th></tr>
-          <tr v-for="s in filteredSnapshots" :key="s.id">
-            <td>{{ s.id }}</td>
-            <td class="muted" style="word-break: break-all">{{ s.report_id }}</td>
-            <td>{{ s.anonymous_host_alias }}</td>
-            <td class="muted"><time :datetime="s.collected_at">{{ formatTime(s.collected_at) }}</time></td>
-            <td>{{ s.deep_mode ? '是' : '否' }}</td>
-            <td>{{ (s.summary || {}).fact_count ?? '—' }}</td>
-            <td>{{ (s.warnings || []).length }}</td>
-            <td><RouterLink :to="{ name: 'environment-detail', params: { projectId, snapshotId: s.id } }">查看快照</RouterLink></td>
-          </tr>
-        </table>
-      </div>
-      <p v-if="snapshotsLoading" class="muted">加载中…</p>
-      <p v-else-if="!snapshots.length" class="muted">暂无快照</p>
-    </div>
+    <section v-if="!detailId && section === 'snapshots'" class="surface" aria-labelledby="snapshots-heading">
+      <header class="section-heading"><h2 id="snapshots-heading">环境快照</h2><span class="muted">共 {{ snapshotTotal }} 份</span></header>
+      <form class="toolbar" @submit.prevent="goToSnapshots(1, snapshotFilter)">
+        <label for="snapshot-filter">查找快照</label><input id="snapshot-filter" v-model="snapshotFilter" maxlength="160" placeholder="主机别名、快照 ID 或报告 ID" />
+        <button type="submit" :disabled="snapshotsLoading">搜索快照</button>
+        <button v-if="snapshotQuery" type="button" @click="goToSnapshots(1, '')">清除搜索</button>
+      </form>
+      <StatePanel v-if="snapshotListError" kind="error" title="环境快照加载失败" :detail="snapshotListError"><button type="button" @click="loadSnapshots">重试</button></StatePanel>
+      <StatePanel v-else-if="snapshotsLoading" kind="loading" title="正在读取环境快照" />
+      <DataTable v-else-if="snapshots.length" label="环境快照列表">
+        <thead><tr><th scope="col">快照</th><th scope="col">主机别名</th><th scope="col">报告 ID</th><th scope="col">采集时间</th>
+          <th scope="col">模式</th><th scope="col">事实数</th><th scope="col">警告</th></tr></thead>
+        <tbody><tr v-for="item in snapshots" :key="item.id">
+          <td><RouterLink :to="{ name: 'environment-detail', params: { projectId, snapshotId: item.id }, query: snapshotListQuery }">快照 #{{ item.id }}</RouterLink></td>
+          <td>{{ item.anonymous_host_alias }}</td><td class="muted"><code>{{ item.report_id }}</code></td>
+          <td><time :datetime="item.collected_at">{{ formatTime(item.collected_at) }}</time></td>
+          <td>{{ item.deep_mode ? '深度' : '基础' }}</td><td>{{ item.summary?.fact_count ?? '—' }}</td><td>{{ item.warnings?.length || 0 }}</td>
+        </tr></tbody>
+      </DataTable>
+      <StatePanel v-else :title="snapshotQuery ? '没有匹配的环境快照' : '暂无环境快照'" />
+      <nav v-if="snapshotTotal > snapshotPageSize" class="pagination" aria-label="环境快照分页">
+        <button type="button" :disabled="snapshotsLoading || snapshotPage === 1" @click="goToSnapshots(snapshotPage - 1)">上一页</button>
+        <span>第 {{ snapshotPage }} / {{ Math.ceil(snapshotTotal / snapshotPageSize) }} 页</span>
+        <button type="button" :disabled="snapshotsLoading || snapshotPage * snapshotPageSize >= snapshotTotal" @click="goToSnapshots(snapshotPage + 1)">下一页</button>
+      </nav>
+    </section>
 
     <StatePanel v-if="detailId && snapshotDetailError && !snapshotDetail" kind="error" title="快照加载失败" :detail="snapshotDetailError"><button @click="refresh">重试</button></StatePanel>
     <div v-if="snapshotDetail" class="card">
@@ -591,22 +647,26 @@ onMounted(refresh)
 
     <div v-if="!detailId && section === 'diff'" class="card">
       <h3>快照差异</h3>
+      <form class="toolbar" @submit.prevent="loadComparisonOptions">
+        <label for="comparison-lookup">查找比较快照</label><input id="comparison-lookup" v-model="comparisonLookup" maxlength="160" placeholder="主机别名、快照 ID 或报告 ID" />
+        <button type="submit" :disabled="comparisonLoading">搜索候选</button>
+      </form>
       <div class="row" style="margin-bottom: 8px">
         <label for="snapshot-diff-base">基准快照</label>
         <select id="snapshot-diff-base" v-model="diffBaseId">
           <option value="">选择基准快照</option>
-          <option v-for="s in snapshots" :key="`base-${s.id}`" :value="String(s.id)">
+          <option v-for="s in comparisonOptions" :key="`base-${s.id}`" :value="String(s.id)">
             #{{ s.id }} · {{ s.anonymous_host_alias }} · {{ s.collected_at }}
           </option>
         </select>
         <label for="snapshot-diff-target">目标快照</label>
         <select id="snapshot-diff-target" v-model="diffTargetId">
           <option value="">选择目标快照</option>
-          <option v-for="s in snapshots" :key="`target-${s.id}`" :value="String(s.id)">
+          <option v-for="s in comparisonOptions" :key="`target-${s.id}`" :value="String(s.id)">
             #{{ s.id }} · {{ s.anonymous_host_alias }} · {{ s.collected_at }}
           </option>
         </select>
-        <button class="primary" :disabled="diffLoading" @click="runDiff">
+        <button class="primary" :disabled="diffLoading || comparisonLoading" @click="runDiff">
           {{ diffLoading ? '比较中…' : '比较' }}
         </button>
       </div>
