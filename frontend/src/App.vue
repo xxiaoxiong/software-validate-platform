@@ -13,6 +13,7 @@ const projects = ref([])
 const token = ref(getToken())
 const loading = ref(Boolean(token.value))
 const error = ref('')
+const loginNotice = ref('')
 const bootError = ref('')
 let boot = null
 
@@ -39,6 +40,7 @@ async function login(username, password) {
   if (loading.value) return
   loading.value = true
   error.value = ''
+  loginNotice.value = ''
   try {
     const result = await api.login(username, password)
     setToken(result.access_token)
@@ -60,8 +62,10 @@ function expireSession() {
   loading.value = false
 }
 
-async function logout() {
+async function logout(message = '') {
   expireSession()
+  error.value = ''
+  loginNotice.value = message
   await router.replace({ name: 'login' })
 }
 
@@ -84,14 +88,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AppShell v-if="user" :user="user" :projects="projects" @logout="logout"
+  <AppShell v-if="user" :user="user" :projects="projects" @logout="logout" @password-changed="logout('密码已更新，请使用新密码登录。')"
     @project-created="project => projects.push(project)" />
   <main v-else-if="token" class="session-frame">
     <StatePanel v-if="bootError" kind="error" title="无法连接工作台" :detail="bootError">
       <button type="button" @click="loadSession">重试</button>
-      <button type="button" @click="logout">重新登录</button>
+      <button type="button" @click="logout()">重新登录</button>
     </StatePanel>
     <StatePanel v-else kind="loading" title="正在载入项目" />
   </main>
-  <LoginView v-else :error="error" :loading="loading" @login="login" />
+  <LoginView v-else :error="error" :notice="loginNotice" :loading="loading" @login="login" />
 </template>

@@ -35,6 +35,7 @@
 |真实升级回滚|scripts/p7/upgrade_rollback_evidence.py，环境参数 VVP_DRILL_EXPECTED_HEAD=f1a84ce30d7b|test-evidence/upgrade/result.json。独立栈由 d4e6f8a1b2c3 升至 f1a84ce30d7b，回退旧镜像并恢复升级前快照，14 项通过|
 |本轮最新迁移升级回滚|scripts/p7/upgrade_rollback_evidence.py，环境参数 VVP_DRILL_EXPECTED_HEAD=b709a64fd812|test-evidence/upgrade-b709a64fd812/result.json，真实更换镜像和迁移头，14 项通过并清理独立资源|
 |初始平台准备|scripts/v2/recovery-lab.ps1 Start 后执行 scripts/v2/browser_initial_setup.py|test-evidence/browser-initial-setup.json。独立空库中，Chrome 完成项目、节点登记同步、镜像登记与真实启动采集清理、环境模板。另存四张交互截图及独立资源清理日志|
+|账号密码管理|scripts/v2/browser_password_change.py，Chrome 登录临时查看者账号|test-evidence/browser-password-change.json。确认不一致、旧密码错误和校验响应脱敏均通过，实际修改后退出，旧密码 401，新密码 200，按 Escape 回到账号菜单。测试账号已停用|
 |Ubuntu DEB 与 XFS|scripts/v2/offline_guest_packages.py，Windows Docker Desktop 的授权 AMD64 KVM 节点|test-evidence/offline-deb-provisioning.json。Guest #190 安装固定版本 tree，实测 `/data` 为 5 GiB XFS，重启、重置和实际原生 HTTP 检查通过。Guest #191 的 x11-utils 缺真实依赖，部署返回 REPRO_GATE_BLOCKED，两个 Guest 均完成清理|
 |GB 级传输峰值|独立 Docker/KVM 栈，scripts/v2/transfer_resource_peaks.py，Chrome、多段传输、实际 cgroup 与磁盘块计数|test-evidence/transfer-resource-peaks/result.json，四阶段共 508 个样本。5 GiB 浏览器阶段约 112.73 秒，Chrome 进程工作集合计峰值约 923 MiB，API 匿名内存约 111 MiB。5 GiB Guest 阶段约 374.86 秒，覆盖盘峰值约 5.10 GiB，最后清零。分别记录文件缓存和工作集，未用系统设置上限替代测量|
 |Guest 复制和下载取消|scripts/v2/browser_transfer_cancellation.py，真实 Chrome 和 KVM Guest|test-evidence/browser-transfer-cancellation.json，已有约 64 MiB 写入时停止 5 GiB 复制，确认暂无最终文件及暂存残留。再复制核对原摘要。Chrome 取消活动下载后重新下载并核对 SHA-256，Guest #196 已清理|

@@ -23,7 +23,7 @@
 |R1-04|IN_PROGRESS|任务事件、预检结论、报告阶段与证据已拆分；完整日志组件待补|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
 |R1-05|IN_PROGRESS|真实详情、刷新与换项目已验证；深链接与权限覆盖未穷举|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
 |R1-06|IN_PROGRESS|安全 GET 重试、取消、响应规范化，部署 REST 事件追赶；旧 SSE 接口迁移未全验|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
-|R1-07|IN_PROGRESS|登录与空项目、新建项目及准备入口可运行；完整密码管理待补|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
+|R1-07|PASS|真实 Chrome 验证登录失败反馈、空项目准备和账号自助修改密码。当前密码服务端核对，确认不一致时保留表单，成功后返回登录且旧密码拒绝。校验响应去除输入值|[空库准备](../../artifacts/v2/test-evidence/browser-initial-setup.json) · [密码实测](../../artifacts/v2/test-evidence/browser-password-change.json)|
 |R1-08|IN_PROGRESS|vue-tsc、Ruff、Chrome 键盘、十组颜色及三分辨率 125% 等效布局已通过。逐表单可访问性和人工评审待补|[browser-visual-density.json](../../artifacts/v2/test-evidence/browser-visual-density.json)|
 
 ## R2

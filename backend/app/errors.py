@@ -45,9 +45,10 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        details = [{key: error[key] for key in ("loc", "type", "msg")} for error in exc.errors()]
         return JSONResponse(
             status_code=422,
-            content=_payload(request, "VALIDATION_ERROR", "请求参数校验失败", exc.errors()),
+            content=_payload(request, "VALIDATION_ERROR", "请求参数校验失败", details),
         )
 
     @app.exception_handler(StarletteHTTPException)

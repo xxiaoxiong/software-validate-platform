@@ -52,7 +52,7 @@ class LoginResponse(BaseModel):
 
 
 class PasswordChange(BaseModel):
-    old_password: str
+    old_password: str = Field(min_length=1, max_length=256)
     new_password: str = Field(min_length=10, max_length=256)
 
 
@@ -79,6 +79,9 @@ def me(user: CurrentUser) -> UserOut:
 
 @router.post("/auth/password")
 def change_password(payload: PasswordChange, user: CurrentUser, session: DbSession) -> dict[str, Any]:
+    user = session.get(User, user.id, with_for_update=True, populate_existing=True)
+    if user is None or not user.is_active:
+        raise ApiError("UNAUTHORIZED", "账号不存在或已禁用", status_code=401)
     if not verify_password(payload.old_password, user.password_hash):
         raise ApiError("INVALID_CREDENTIALS", "原密码错误", status_code=400)
     user.password_hash = hash_password(payload.new_password)

@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { ArrowRight, Boxes, ClipboardCheck, FlaskConical, Layers3, Server } from '@lucide/vue'
 
-defineProps<{ loading: boolean; error: string }>()
+defineProps<{ loading: boolean; error: string; notice?: string }>()
 const emit = defineEmits<{ login: [username: string, password: string] }>()
 const username = ref('admin')
 const password = ref('')
@@ -39,6 +39,7 @@ function submit() {
           <button type="button" class="text-button" :aria-pressed="visible" @click="visible = !visible">{{ visible ? '隐藏' : '显示' }}</button>
         </div>
         <p v-if="error" id="login-error" class="inline-error" role="alert">{{ error }}</p>
+        <p v-else-if="notice" class="muted" role="status">{{ notice }}</p>
         <button class="primary sign-in" :disabled="loading">
           {{ loading ? '正在登录…' : '登录' }} <ArrowRight :size="17" aria-hidden="true" />
         </button>

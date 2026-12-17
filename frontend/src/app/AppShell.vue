@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
-import { Activity, ChevronDown, ChevronsUpDown, CircleHelp, FolderOpen, Layers3, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus } from '@lucide/vue'
+import { Activity, ChevronDown, ChevronsUpDown, CircleHelp, FolderOpen, KeyRound, Layers3, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus } from '@lucide/vue'
 import { api } from '../api'
 import { activateRequestScope } from './request-scope'
 import { groups } from './navigation'
@@ -11,7 +11,7 @@ import StatePanel from '../components/ui/StatePanel.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 
 const props = defineProps({ user: { type: Object, required: true }, projects: { type: Array, required: true } })
-const emit = defineEmits(['logout', 'project-created'])
+const emit = defineEmits(['logout', 'project-created', 'password-changed'])
 const route = useRoute()
 const router = useRouter()
 const projectId = computed(() => Number(route.params.projectId) || null)
@@ -24,6 +24,11 @@ const createDialog = ref(null)
 const form = ref({ key: '', name: '' })
 const formError = ref('')
 const creating = ref(false)
+const accountSummary = ref(null)
+const passwordDialog = ref(null)
+const passwords = ref({ old: '', next: '', confirmation: '' })
+const passwordError = ref('')
+const changingPassword = ref(false)
 const projectKey = computed(() => 'vvp-last-project-' + props.user.id)
 const parentTitle = computed(() => groups.flatMap(group => group.items).find(item => item.name === route.meta.parent)?.label)
 const routeError = computed(() => {
@@ -52,6 +57,36 @@ function toggleNav() {
 function closeAccount(event) {
   const menu = event.target.closest('details')
   if (menu) menu.open = false
+}
+
+function clearPasswordForm() {
+  passwords.value = { old: '', next: '', confirmation: '' }
+  passwordError.value = ''
+}
+
+function afterPasswordDialog() {
+  clearPasswordForm()
+  accountSummary.value?.focus()
+}
+
+async function changePassword() {
+  if (changingPassword.value) return
+  passwordError.value = ''
+  if (passwords.value.next !== passwords.value.confirmation) {
+    passwordError.value = '两次输入的新密码不一致。'
+    return
+  }
+  changingPassword.value = true
+  try {
+    await api.changePassword({ old_password: passwords.value.old, new_password: passwords.value.next })
+    clearPasswordForm()
+    passwordDialog.value.close()
+    emit('password-changed')
+  } catch (failure) {
+    passwordError.value = failure.message
+  } finally {
+    changingPassword.value = false
+  }
 }
 
 function launchProjectDialog() {
@@ -125,13 +160,14 @@ onBeforeUnmount(() => {
         <RouterLink v-if="selected" class="icon-button" title="帮助与常见问题" aria-label="帮助与常见问题"
           :to="{ name: 'knowledge', params: { projectId } }"><CircleHelp :size="18" aria-hidden="true" /></RouterLink>
         <details class="account-menu">
-          <summary class="top-action" :aria-label="'账号菜单 ' + user.username">
+          <summary ref="accountSummary" class="top-action" :aria-label="'账号菜单 ' + user.username">
             <span class="account-avatar">{{ user.username.slice(0, 1).toUpperCase() }}</span>
             <span class="account-name">{{ user.username }}</span><ChevronDown :size="14" aria-hidden="true" />
           </summary>
           <div class="account-popover">
             <div class="account-summary"><strong>{{ user.display_name || user.username }}</strong><small>{{ { admin: '平台管理员', engineer: '研发工程师', delivery: '交付人员', viewer: '只读成员' }[user.role] || user.role }}</small></div>
             <button v-if="isAdmin" type="button" @click="closeAccount($event); launchProjectDialog()"><Plus :size="16" aria-hidden="true" />新建项目</button>
+            <button type="button" @click="closeAccount($event); passwordDialog.showModal()"><KeyRound :size="16" aria-hidden="true" />修改密码</button>
             <button type="button" @click="closeAccount($event); emit('logout')"><LogOut :size="16" aria-hidden="true" />退出</button>
           </div>
         </details>
@@ -183,6 +219,23 @@ onBeforeUnmount(() => {
       </div>
     </main>
     <ConfirmDialog v-bind="confirmation" @answer="finishConfirmation" />
+    <dialog ref="passwordDialog" class="confirm-dialog" aria-labelledby="password-change-title" @close="afterPasswordDialog" @cancel.prevent="!changingPassword && passwordDialog.close()">
+      <form class="dialog-form" @submit.prevent="changePassword">
+        <h2 id="password-change-title">修改密码</h2>
+        <label for="password-current">当前密码</label>
+        <input id="password-current" v-model="passwords.old" type="password" autocomplete="current-password" required maxlength="256" autofocus />
+        <label for="password-new">新密码</label>
+        <input id="password-new" v-model="passwords.next" type="password" autocomplete="new-password" required minlength="10" maxlength="256" aria-describedby="password-change-hint" />
+        <small id="password-change-hint" class="muted">至少输入 10 个字符。</small>
+        <label for="password-confirmation">确认新密码</label>
+        <input id="password-confirmation" v-model="passwords.confirmation" type="password" autocomplete="new-password" required maxlength="256" />
+        <p v-if="passwordError" class="inline-error" role="alert">{{ passwordError }}</p>
+        <div class="dialog-actions">
+          <button type="button" :disabled="changingPassword" @click="passwordDialog.close()">取消</button>
+          <button class="primary" :disabled="changingPassword">{{ changingPassword ? '正在保存…' : '保存并重新登录' }}</button>
+        </div>
+      </form>
+    </dialog>
     <dialog ref="createDialog" class="confirm-dialog" aria-labelledby="project-create-title">
       <form class="dialog-form" @submit.prevent="createProject">
         <h2 id="project-create-title">新建项目</h2>

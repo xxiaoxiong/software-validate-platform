@@ -26,3 +26,5 @@ Chrome 158 首批浏览器执行包含登录、十个功能入口、环境快照
 评分待用户或指定评审人员确认。自动检查、截图与上述开发审查已归档。[缩放、对比度与长列表断言](../../artifacts/v2/test-evidence/browser-visual-density.json) · [工作流恢复](../../artifacts/v2/test-evidence/browser-task-continuity.json) · [角色界面](../../artifacts/v2/test-evidence/browser-admin.json)
 
 环境模板创建区新增明确的参数标签与两组可展开设置。独立空库记录了从无项目、同步节点、镜像验证到模板落库的实际界面。[无项目](../../artifacts/v2/screenshots/after/1440x900/initial-empty-platform.jpg) · [节点](../../artifacts/v2/screenshots/after/1440x900/initial-synchronized-node.jpg) · [镜像验证](../../artifacts/v2/screenshots/after/1440x900/initial-image-probe.jpg) · [离线依赖](../../artifacts/v2/screenshots/after/1440x900/offline-ubuntu-dependency.jpg)
+
+账号菜单的「修改密码」使用原生弹窗和独立输入标签。Chrome 实测打开时焦点进入当前密码，按 Escape 回到账号菜单，验证失败的反馈出现在表单内。[弹窗](../../artifacts/v2/screenshots/after/1440x900/password-change-dialog.jpg) · [断言](../../artifacts/v2/test-evidence/browser-password-change.json)
