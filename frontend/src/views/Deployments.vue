@@ -54,6 +54,11 @@ const streamNotice = ref('')
 const activeJob = ref(null)
 const checkJob = ref(null)
 const deploymentInProgress = computed(() => ['CREATED', 'QUEUED', 'RUNNING'].includes(detail.value?.state))
+const checkDisabledReason = computed(() => {
+  if (deploymentInProgress.value) return '等待当前部署结束。'
+  if (detail.value?.sandbox_state !== 'RUNNING') return '自动检查需要运行中的沙箱。'
+  return ''
+})
 
 function updateList(next) {
   return router.replace({ name: 'deployments', params: { projectId: props.projectId }, query: { ...listQuery.value, ...next } })
@@ -145,7 +150,7 @@ function stopStream() {
 }
 
 async function rerun() {
-  if (!detail.value || busy.value || deploymentInProgress.value) return
+  if (!detail.value || busy.value || checkDisabledReason.value) return
   const signal = selection?.signal
   busy.value = 'checks'
   error.value = ''
@@ -192,6 +197,7 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
       <template #actions>
         <template v-if="runId">
           <RouterLink class="button" :to="{ name: 'deployments', params: { projectId }, query: listQuery }"><ArrowLeft :size="16" />返回部署列表</RouterLink>
+          <button type="button" :disabled="!!busy || loadingDetail" @click="select(runId)"><RefreshCw :size="15" />刷新</button>
           <button v-if="canOperate && detail" type="button" :disabled="!!busy || deploymentInProgress" @click="makeReport">生成报告</button>
         </template>
         <button v-else type="button" :disabled="loading" @click="load"><RefreshCw :size="15" />刷新</button>
@@ -256,7 +262,8 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
         <DeploymentSteps v-if="selectedTab === 'steps'" :project-id="projectId" :run="detail" />
         <template v-else-if="selectedTab === 'checks'">
           <div class="toolbar">
-            <button v-if="canOperate" type="button" :disabled="!!busy || deploymentInProgress" @click="rerun">重新执行检查</button>
+            <button v-if="canOperate" type="button" :disabled="!!busy || !!checkDisabledReason" @click="rerun">重新执行检查</button>
+            <span v-if="canOperate && checkDisabledReason" class="muted">{{ checkDisabledReason }}</span>
             <JobActivity v-if="checkJob" :job="checkJob" :project-id="projectId" title="检查任务" />
           </div>
           <DeploymentChecks :run="detail" />

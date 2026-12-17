@@ -1063,7 +1063,8 @@ onMounted(async () => {
     <div v-if="activeStep === 7" class="card">
       <h3>7. 自动检查结果</h3>
       <div class="row">
-        <button :disabled="!!busy || !deployRun" @click="rerunChecks">重新执行检查</button>
+        <button :disabled="!!busy || !deployRun || deployRun.sandbox_state !== 'RUNNING'" @click="rerunChecks">重新执行检查</button>
+        <span v-if="deployRun && deployRun.sandbox_state !== 'RUNNING'" class="muted">自动检查需要运行中的沙箱。</span>
       </div>
       <div v-if="deployRun">
         <DeploymentChecks :run="deployRun" />

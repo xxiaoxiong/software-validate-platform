@@ -25,6 +25,7 @@
 |历史快照搜索与绑定隔离|scripts/v2/browser_binding.py|test-evidence/browser-binding.json。Chrome 通过编号找到不在首批结果的实际客户快照，修改绑定后当前计划清空，版本 1 的原计划仍保留。直接 API 拒绝旧尝试和错误快照|
 |真实 Docker 部署|scripts/v2/browser_validation.py docker|test-evidence/browser-docker.json，任务 16、Guest 179，离线 Compose 启动、Chrome 访问 Nginx、必测签验、报告 12 的 HTML 下载摘要与清理均通过|
 |部署日志、重查与详情|scripts/v2/browser_validation.py docker --verify-step-logs|[实测证据](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json)包含任务 68 的 Docker 运行 32，部署仍为 RUNNING 时已读取完成步骤日志，15 个步骤事件按序，复制摘要一致。运行 23 的失败日志保留实际退出码 5，另一项目读取返回 404。检查任务 481 形成两轮结果且原部署不变。Docker 准备探测保留退出码 3 并提醒关注，离线安装随后真实成功。报告 14 范围内通过并清理 Guest 210|
+|真实检查的必需与可选|scripts/v2/browser_validation.py native --verify-check-types|[实测](../../artifacts/v2/test-evidence/browser-deployment-check-types.json)中原生 Guest 215 执行 5 项必需检查和 1 项可选文件检查，Chrome 与 API 对照发布配方。已清理的运行 32 禁止点击重查，直接 API 对已清理 Guest 返回 409。实际验收保留失败、未完成和通过三版报告|
 |原生故障与重验|scripts/v2/validation_recovery.py|test-evidence/validation-recovery.json。任务 8 的第一个 Guest 服务真实退出并保留 FAILED 报告。第二个 Guest 使用相同摘要和修正配方实际部署成功，报告保持 INCOMPLETE，旧版本重放返回 409|
 |真实安装、取消和超时|scripts/v2/managed_deployment.py|test-evidence/managed-deployment.json。隔离真实 KVM 的原生与 Docker 成功，取消和超时均确认停止对应 systemd 单元，任务 NEEDS_MANUAL_RECOVERY，部署 UNKNOWN，四台 Guest 全清理|
 |Agent、Worker、数据库故障|scripts/v2/recovery_faults.py|test-evidence/recovery-faults.json。独立栈停止 Agent 后恢复，域保持运行；杀掉 Worker 后真实步骤未重放，尝试数为 1；停止数据库期间存活 200、就绪 503，数据库恢复后就绪 200，实际 Guest 清理|

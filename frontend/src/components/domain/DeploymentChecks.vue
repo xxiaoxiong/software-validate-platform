@@ -31,9 +31,10 @@ function describe(value) {
       <time v-if="round.started_at" :datetime="round.started_at" class="muted">{{ formatTime(round.started_at, { includeSeconds: true }) }}</time>
     </div>
     <DataTable v-if="round?.items?.length" label="自动检查结果">
-      <thead><tr><th scope="col">检查项</th><th scope="col">结果</th><th scope="col">期望</th><th scope="col">Guest 实测</th><th scope="col">说明</th></tr></thead>
+      <thead><tr><th scope="col">检查项</th><th scope="col">要求</th><th scope="col">结果</th><th scope="col">期望</th><th scope="col">Guest 实测</th><th scope="col">说明</th></tr></thead>
       <tbody><tr v-for="(item, index) in round.items" :key="index">
-        <th scope="row">{{ item.name }}</th><td><StatusBadge :status="item.status" /></td>
+        <th scope="row">{{ item.name }}</th><td>{{ item.required == null ? '未记录' : item.required ? '必需' : '可选' }}</td>
+        <td><StatusBadge :status="item.status" /></td>
         <td class="check-value">{{ describe(item.expected) }}</td><td class="check-value">{{ describe(item.actual) }}</td>
         <td class="check-value muted">{{ describe(item.detail) }}</td>
       </tr></tbody>

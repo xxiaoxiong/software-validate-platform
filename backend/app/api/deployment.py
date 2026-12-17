@@ -14,6 +14,7 @@ from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access, ensure_project_capability
 from app.errors import ApiError
+from app.execution.checks import check_name
 from app.jobs.queue import enqueue
 from app.models import (
     AcceptanceChecklist,
@@ -317,6 +318,11 @@ def get_deployment_run(project_id: int, run_id: int, user: CurrentUser, session:
     link = _validation_origin(session, project_id, run.id)
     if link:
         data["validation_task_id"], data["validation_attempt_id"] = link
+    sandbox = session.get(Sandbox, run.sandbox_id)
+    data["sandbox_state"] = sandbox.state if sandbox and sandbox.project_id == project_id else None
+    recipe = session.get(DeploymentRecipe, run.recipe_id)
+    specs = (recipe.spec or {}).get("checks", []) if recipe and recipe.project_id == project_id else []
+    requirements = {check_name(spec, index)[:128]: spec.get("required", True) for index, spec in enumerate(specs)}
     checks = session.scalars(
         select(CheckRun).where(CheckRun.deployment_run_id == run_id).order_by(CheckRun.id.desc())
     ).all()
@@ -329,6 +335,7 @@ def get_deployment_run(project_id: int, run_id: int, user: CurrentUser, session:
                 {
                     "name": i.name,
                     "status": i.status,
+                    "required": (i.evidence or {}).get("required", requirements.get(i.name)),
                     "expected": i.expected,
                     "actual": i.actual,
                     "detail": i.detail,
@@ -398,6 +405,9 @@ def trigger_checks(project_id: int, run_id: int, user: CurrentUser, session: DbS
         raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
     if run.state == "RUNNING":
         raise ApiError("INVALID_STATE", "部署尚未结束", status_code=409)
+    sandbox = session.get(Sandbox, run.sandbox_id)
+    if sandbox is None or sandbox.project_id != project_id or sandbox.state != "RUNNING":
+        raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，无法检查", status_code=409)
     job, created = enqueue(
         session,
         project_id=project_id,

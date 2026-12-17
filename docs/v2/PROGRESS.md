@@ -48,7 +48,7 @@
 |R2-16|IN_PROGRESS|同节点约束、镜像摘要、候选节点与配置显示，节点或模板切换待补验证|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
 |R2-17|IN_PROGRESS|实际创建、事务存 job ID、刷新恢复以及任务中心已测；多种异常和重试待补|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R2-18|IN_PROGRESS|真实 Docker 任务执行中已显示完成步骤和可复制的脱敏日志。历史失败退出码、跨项目读取拒绝及 15 个步骤事件实测通过。长单步命令的连续标准输出仍待扩展|[部署诊断](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json)|
-|R2-19|IN_PROGRESS|Chrome 在同一 Docker Guest 只重跑检查，保留原部署任务和步骤，切换两轮结果并核对实际与期望。漂移分区经刷新复核。自动检查的必需与可选类型仍待统一|[部署诊断](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json)|
+|R2-19|IN_PROGRESS|Chrome 在同一 Docker Guest 只重跑检查，保留原部署任务和步骤并切换两轮。原生 Guest 的 5 项必需、1 项可选均实际运行，工作区显示发布配方的检查要求。已清理 Guest 的按钮不可用，API 返回 409。跳过与采集错误的完整浏览器组合仍待扩测|[部署诊断](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json) · [检查要求](../../artifacts/v2/test-evidence/browser-deployment-check-types.json)|
 |R2-20|IN_PROGRESS|实测预览读写与刷新，签验流程接入固定清单；以最新原生脚本为准|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R2-21|IN_PROGRESS|报告详情、阶段、差异、下载摘要。新任务报告生成与签验需完整复测|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
 |R2-22|IN_PROGRESS|Chrome 更换快照、制品、配方和契约后生成新尝试，保留原计划，直接 API 拒绝旧尝试和错误资产绑定。尚缺全并发回归|[browser-binding.json](../../artifacts/v2/test-evidence/browser-binding.json)|

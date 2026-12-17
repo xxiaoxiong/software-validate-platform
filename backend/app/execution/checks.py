@@ -10,13 +10,18 @@ from app.sandbox.guest import GuestConnector
 CHECK_TYPES = {"process", "systemd", "port", "http", "file", "disk", "log", "external", "container"}
 
 
+def check_name(spec: dict, index: int) -> str:
+    return spec.get("name") or f"{spec.get('type')}-{index}"
+
+
 def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds: int = 5) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for check in checks:
         kind = check.get("type")
-        name = check.get("name") or f"{kind}-{len(results)}"
+        name = check_name(check, len(results))
+        required = check.get("required", True)
         if kind not in CHECK_TYPES:
-            results.append({"name": name, "type": kind, "status": "ERROR", "detail": f"未知检查类型 {kind}"})
+            results.append({"name": name, "type": kind, "required": required, "status": "ERROR", "detail": f"未知检查类型 {kind}"})
             continue
         try:
             result = _run_single(connector, check)
@@ -24,6 +29,7 @@ def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds
             result = {"name": name, "type": kind, "status": "ERROR", "detail": str(exc)[:500]}
         result["name"] = name
         result["type"] = kind
+        result["required"] = required
         results.append(result)
     if observe_seconds:
         time.sleep(observe_seconds)

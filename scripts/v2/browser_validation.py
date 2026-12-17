@@ -13,6 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_workbench import BASE, EVIDENCE, PROJECT, ROOT, login, no_overflow, screenshot
 from guest_profile import wait_job
+from managed_deployment import post
 
 
 def verify_step_log(page, client, run_id, name=None):
@@ -95,7 +96,20 @@ def verify_deployment_workspace(page, client, run_id, job_id, task_url, docker):
             "workspace_screenshot": view, "offline_docker_probe_warned": docker}
 
 
-def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=False):
+def publish_optional_probe(client, scope, sample):
+    path = f"{scope}product-versions/{sample['product_version_id']}/recipes"
+    choices = client.get(path).raise_for_status().json()
+    title = "V2 工程样例 · 可选文件检查"
+    existing = next((choice for choice in choices if choice["name"] == title), None)
+    if existing:
+        return existing["id"]
+    original = next(choice for choice in choices if choice["id"] == sample["recipe_id"])
+    spec = original["spec"]
+    spec["checks"].append({"name": "optional-sample-file", "type": "file", "required": False, "path": "/opt/vvp-app/app.py"})
+    return post(client, path, name=title, mode="native", spec=spec)["id"]
+
+
+def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=False, check_types=False):
     native = mode == "native"
     tests = [
         ("page-load", "样例页面加载", "打开受控预览", "Delivery check 页面显示"),
@@ -112,12 +126,15 @@ def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=Fa
     secret = os.environ["VVP_ADMIN_PASSWORD"]
     auth = client.post("auth/login", json={"username": "admin", "password": secret}).raise_for_status().json()
     client.headers["Authorization"] = "Bearer " + auth["access_token"]
+    if check_types:
+        sample["recipe_id"] = publish_optional_probe(client, scope, sample)
     version_id = sample["product_version_id"]
     product_id = next(product["id"] for product in client.get(scope + "products").raise_for_status().json()
                       if any(row["id"] == version_id for row in client.get(scope + "products/" + str(product["id"])).json()["versions"]))
     evidence = {"mode": mode, "checks": {}}
     guest_id = None
     deployment_job = None
+    run_id = None
 
     def save_archive(record, contents):
         if "project_id" not in sample:
@@ -217,14 +234,25 @@ def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=Fa
                 page.get_by_role("button", name="执行部署", exact=True).last.click()
             assert deploying.value.status == 202
             deployment_job = deploying.value.json()["job_id"]
+            run_id = deploying.value.json()["deployment_run"]["id"]
             if step_logs:
-                run_id = deploying.value.json()["deployment_run"]["id"]
                 expect(page.get_by_role("region", name="部署步骤", exact=True)).to_be_visible(timeout=120000)
                 state_at_first_step = client.get(f"jobs/{deployment_job}").raise_for_status().json()["status"]
                 assert state_at_first_step == "RUNNING", state_at_first_step
                 evidence["live_step_log"] = verify_step_log(page, client, run_id)
                 evidence["live_step_log"].update(run_id=run_id, job=deployment_job, job_state_on_first_step=state_at_first_step)
             page.get_by_role("button", name="下一步：查看自动检查").click(timeout=210000)
+            if check_types:
+                table = page.get_by_role("region", name="自动检查结果", exact=True)
+                optional = table.get_by_role("row").filter(has_text="optional-sample-file")
+                expect(optional.get_by_text("可选", exact=True)).to_be_visible()
+                expect(optional.get_by_text("通过", exact=True)).to_be_visible()
+                expect(table.get_by_text("必需", exact=True).first).to_be_visible()
+                recorded = client.get(f"{scope}deployment-runs/{run_id}").raise_for_status().json()["check_runs"][0]["items"]
+                assert next(check for check in recorded if check["name"] == "optional-sample-file")["required"] is False
+                assert all(check["required"] is True for check in recorded if check["name"] != "optional-sample-file")
+                evidence["check_requirements"] = {"run": run_id, "checks": len(recorded),
+                                                   "screenshot": screenshot(page, "1440x900", "deployment-check-types")}
             page.get_by_role("button", name="下一步：人工验收").click()
             if step_logs:
                 evidence["deployment_workspace"] = verify_deployment_workspace(page, client, run_id, deployment_job, task_url, not native)
@@ -334,6 +362,12 @@ def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=Fa
                 evidence["historical_failed_step_log"] = verify_step_log(page, client, failed_id, recovery["failed_step"])
                 evidence["historical_failed_step_log"]["run_id"] = failed_id
                 assert evidence["historical_failed_step_log"]["exit_line"] != "exit=0"
+            if check_types:
+                historical_run = json.loads((EVIDENCE / "browser-deployment-step-logs.json").read_text("utf8"))["deployment_workspace"]["run"]
+                page.goto(f"{BASE}/projects/{PROJECT}/deployments/{historical_run}?tab=checks")
+                expect(page.get_by_role("button", name="重新执行检查", exact=True)).to_be_disabled()
+                expect(page.get_by_text("自动检查需要运行中的沙箱。", exact=True)).to_be_visible()
+                evidence["historical_run_button_disabled"] = historical_run
             if "project_id" in sample:
                 task = client.get(scope + f"validation-tasks/{task_id}").raise_for_status().json()
                 attempt = task["current_attempt"]
@@ -373,14 +407,17 @@ def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=Fa
                     break
                 time.sleep(1)
             evidence["cleanup"] = terminal
+            if check_types and run_id:
+                stopped = client.post(f"{scope}deployment-runs/{run_id}/checks")
+                assert stopped.status_code == 409 and stopped.json()["error_code"] == "SANDBOX_NOT_RUNNING"
+                evidence["check_after_guest_deleted_http"] = 409
             if "persisted_chain" in evidence:
                 box = client.get(scope + f"sandboxes/{guest_id}").raise_for_status().json()
                 evidence["persisted_chain"]["sandbox_state"] = box["state"]
                 evidence["persisted_chain"]["cleanup_status"] = box["cleanup_status"]
         client.close()
-        dest = "browser-deployment-step-logs.json" if step_logs else (
-            "browser-empty-native-delivery.json" if "project_id" in sample else ("browser-validation.json" if native else "browser-docker.json")
-        )
+        dest = "browser-deployment-check-types.json" if check_types else "browser-deployment-step-logs.json" if step_logs else (
+            "browser-empty-native-delivery.json" if "project_id" in sample else ("browser-validation.json" if native else "browser-docker.json"))
         (EVIDENCE / dest).write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
     assert evidence.get("cleanup") == "SUCCEEDED"
     if "persisted_chain" in evidence:
@@ -395,5 +432,8 @@ if __name__ == "__main__":
     parser.add_argument("--sample", type=Path, help="Use the asset binding produced by browser_assets.py")
     parser.add_argument("--template", type=int, default=1)
     parser.add_argument("--verify-step-logs", action="store_true", help="Read live and historical logs in the prepared local project")
+    parser.add_argument("--verify-check-types", action="store_true", help="Verify required and optional checks in the local native sample")
     arguments = parser.parse_args()
-    main(arguments.mode, arguments.record_video, arguments.sample, arguments.template, arguments.verify_step_logs)
+    if arguments.verify_check_types and (arguments.mode != "native" or arguments.sample or arguments.verify_step_logs):
+        parser.error("--verify-check-types expects the prepared local native sample")
+    main(arguments.mode, arguments.record_video, arguments.sample, arguments.template, arguments.verify_step_logs, arguments.verify_check_types)

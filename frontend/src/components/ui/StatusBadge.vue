@@ -13,6 +13,7 @@ const states: Record<string, [string, Kind]> = {
   TIMED_OUT: ['已超时', 'bad'], NEEDS_MANUAL_RECOVERY: ['需人工恢复', 'warn'], INCOMPLETE: ['未完成', 'warn'],
   CONDITIONAL: ['有条件通过', 'warn'], DEGRADED: ['存在复现差异', 'warn'], RISK: ['有风险', 'warn'], WARNING: ['需关注', 'warn'],
   STABLE: ['稳定', 'good'], DRIFT_DETECTED: ['存在漂移', 'warn'], UNKNOWN: ['未知', 'neutral'],
+  SKIP: ['已跳过', 'neutral'],
   DRAFT: ['待确认', 'pending'], DRAFT_MANUAL_REVIEW: ['需人工核对', 'warn'], CONFIRMED: ['已确认', 'good'], SIGNED: ['已签验', 'good'],
   UNVERIFIED: ['未验证', 'neutral'], CANCELLED: ['已取消', 'neutral'], STOPPED: ['已停止', 'neutral'],
   DELETED: ['已删除', 'neutral'], OFFLINE: ['离线', 'neutral'], DIAGNOSTIC: ['诊断运行', 'warn'],
