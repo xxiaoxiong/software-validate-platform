@@ -297,8 +297,11 @@ class GuestConnector:
             sftp.close()
         return buf.getvalue()
 
-    def publish_file(self, source: BinaryIO, remote_path: str, size: int, digest: str, *, overwrite: bool) -> str:
+    def publish_file(self, source: BinaryIO, remote_path: str, size: int, digest: str, *, overwrite: bool,
+                     checkpoint: Callable[[], None] | None = None) -> str:
         """Stage a file in the Guest and rename it after independent size and digest checks."""
+        if checkpoint:
+            checkpoint()
         parent = posixpath.dirname(remote_path)
         self.mkdir_p(parent)
         free = self.exec(f"df -Pk -- {shlex.quote(parent)}", timeout=30)
@@ -324,15 +327,19 @@ class GuestConnector:
             with sftp.open(temporary, "wx", bufsize=256 * 1024) as target:
                 target.set_pipelined()
                 while block := source.read(256 * 1024):
+                    if checkpoint:
+                        checkpoint()
                     target.write(block)
             if sftp.lstat(temporary).st_size != size:
                 raise ApiError("GUEST_TRANSFER_MISMATCH", "Guest 文件长度与登记值不一致", status_code=502)
-            check = self.exec(f"sha256sum -- {shlex.quote(temporary)}", timeout=600)
+            check = self.exec(f"sha256sum -- {shlex.quote(temporary)}", timeout=600, checkpoint=checkpoint)
             actual = check.stdout.split()[0] if check.exit_code == 0 and check.stdout.strip() else ""
             if actual != digest:
                 raise ApiError("GUEST_TRANSFER_MISMATCH", "Guest 文件摘要与登记值不一致", status_code=502)
             sftp.chmod(temporary, 0o640)
             _check_remote_file(sftp, remote_path)
+            if checkpoint:
+                checkpoint()
             if overwrite:
                 sftp.posix_rename(temporary, remote_path)
             else:

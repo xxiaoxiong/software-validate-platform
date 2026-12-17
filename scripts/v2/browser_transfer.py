@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 
 import httpx
 from playwright.sync_api import expect, sync_playwright
@@ -17,7 +18,9 @@ CHUNK_ACK = re.compile(r"/upload-sessions/([^/]+)/chunks/(\d+)$")
 def main(gib):
     artifact = ROOT / f"artifacts/v2/samples/transfer-{gib}gib.bin"
     assert artifact.stat().st_size == gib * 1024**3
-    batch = json.loads((EVIDENCE / "browser-assets.json").read_text("utf8"))
+    binding = Path(os.environ.get("VVP_V2_TRANSFER_BINDING", EVIDENCE / "browser-assets.json"))
+    output = Path(os.environ.get("VVP_V2_TRANSFER_EVIDENCE", EVIDENCE))
+    batch = json.loads(binding.read_text("utf8"))
     project, product, version = (batch[field] for field in ("project_id", "product_id", "version_id"))
     secret = os.environ["VVP_ADMIN_PASSWORD"]
     started = time.monotonic()
@@ -80,10 +83,15 @@ def main(gib):
     with httpx.Client(base_url=BASE + "/api/v1/", trust_env=False, timeout=120) as client:
         logged = client.post("auth/login", json={"username": "admin", "password": secret}).raise_for_status().json()
         client.headers["Authorization"] = "Bearer " + logged["access_token"]
+        ticket = client.post(f"projects/{project}/read-tickets", json={
+            "purpose": "artifact.download", "object_id": outcome["id"],
+        }).raise_for_status().json()
         received = hashlib.sha256()
         total = 0
-        with client.stream("GET", f"projects/{project}/artifacts/{outcome['id']}/download") as response:
+        with client.stream("GET", f"projects/{project}/artifacts/{outcome['id']}/download",
+                           headers={"X-VVP-Read-Ticket": ticket["ticket"]}) as response:
             response.raise_for_status()
+            assert int(response.headers["Content-Length"]) == artifact.stat().st_size
             for chunk in response.iter_bytes(chunk_size=1024**2):
                 received.update(chunk)
                 total += len(chunk)
@@ -95,7 +103,7 @@ def main(gib):
         "elapsed_seconds": round(time.monotonic() - started, 2),
     }
     file_name = "browser-transfer.json" if gib == 1 else f"browser-transfer-{gib}gib.json"
-    (EVIDENCE / file_name).write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
+    (output / file_name).write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
     print(json.dumps(report))
 
 

@@ -4,12 +4,14 @@ import argparse
 import json
 import os
 import time
+from pathlib import Path
 
 import httpx
 
 from guest_profile import API, ROOT, wait_job
 
-EVIDENCE = ROOT / "artifacts/v2/test-evidence"
+EVIDENCE = Path(os.environ.get("VVP_V2_TRANSFER_EVIDENCE", ROOT / "artifacts/v2/test-evidence"))
+BASE = os.environ.get("VVP_V2_BASE", API.removesuffix("/api/v1/")) + "/api/v1/"
 IMAGE_KEYS = ("arch", "os_version", "source", "license", "path", "format", "sha256", "boot_mode",
               "machine", "firmware", "init_method", "backend")
 
@@ -21,15 +23,17 @@ def main(gib):
     name = f"v2-guest-transfer-{time.time_ns() // 1_000_000}"
     evidence = {"source_artifact": artifact["artifact_id"], "checks": {}}
     checks = evidence["checks"]
-    with httpx.Client(base_url=API, timeout=1800, trust_env=False) as client:
+    with httpx.Client(base_url=BASE, timeout=1800, trust_env=False) as client:
         auth = client.post("auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]})
         client.headers["Authorization"] = "Bearer " + auth.raise_for_status().json()["access_token"]
-        source = next(row for row in client.get("projects/1/os-images").raise_for_status().json()
+        source_project = os.environ.get("VVP_V2_TRANSFER_IMAGE_PROJECT", "1")
+        source = next(row for row in client.get(f"projects/{source_project}/os-images").raise_for_status().json()
                       if row["name"] == "ubuntu-22.04-amd64")
         image = client.post(f"{scope}/os-images", json={
             "name": name, **{key: source[key] for key in IMAGE_KEYS},
         }).raise_for_status().json()
-        probe = client.post(f"{scope}/os-images/{image['id']}/probe", json={"node_id": 1}).raise_for_status().json()
+        node_id = int(os.environ.get("VVP_V2_TRANSFER_NODE", "1"))
+        probe = client.post(f"{scope}/os-images/{image['id']}/probe", json={"node_id": node_id}).raise_for_status().json()
         assert wait_job(client, probe["job_id"])["status"] == "SUCCEEDED"
         evidence["image_probe_job"] = probe["job_id"]
         template = client.post(f"{scope}/sandbox-templates", json={

@@ -17,6 +17,7 @@ from app.execution.checks import CHECK_TYPES
 from app.models import Artifact, DeploymentRecipe, Product, ProductVersion, UploadSession
 from app.product.analysis import analyze_file, normalize_arch
 from app.storage.local import safe_filename, storage
+from app.storage.uploads import remove_staging
 
 router = APIRouter(tags=["products"])
 logger = logging.getLogger(__name__)
@@ -263,9 +264,15 @@ def abort_upload_session(project_id: int, session_id: str, user: CurrentUser, se
     upload = session.get(UploadSession, session_id, with_for_update=True)
     if upload is None or upload.project_id != project_id:
         raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
-    upload.state = "ABORTED"
-    storage.delete(upload.temp_path)
+    if upload.state == "COMPLETED":
+        raise ApiError("INVALID_STATE", "制品已归档，无法取消已完成的上传", status_code=409)
+    if upload.state not in {"ABORTED", "EXPIRED"}:
+        upload.state = "ABORTED"
+        session.commit()
+    cleaned = remove_staging(upload)
     session.commit()
+    if not cleaned:
+        raise ApiError("UPLOAD_CLEANUP_PENDING", "上传已停止，暂存文件等待清理", status_code=503)
     return Response(status_code=204)
 
 

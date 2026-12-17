@@ -266,8 +266,8 @@ export const api = {
     form.append('path', path)
     return request(`/projects/${projectId}/sandboxes/${id}/files/upload`, { method: 'POST', body: form, signal, timeoutMs: 120000 })
   },
-  copyGuestArtifact: (projectId, id, body) => request(`/projects/${projectId}/sandboxes/${id}/files/from-artifact`, {
-    method: 'POST', body, timeoutMs: 1800000,
+  copyGuestArtifact: (projectId, id, body, signal) => request(`/projects/${projectId}/sandboxes/${id}/files/from-artifact`, {
+    method: 'POST', body, signal, timeoutMs: 1800000,
   }),
   terminal: (projectId, sandboxId) => post(`/projects/${projectId}/sandboxes/${sandboxId}/terminal-sessions`),
   closeTerminal: (projectId, sessionId) => post(`/projects/${projectId}/terminal-sessions/${sessionId}/close`),
@@ -343,7 +343,13 @@ async function downloadFile(projectId, purpose, objectId, path, { name, size = 0
   }
   const response = await scopedRead(projectId, purpose, objectId, path, options)
   if (destination) {
-    const file = await destination.createWritable()
+    let file
+    try {
+      file = await destination.createWritable()
+    } catch (error) {
+      await response.body.cancel().catch(() => {})
+      throw error
+    }
     await response.body.pipeTo(file, { signal: options.signal })
     return
   }

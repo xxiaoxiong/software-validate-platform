@@ -36,14 +36,24 @@
 |本轮最新迁移升级回滚|scripts/p7/upgrade_rollback_evidence.py，环境参数 VVP_DRILL_EXPECTED_HEAD=b709a64fd812|test-evidence/upgrade-b709a64fd812/result.json，真实更换镜像和迁移头，14 项通过并清理独立资源|
 |初始平台准备|scripts/v2/recovery-lab.ps1 Start 后执行 scripts/v2/browser_initial_setup.py|test-evidence/browser-initial-setup.json。独立空库中，Chrome 完成项目、节点登记同步、镜像登记与真实启动采集清理、环境模板。另存四张交互截图及独立资源清理日志|
 |Ubuntu DEB 与 XFS|scripts/v2/offline_guest_packages.py，Windows Docker Desktop 的授权 AMD64 KVM 节点|test-evidence/offline-deb-provisioning.json。Guest #190 安装固定版本 tree，实测 `/data` 为 5 GiB XFS，重启、重置和实际原生 HTTP 检查通过。Guest #191 的 x11-utils 缺真实依赖，部署返回 REPRO_GATE_BLOCKED，两个 Guest 均完成清理|
+|GB 级传输峰值|独立 Docker/KVM 栈，scripts/v2/transfer_resource_peaks.py，Chrome、多段传输、实际 cgroup 与磁盘块计数|test-evidence/transfer-resource-peaks/result.json，四阶段共 508 个样本。5 GiB 浏览器阶段约 112.73 秒，Chrome 进程工作集合计峰值约 923 MiB，API 匿名内存约 111 MiB。5 GiB Guest 阶段约 374.86 秒，覆盖盘峰值约 5.10 GiB，最后清零。分别记录文件缓存和工作集，未用系统设置上限替代测量|
+|Guest 复制和下载取消|scripts/v2/browser_transfer_cancellation.py，真实 Chrome 和 KVM Guest|test-evidence/browser-transfer-cancellation.json，已有约 64 MiB 写入时停止 5 GiB 复制，确认暂无最终文件及暂存残留。再复制核对原摘要。Chrome 取消活动下载后重新下载并核对 SHA-256，Guest #196 已清理|
+|上传有效期和清理|独立 Worker，scripts/v2/upload_expiry.py，TTL 30 秒、周期 2 秒|test-evidence/upload-expiry.json，空闲 32.39 秒后观测过期与 `.part` 消失。近期分片保留会话，已发布制品拒绝取消且再次下载的摘要一致|
+|实际出站及权限|scripts/v2/guest_egress_matrix.py、scripts/v2/project_policy_matrix.py|test-evidence/guest-egress-matrix.json 和 project-policy-matrix.json。按指定 IP 与端口放行的规则在真实 KVM 停启后保持。四角色按有效项目权限操作，跨项目制品与票据拒绝、成员撤销立即生效。独立环境两轮清理日志分别为 transfer-peaks-lab-stop.log 和 upload-expiry-lab-stop.log|
 |DEB 来源校验|Ubuntu Jammy APT 签名索引、`apt-get download` 与 `sha256sum -c`，包版权置于 `artifacts/v2/offline-dependencies`|test-evidence/offline-deb-source.log、offline-deb-arm64-source.log、offline-deb-missing-source.log、offline-deb-xfs-source.log。错误 SHA-256、架构、发行版及不存在的制品均在模板创建时拒绝|
-|干净 Ubuntu 离线部署|scripts/p8/at14_clean_guest_deploy.py 配合 scripts/v2/browser_clean_linux.py|test-evidence/clean-linux-a61-jammy/result.json、clean-linux-a61-noble/result.json，两台独立 KVM Guest 在 a61fb2d539e4 迁移头均通过 29/29 项。复启后 Chrome 登录、十功能入口、真实快照导入均通过|
+|干净 Ubuntu 离线部署|scripts/p8/at14_clean_guest_deploy.py 配合 scripts/v2/browser_clean_linux.py，顺次验证 `offline-b709-current`|test-evidence/clean-linux-current-jammy/result.json、clean-linux-current-noble/result.json，两台独立 KVM Guest 在 b709a64fd812 迁移头均通过 29/29 项。重启后 Chrome 登录、十功能入口、真实快照导入均通过|
 |节点并发|scripts/p7/concurrency_capacity.py|test-evidence/concurrency/result.json，1/2/4 沙箱约 36/62/129 秒。5 个 2 vCPU 沙箱提交时 4 个启动，第 5 个据 8 vCPU 配额拒绝。节点统计按任务结束取样|
-|离线发行清单|scripts/p8/package_offline.py 与 scripts/v2/release_inventory.py|test-evidence/offline-inventory-a61-current.json。依据归档 manifest 校验 3 个镜像 ID、43 个 Python 运行包、30 个前端运行包、Go 二进制构建元数据及 3 个发行组件摘要|
-|Linux AMD64 从源码构建|scripts/ci/build.sh|test-evidence/linux-source-build-retry.log。独立 Linux 容器使用 Node 22、Go 1.24，从清洁源码构建两种采集器、Agent 和完整 Vite 前端；记录三个二进制与首页摘要|
+|离线发行清单|scripts/p8/package_offline.py、scripts/v2/release_inventory.py 与 release_license_evidence.py|test-evidence/offline-inventory-b709-current.json、offline-license-b709-current.json。归档 manifest 校验 3 个镜像 ID、44 个 Python 运行包、30 个前端运行包、222 个系统包、Go 构建元数据、静态 Docker 版本及 3 个发行组件摘要|
+|Linux AMD64 从源码构建|scripts/ci/build.sh|test-evidence/linux-source-current.log。独立 Linux 容器使用 Node 22、Go 1.24，从清洁源码构建两种采集器、Agent 和完整 Vite 前端并执行类型检查，记录三个二进制与首页摘要|
 |Git 历史敏感路径核查|`git log --all --name-only` 与 `git ls-files`|test-evidence/git-history-audit.json，仅含路径分类与配置项名。历史有一份环境配置、一枚沙箱 SSH 私钥、三份运行日志与环境报告，当前已全部移出跟踪范围|
 |V1 采集及预检回归|scripts/p8/acceptance_core.py，VVP_REPORT_AMD64 与 VVP_REPORT_REPEAT 选择实际离线采集输入|test-evidence/v1-core-current/result.json，12 项通过，包括同一真实 Linux 两次独立采集、导入比较、两种 ELF 识别、契约发布、跨架构阻断、必测事实缺失时 UNVERIFIED|
 |强制验收索引|scripts/v2/acceptance_index.py|artifacts/v2/acceptance-index.json。0 全部通过，1 有失败，2 未完成或有明确阻塞。历史 AT 结果不计本轮回归通过|
+
+## 发行依赖核对
+
+- 发行包内实际运行输出核对 Docker CLI 和 Engine 27.5.1、Compose 2.32.4、containerd 1.7.25、runc 1.2.4 和 docker-init 的 Tini 0.19.0。安装包和镜像按 SHA-256 记录。解包清单保存子组件路径与文件长度。[实际版本](../../artifacts/v2/test-evidence/offline-static-versions-rerun.log) · [系统包与归档清单](../../artifacts/v2/test-evidence/offline-license-b709-current.json)
+- Docker CLI、Moby、Compose、containerd 和 runc 的对应发布源码主许可证为 Apache-2.0。Tini 对应发布版本的许可证为 MIT。[CLI](https://github.com/docker/cli/blob/v27.5.1/LICENSE) · [Moby](https://github.com/moby/moby/blob/v27.5.1/LICENSE) · [Compose](https://github.com/docker/compose/blob/v2.32.4/LICENSE) · [containerd](https://github.com/containerd/containerd/blob/v1.7.25/LICENSE) · [runc](https://github.com/opencontainers/runc/blob/v1.2.4/LICENSE) · [Tini](https://github.com/krallin/tini/blob/v0.19.0/LICENSE)
+- Python 和前端运行包均能读取发行许可声明。Debian 的 109 个系统包均有包内版权文件。Alpine PostgreSQL 镜像的 `.postgresql-rundeps` 安装组元数据未声明许可证，系统包清单保留该项。正式发放前复核子依赖声明与完整 Notice。[镜像内元数据](../../artifacts/v2/test-evidence/offline-license-b709-current.json)
 
 ## 保留的失败
 
@@ -52,6 +62,7 @@
 - 1 GiB 首轮收到全部分片，二进制分析把 NUL 字节写入 PostgreSQL JSONB，归档事务无法提交。修复后二进制不保留文本预览，文件入库前保留暂存链接，新轮按真实摘要复核。
 - 验证工作区首次恢复时阶段切换过早可用，修复后恢复期间暂停阶段切换。两次尝试的虚机均清理，过程证据保留。
 - 首轮干净部署执行时关闭了浏览器段，记录 27/28。下一轮现场转发真实网关并补跑浏览器，验收 29/29。[初轮](../../artifacts/v2/test-evidence/clean-linux/result.json) · [复测](../../artifacts/v2/test-evidence/clean-linux-browser/result.json)
+- b709 早期测试使用未装 Playwright 的解释器，浏览器阶段未运行。改用正确解释器后，并行测试中的 22.04 浏览器隧道中断。最新版传输候选包在两台干净 Guest 顺次部署，分别完成 29 项并清理。[解释器失败](../../artifacts/v2/test-evidence/clean-linux-b709-jammy/result.json) · [隧道失败](../../artifacts/v2/test-evidence/clean-linux-b709-jammy-browser/result.json) · [新版复测](../../artifacts/v2/test-evidence/clean-linux-current-jammy/result.json)
 - 首轮真实取消已经停止 Guest 单元，但事务拒绝从取消中写入人工恢复状态，尝试列宽也不足。修复状态转换及数据库列后，实际取消和超时均写入恢复状态。数据库停止演练首次探测时限 3 秒，服务端约 3.8 秒返回 503；将探测窗口覆盖连接失败时间后实际取得 503/200。[取消首轮](../../artifacts/v2/test-evidence/managed-deployment-lease-expired.json) · [数据库首轮](../../artifacts/v2/test-evidence/recovery-faults-timeout.json)
 - 新清理复核首次在注销网络前检查 libvirt 的防火墙规则，导致镜像实测清理返回失败。现在先注销指定网络，再验证 Guest 的隔离和转发规则。覆盘删除故障与干净重试随后经过实测。[首轮](../../artifacts/v2/test-evidence/recovery-cleanup-first.log) · [复测](../../artifacts/v2/test-evidence/recovery-cleanup.json)
 - 清洁 Linux 构建首轮的输入复制漏掉 `schemas` 目录，前端契约编辑器无法解析 schema。用完整的受控源码目录重新构建后通过。[首轮](../../artifacts/v2/test-evidence/linux-source-build.log) · [复测](../../artifacts/v2/test-evidence/linux-source-build-retry.log)

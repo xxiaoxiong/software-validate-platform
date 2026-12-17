@@ -48,7 +48,9 @@ const transferList = ref([])
 const selectedFiles = ref([])
 const transferRunning = ref(false)
 const transferError = ref('')
+const downloadName = ref('')
 let transferController
+let downloadController
 const canTransfer = computed(() => canUseTerminal.value && sandbox.value?.state === 'RUNNING')
 
 function guestTarget(name) {
@@ -94,14 +96,15 @@ async function transfer() {
       const target = guestTarget(selected.name)
       const overwrite = files.value.some(row => row.name === selected.name)
       if (overwrite && !await confirmAction('Guest 中已有相同名称的文件。', { title: '覆盖 Guest 文件' })) return
-      const result = await api.copyGuestArtifact(props.projectId, props.sandboxId, { artifact_id: selected.id, path: target, overwrite })
+      const result = await api.copyGuestArtifact(props.projectId, props.sandboxId,
+        { artifact_id: selected.id, path: target, overwrite }, transferController.signal)
       receipts.push(result.path + ' · SHA-256 ' + result.sha256)
     }
     transferPanel.value.close()
     await loadFiles(filePath.value)
     fileMessage.value = receipts.length === 1 ? receipts[0] : `已完成 ${receipts.length} 个文件的 Guest 摘要核对。`
   } catch (failure) {
-    transferError.value = failure.message
+    transferError.value = transferController.signal.aborted ? '已请求取消传输。文件列表会显示此前已完成的文件。' : failure.message
     await loadFiles(filePath.value)
   } finally {
     transferRunning.value = false
@@ -109,15 +112,25 @@ async function transfer() {
 }
 
 async function downloadRow(row) {
+  if (downloadController) return
   error.value = ''
+  downloadName.value = row.name
+  downloadController = new AbortController()
   try {
-    await downloadGuestFile(props.projectId, props.sandboxId, row)
+    await downloadGuestFile(props.projectId, props.sandboxId, row, downloadController.signal)
   } catch (failure) {
     if (failure.name !== 'AbortError') error.value = failure.message
+    else if (downloadController.signal.aborted) fileMessage.value = '已取消下载。'
+  } finally {
+    downloadName.value = ''
+    downloadController = undefined
   }
 }
 
-onBeforeUnmount(() => transferController?.abort())
+onBeforeUnmount(() => {
+  transferController?.abort()
+  downloadController?.abort()
+})
 
 
 const previewPort = ref(18080)
@@ -507,6 +520,8 @@ onMounted(async () => {
     <div v-if="panel === 'files' && sandbox" class="card">
       <div class="row"><h3>文件浏览</h3>
         <button v-if="canTransfer" type="button" class="primary" @click="openTransfer">传输文件</button>
+        <span v-if="downloadName" class="muted" role="status">正在下载 {{ downloadName }}</span>
+        <button v-if="downloadName" type="button" @click="downloadController.abort()">取消下载</button>
       </div>
       <dialog ref="transferPanel" class="confirm-dialog" aria-labelledby="guest-transfer-title" @cancel.prevent="!transferRunning && transferPanel.close()">
         <form class="dialog-form" @submit.prevent="transfer">
@@ -529,7 +544,7 @@ onMounted(async () => {
           <p v-if="transferRunning" role="status">正在传输并核对 Guest SHA-256。</p>
           <div class="dialog-actions">
             <button type="button" :disabled="transferRunning" @click="transferPanel.close()">返回</button>
-            <button v-if="transferRunning && transferMode === 'local'" type="button" @click="transferController.abort()">停止等待</button>
+            <button v-if="transferRunning" type="button" @click="transferController.abort()">取消传输</button>
             <button class="primary" :disabled="transferRunning">开始传输</button>
           </div>
         </form>
@@ -549,7 +564,7 @@ onMounted(async () => {
             <td>{{ formatTime(entry.mtime == null ? null : entry.mtime * 1000) }}</td>
             <td class="muted">{{ entry.mode }}</td>
             <td><button v-if="entry.is_dir || entry.size <= 1024 * 1024" @click="openFile(entry)">{{ entry.is_dir ? '进入' : '查看' }}</button>
-              <button v-if="!entry.is_dir" class="text-button" @click="downloadRow(entry)">下载</button></td>
+              <button v-if="!entry.is_dir" class="text-button" :disabled="Boolean(downloadName)" @click="downloadRow(entry)">下载</button></td>
           </tr>
         </table>
         <p v-if="!files.length" class="muted">目录为空或尚未加载（仅允许 /home、/opt、/srv、/tmp、/var/log、/var/tmp、/data、/root 下路径）。</p>

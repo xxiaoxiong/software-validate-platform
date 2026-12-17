@@ -175,6 +175,12 @@ def run_reaper_once(worker_id: str) -> list[dict]:
     from sqlalchemy import text
 
     from app.sandbox.service import reap_expired
+    from app.storage.uploads import reap_upload_sessions
+
+    with SessionLocal() as session:
+        cleaned = reap_upload_sessions(session)
+    if cleaned:
+        logger.info("Upload staging cleanup count=%d", cleaned, extra={"worker_id": worker_id})
 
     with SessionLocal() as session:
         acquired = session.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": REAP_LOCK_KEY})

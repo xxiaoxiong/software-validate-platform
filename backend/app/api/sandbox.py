@@ -1,12 +1,16 @@
 """沙箱、镜像、模板、文件、终端、预览 API（P4）。"""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import posixpath
 import re
 import uuid
+from collections.abc import Callable
+from contextlib import suppress
+from threading import Event
 from urllib.parse import quote
 from typing import Any
 
@@ -658,14 +662,41 @@ def write_file(project_id: int, sandbox_id: int, payload: FileWrite, user: Curre
 
 
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/files/upload")
-def upload_file(
+async def upload_file(
     project_id: int,
     sandbox_id: int,
+    request: Request,
     user: CurrentUser,
     session: DbSession,
     file: UploadFile = File(...),
     path: str = Form(...),
 ) -> dict:
+    return await _transfer_until_disconnect(request, _upload_file, project_id, sandbox_id, user, session, file, path)
+
+
+async def _transfer_until_disconnect(request: Request, transfer: Callable[..., dict], *args: Any) -> dict:
+    disconnected = Event()
+
+    async def watch_disconnect() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            continue
+        disconnected.set()
+
+    def checkpoint() -> None:
+        if disconnected.is_set():
+            raise ApiError("GUEST_TRANSFER_CANCELLED", "客户端已取消 Guest 文件传输", status_code=409)
+
+    watcher = asyncio.create_task(watch_disconnect())
+    try:
+        return await run_in_threadpool(transfer, *args, checkpoint)
+    finally:
+        watcher.cancel()
+        with suppress(asyncio.CancelledError):
+            await watcher
+
+
+def _upload_file(project_id: int, sandbox_id: int, user: User, session: DbSession, file: UploadFile, path: str,
+                 checkpoint: Callable[[], None]) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
     path = check_guest_path(path)
     target = _reserve_file_transfer(session, project_id, sandbox_id)
@@ -676,7 +707,7 @@ def upload_file(
     file.file.seek(0)
     connector = _ssh_connector(session, target)
     try:
-        connector.publish_file(file.file, path, size, digest, overwrite=True)
+        connector.publish_file(file.file, path, size, digest, overwrite=True, checkpoint=checkpoint)
     finally:
         connector.close()
     record_audit(session, action="sandbox.file_upload", user=user, project_id=project_id, object_type="sandbox",
@@ -695,8 +726,14 @@ def _reserve_file_transfer(session: DbSession, project_id: int, sandbox_id: int)
 
 
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/files/from-artifact")
-def copy_artifact_to_guest(
-    project_id: int, sandbox_id: int, payload: GuestArtifactCopy, user: CurrentUser, session: DbSession,
+async def copy_artifact_to_guest(
+    project_id: int, sandbox_id: int, request: Request, payload: GuestArtifactCopy, user: CurrentUser, session: DbSession,
+) -> dict:
+    return await _transfer_until_disconnect(request, _copy_artifact_to_guest, project_id, sandbox_id, payload, user, session)
+
+
+def _copy_artifact_to_guest(
+    project_id: int, sandbox_id: int, payload: GuestArtifactCopy, user: User, session: DbSession, checkpoint: Callable[[], None],
 ) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
     path = check_guest_path(payload.path)
@@ -712,7 +749,8 @@ def copy_artifact_to_guest(
     connector = _ssh_connector(session, sandbox)
     try:
         with source.open("rb") as handle:
-            sha256 = connector.publish_file(handle, path, artifact.size_bytes, artifact.sha256, overwrite=payload.overwrite)
+            sha256 = connector.publish_file(handle, path, artifact.size_bytes, artifact.sha256,
+                                            overwrite=payload.overwrite, checkpoint=checkpoint)
     finally:
         connector.close()
     record_audit(session, action="sandbox.artifact_copy", user=user, project_id=project_id, object_type="sandbox",

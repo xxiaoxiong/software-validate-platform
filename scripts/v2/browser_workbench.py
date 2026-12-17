@@ -9,7 +9,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = "http://127.0.0.1:8088"
+BASE = os.environ.get("VVP_V2_BASE", "http://127.0.0.1:8088")
 DEST = ROOT / "artifacts/v2/screenshots/after"
 EVIDENCE = ROOT / "artifacts/v2/test-evidence"
 PROJECT = int(os.environ.get("VVP_V2_READ_PROJECT", "1"))
