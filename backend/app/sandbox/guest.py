@@ -42,6 +42,17 @@ def check_guest_path(path: str) -> str:
     return normalized
 
 
+def guest_directory_breadcrumbs(path: str) -> list[dict[str, str]]:
+    root = next(prefix.rstrip("/") for prefix in FILE_ALLOWED_PREFIXES if path == prefix.rstrip("/") or path.startswith(prefix))
+    ancestors = [{"path": root, "name": root}]
+    remainder = path.removeprefix(root).strip("/")
+    if remainder:
+        for name in remainder.split("/"):
+            root += "/" + name
+            ancestors.append({"path": root, "name": name})
+    return ancestors
+
+
 @dataclass
 class CommandResult:
     exit_code: int

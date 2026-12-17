@@ -39,6 +39,10 @@ const previews = ref([])
 
 const files = ref([])
 const filePath = ref('/home/vvp')
+const pathDraft = ref(filePath.value)
+const fileCrumbs = ref([])
+const filesLoading = ref(false)
+const fileListError = ref('')
 const editing = ref({ path: '', content: '' })
 const fileMessage = ref('')
 const transferPanel = ref(null)
@@ -51,6 +55,8 @@ const transferError = ref('')
 const downloadName = ref('')
 let transferController
 let downloadController
+let listingRevision = 0
+let readingRevision = 0
 const canTransfer = computed(() => canUseTerminal.value && sandbox.value?.state === 'RUNNING')
 
 function guestTarget(name) {
@@ -249,15 +255,23 @@ async function deleteSandbox() {
 }
 
 async function loadFiles(path) {
-  error.value = ''
+  const revision = ++listingRevision
+  readingRevision++
+  filesLoading.value = true
+  fileListError.value = ''
   fileMessage.value = ''
   try {
     const data = await api.listFiles(props.projectId, props.sandboxId, path)
+    if (revision !== listingRevision) return
+    if (filePath.value !== data.path) editing.value = { path: '', content: '' }
     files.value = data.entries || []
+    fileCrumbs.value = data.breadcrumbs || []
     filePath.value = data.path
+    pathDraft.value = data.path
   } catch (e) {
-    error.value = e.status === 403 ? `路径被策略禁止：${e.message}` : e.message
-    files.value = []
+    if (revision === listingRevision) fileListError.value = e.message
+  } finally {
+    if (revision === listingRevision) filesLoading.value = false
   }
 }
 
@@ -266,13 +280,15 @@ async function openFile(entry) {
     loadFiles(entry.path)
     return
   }
+  const revision = ++readingRevision
   error.value = ''
   try {
     const data = await api.readFile(props.projectId, props.sandboxId, entry.path)
+    if (revision !== readingRevision) return
     editing.value = { path: data.path, content: data.content }
     fileMessage.value = `已读取 ${data.path}`
   } catch (e) {
-    error.value = e.message
+    if (revision === readingRevision) error.value = e.message
   }
 }
 
@@ -344,9 +360,16 @@ async function copyPreview(preview) {
 }
 
 watch(() => [props.projectId, props.sandboxId], () => {
+  listingRevision++
+  readingRevision++
   editing.value = { path: '', content: '' }
   previewUrls.value = {}
   files.value = []
+  filePath.value = '/home/vvp'
+  pathDraft.value = filePath.value
+  fileCrumbs.value = []
+  fileListError.value = ''
+  filesLoading.value = false
   job.value = null
   load()
 })
@@ -519,7 +542,7 @@ onMounted(async () => {
 
     <div v-if="panel === 'files' && sandbox" class="card">
       <div class="row"><h3>文件浏览</h3>
-        <button v-if="canTransfer" type="button" class="primary" @click="openTransfer">传输文件</button>
+        <button v-if="canTransfer" type="button" class="primary" :disabled="filesLoading || !fileCrumbs.length" @click="openTransfer">传输文件</button>
         <span v-if="downloadName" class="muted" role="status">正在下载 {{ downloadName }}</span>
         <button v-if="downloadName" type="button" @click="downloadController.abort()">取消下载</button>
       </div>
@@ -549,11 +572,21 @@ onMounted(async () => {
           </div>
         </form>
       </dialog>
-      <form class="row" @submit.prevent="loadFiles(filePath)">
-        <input v-model="filePath" aria-label="Guest 目录" style="flex: 1; min-width: 180px" placeholder="/home/vvp" />
-        <button :disabled="sandbox.state !== 'RUNNING'">打开目录</button>
+      <nav v-if="fileCrumbs.length" class="guest-path" aria-label="Guest 目录路径">
+        <ol>
+          <li v-for="(crumb, index) in fileCrumbs" :key="crumb.path">
+            <span v-if="index === fileCrumbs.length - 1" aria-current="location" :title="crumb.path">{{ crumb.name }}</span>
+            <button v-else type="button" class="text-button" :title="crumb.path" @click="loadFiles(crumb.path)">{{ crumb.name }}</button>
+          </li>
+        </ol>
+      </nav>
+      <form class="row" @submit.prevent="loadFiles(pathDraft.trim())">
+        <input v-model="pathDraft" aria-label="Guest 目录" style="flex: 1; min-width: 180px" placeholder="/home/vvp" required />
+        <button :disabled="sandbox.state !== 'RUNNING' || filesLoading">打开目录</button>
         <span class="muted">{{ fileMessage }}</span>
       </form>
+      <p v-if="filesLoading" class="muted" role="status">正在读取 Guest 目录…</p>
+      <p v-if="fileListError" class="inline-error" role="alert">{{ fileListError }}</p>
       <div style="overflow-x: auto; margin-top: 8px">
         <table>
           <tr><th>名称</th><th>类型</th><th>大小</th><th>修改时间</th><th>权限</th><th>操作</th></tr>
@@ -567,7 +600,7 @@ onMounted(async () => {
               <button v-if="!entry.is_dir" class="text-button" :disabled="Boolean(downloadName)" @click="downloadRow(entry)">下载</button></td>
           </tr>
         </table>
-        <p v-if="!files.length" class="muted">目录为空或尚未加载（仅允许 /home、/opt、/srv、/tmp、/var/log、/var/tmp、/data、/root 下路径）。</p>
+        <p v-if="!files.length && !filesLoading && !fileListError" class="muted">{{ fileCrumbs.length ? '当前目录为空。' : '启动沙箱后可浏览 Guest 文件。' }}</p>
       </div>
       <div v-if="editing.path" style="margin-top: 8px">
         <p class="muted">{{ editing.path }}</p>
@@ -615,3 +648,11 @@ onMounted(async () => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.guest-path { margin-block: var(--space-3); }
+.guest-path ol { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.guest-path li { min-width: 0; overflow-wrap: anywhere; }
+.guest-path li + li::before { content: '/'; margin-inline: var(--space-1); color: var(--muted); }
+.guest-path [aria-current='location'] { font-weight: 600; }
+</style>

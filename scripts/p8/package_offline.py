@@ -23,8 +23,9 @@ def main(out, frontend):
         if arch.strip() != "linux/amd64":
             raise RuntimeError(f"{name} {arch}")
     subprocess.run(["docker", "image", "save", "-o", str(images), *IMAGES], check=True)
-    names = ["docker-compose.yml", "backend/.env.example", "backend/requirements.txt",
-             "infra/nginx/workbench.conf", "README.md", *("artifacts/bin/" + name for name in ASSETS)]
+    names = ["docker-compose.yml", "backend/.env.example", "backend/requirements.txt", "backend/requirements-build.txt",
+             "backend/requirements-container.lock", "frontend/package-lock.json", "infra/nginx/workbench.conf", "README.md",
+             *("artifacts/bin/" + name for name in ASSETS)]
     files = {name: ROOT / name for name in names}
     for name in ("DEPLOY.md", "USER_GUIDE.md"):
         current = ROOT / "docs" / name

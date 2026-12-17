@@ -43,7 +43,7 @@ from app.models import (
     User,
     utcnow,
 )
-from app.sandbox.guest import check_guest_path
+from app.sandbox.guest import check_guest_path, guest_directory_breadcrumbs
 from app.sandbox.offline_packages import OfflinePackageProfile, bind_offline_packages
 from app.sandbox.provisioning import SystemProfile
 from app.sandbox.service import (
@@ -624,9 +624,13 @@ def list_files(
     connector = _ssh_connector(session, sandbox)  # type: ignore[arg-type]
     try:
         entries = connector.listdir(path)
+    except FileNotFoundError as exc:
+        raise ApiError("NOT_FOUND", "Guest 目录不存在", status_code=404) from exc
+    except PermissionError as exc:
+        raise ApiError("FORBIDDEN_PATH", "Guest 账号无权读取该目录", status_code=403) from exc
     finally:
         connector.close()
-    return {"path": path, "entries": entries}
+    return {"path": path, "breadcrumbs": guest_directory_breadcrumbs(path), "entries": entries}
 
 
 @router.get("/projects/{project_id}/sandboxes/{sandbox_id}/files/content")

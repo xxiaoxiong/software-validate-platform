@@ -13,7 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 from browser_workbench import BASE, EVIDENCE, PROJECT, ROOT, login, screenshot
 
 
-def main(mode):
+def main(mode, record_video=False, sample_path=None, template_id=1):
     native = mode == "native"
     tests = [
         ("page-load", "样例页面加载", "打开受控预览", "Delivery check 页面显示"),
@@ -23,7 +23,8 @@ def main(mode):
         ("reload", "样例站点刷新", "刷新页面并读取主标题", "刷新返回 HTTP 200 且页面标题保持"),
     ]
     sample_name = "native-after-fix-run.json" if native else "docker-ok-run.json"
-    sample = json.loads((ROOT / "artifacts/test-evidence/p5-deployment" / sample_name).read_text("utf8"))
+    sample_path = sample_path or ROOT / "artifacts/test-evidence/p5-deployment" / sample_name
+    sample = json.loads(sample_path.read_text("utf8"))
     scope = f"projects/{PROJECT}/"
     client = httpx.Client(base_url=BASE + "/api/v1/", timeout=45, trust_env=False)
     secret = os.environ["VVP_ADMIN_PASSWORD"]
@@ -35,10 +36,27 @@ def main(mode):
     evidence = {"mode": mode, "checks": {}}
     guest_id = None
 
+    def save_archive(record, contents):
+        if "project_id" not in sample:
+            return
+        archive = EVIDENCE / "browser-empty-delivery-reports"
+        archive.mkdir(exist_ok=True)
+        file = archive / f"report-{record['report_id']}-v{record['version']}.html"
+        file.write_bytes(contents)
+        evidence.setdefault("report_archives", []).append({
+            "path": file.relative_to(ROOT).as_posix(), "sha256": record["sha256"], "verdict": record["verdict"],
+        })
+
     try:
         with sync_playwright() as automation:
             browser = automation.chromium.launch(channel=os.environ.get("VVP_BROWSER", "chrome"))
-            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            layout = {"width": 1440, "height": 900}
+            video_options = {} if not record_video else {
+                "record_video_dir": ROOT / "artifacts/v2/videos" / f"{mode}-{time.time_ns() // 1_000_000}",
+                "record_video_size": layout,
+            }
+            context = browser.new_context(viewport=layout, **video_options)
+            page = context.new_page()
             login(page, secret, "1440x900")
             page.goto(BASE + "/" + scope + f"products/{product_id}")
             page.get_by_label("当前版本").select_option(str(version_id))
@@ -87,7 +105,7 @@ def main(mode):
             page.get_by_placeholder("确认说明").fill(f"V2 {mode} 样例实测")
             page.get_by_role("button", name="确认计划", exact=True).click()
             page.get_by_role("button", name="下一步：创建沙箱").click()
-            page.get_by_label("沙箱模板").select_option("1")
+            page.get_by_label("沙箱模板").select_option(str(template_id))
             page.get_by_placeholder("沙箱名称（可选）").fill(f"v2-{mode}-workflow-" + time.strftime("%H%M%S"))
             with page.expect_response(re.compile(r"/api/v1/projects/\d+/sandboxes$")) as reply:
                 page.get_by_role("button", name="创建沙箱", exact=True).click()
@@ -174,6 +192,7 @@ def main(mode):
                 assert app.reload().status == 200
                 expect(heading).to_be_visible()
                 evidence["checks"]["real_guest_nginx_serves_after_reload"] = True
+            preview_video = app.video
             app.close()
 
             page.goto(task_url)
@@ -195,7 +214,8 @@ def main(mode):
             evidence["report"] = generate_report("PASS_IN_SCOPE")
             with page.expect_download() as download:
                 page.get_by_role("button", name="打开报告", exact=True).click()
-            report_digest = hashlib.sha256(Path(download.value.path()).read_bytes()).hexdigest()
+            report_bytes = Path(download.value.path()).read_bytes()
+            report_digest = hashlib.sha256(report_bytes).hexdigest()
             assert report_digest == evidence["report"]["sha256"]
             evidence["checks"]["browser_report_download_matches_digest"] = True
             if native:
@@ -203,10 +223,39 @@ def main(mode):
                     previous = evidence[key]
                     contents = client.get(f"{scope}reports/{previous['report_id']}/download").raise_for_status().content
                     assert hashlib.sha256(contents).hexdigest() == previous["sha256"]
+                    save_archive(previous, contents)
                 detail = client.get(f"{scope}reports/{evidence['report']['report_id']}").raise_for_status().json()
                 revisions = [evidence[key]["report_id"] for key in ("report", "incomplete_revision", "failed_revision")]
                 assert [row["id"] for row in detail["revisions"]] == revisions and detail["validation_task_id"] == task_id
                 evidence["checks"]["archived_versions_are_immutable_and_traceable"] = True
+            save_archive(evidence["report"], report_bytes)
+            if "project_id" in sample:
+                task = client.get(scope + f"validation-tasks/{task_id}").raise_for_status().json()
+                attempt = task["current_attempt"]
+                keys = ("snapshot_id", "artifact_id", "product_version_id", "contract_version_id", "recipe_id")
+                binding = {key: attempt["binding"][key] for key in keys}
+                assert task["project_id"] == sample["project_id"] == PROJECT
+                assert binding == {key: sample[key] for key in keys}
+                assert attempt["report_id"] == evidence["report"]["report_id"] and attempt["report_verdict"] == "PASS_IN_SCOPE"
+                assert attempt["precheck"] == "PASS" and attempt["deployment_state"] == "SUCCEEDED"
+                assert attempt["reproduction"] == "VERIFIED" and attempt["acceptance_signed_at"]
+                evidence["checks"]["created_assets_match_final_persisted_attempt"] = True
+                evidence["persisted_chain"] = {"project_id": PROJECT, "template_id": template_id, "input_bindings": binding,
+                                               **{key: attempt[key] for key in ("compatibility_run_id", "plan_id", "deployment_run_id",
+                                                                               "acceptance_signed_at", "reproduction", "deployment_state",
+                                                                               "report_id", "report_verdict")}}
+            workbench_video = page.video
+            context.close()
+            if record_video:
+                evidence["interaction_videos"] = {}
+                for kind, video in (("workbench", workbench_video), ("guest_preview", preview_video)):
+                    file = video.path()
+                    assert file.stat().st_size > 1024
+                    with file.open("rb") as stream:
+                        evidence["interaction_videos"][kind] = {
+                            "path": file.relative_to(ROOT).as_posix(), "bytes": file.stat().st_size,
+                            "sha256": hashlib.file_digest(stream, "sha256").hexdigest(),
+                        }
             browser.close()
     finally:
         if guest_id:
@@ -217,14 +266,24 @@ def main(mode):
                     break
                 time.sleep(1)
             evidence["cleanup"] = terminal
+            if "persisted_chain" in evidence:
+                box = client.get(scope + f"sandboxes/{guest_id}").raise_for_status().json()
+                evidence["persisted_chain"]["sandbox_state"] = box["state"]
+                evidence["persisted_chain"]["cleanup_status"] = box["cleanup_status"]
         client.close()
-        dest = "browser-validation.json" if native else "browser-docker.json"
+        dest = "browser-empty-native-delivery.json" if "project_id" in sample else ("browser-validation.json" if native else "browser-docker.json")
         (EVIDENCE / dest).write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
     assert evidence.get("cleanup") == "SUCCEEDED"
+    if "persisted_chain" in evidence:
+        assert evidence["persisted_chain"]["cleanup_status"] == "DONE"
     print(mode, "workflow", evidence["task_id"], evidence["report"]["verdict"], "cleanup", evidence["cleanup"])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("native", "docker"), nargs="?", default="native")
-    main(parser.parse_args().mode)
+    parser.add_argument("--record-video", action="store_true", help="Save workbench and preview viewport recordings")
+    parser.add_argument("--sample", type=Path, help="Use the asset binding produced by browser_assets.py")
+    parser.add_argument("--template", type=int, default=1)
+    arguments = parser.parse_args()
+    main(arguments.mode, arguments.record_video, arguments.sample, arguments.template)

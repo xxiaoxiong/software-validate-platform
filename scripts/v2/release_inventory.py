@@ -47,7 +47,15 @@ def main(bundle, output):
     packages = json.loads(run("docker", "run", "--rm", "--network", "none", "--entrypoint", "python", images[0]["id"], "-c", BACKEND_INVENTORY))
 
     frontend = ROOT / "frontend"
-    lock = json.loads((frontend / "package-lock.json").read_text(encoding="utf8"))
+    inputs = {}
+    with tarfile.open(bundle / "platform-bundle.tar.gz", mode="r:gz") as archive:
+        names = {"backend/requirements.txt", "backend/requirements-build.txt", "backend/requirements-container.lock", "frontend/package-lock.json"}
+        for item in archive:
+            if item.name in names:
+                with archive.extractfile(item) as source:
+                    inputs[item.name] = source.read()
+    frontend_lock = inputs.get("frontend/package-lock.json") or (frontend / "package-lock.json").read_bytes()
+    lock = json.loads(frontend_lock)
     runtime = []
     for path, locked in lock["packages"].items():
         if not path or locked.get("dev"):
@@ -81,8 +89,9 @@ def main(bundle, output):
 
     data = {"images": images, "backend_packages": packages, "frontend_runtime_packages": runtime,
             "go_binaries": commands, "artifacts": assets,
-            "lock_sha256": digest(frontend / "package-lock.json"),
-            "backend_requirements_sha256": digest(ROOT / "backend/requirements.txt")}
+            "lock_sha256": hashlib.sha256(frontend_lock).hexdigest(),
+            "backend_requirements_sha256": hashlib.sha256(inputs["backend/requirements.txt"]).hexdigest(),
+            "archived_dependency_input_sha256": {name: hashlib.sha256(data).hexdigest() for name, data in inputs.items()}}
     output.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
     print(f"Verified {len(assets)} bundle components, {len(images)} image IDs, {len(packages)} Python and {len(runtime)} JavaScript packages")
 

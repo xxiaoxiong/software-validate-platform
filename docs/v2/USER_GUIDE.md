@@ -29,3 +29,15 @@
 ## 角色
 
 当前权限仍遵循既有服务端角色级别，项目成员身份同时受全局角色上限约束。viewer 可查看，delivery 有导入、预检、部署和验收权限，engineer 可维护技术资产和执行沙箱操作，admin 可管理节点与用户。工程手册中的能力矩阵需随未完成的 R3-08 迁移继续复核。
+
+## 构建依赖
+
+控制面镜像使用 `backend/requirements.txt` 的直接依赖和 `backend/requirements-container.lock` 的完整固定版本及轮文件摘要。`requirements-build.txt` 锁定构建用 pip 及发行摘要。镜像构建时核对哈希和依赖关系，完成安装后移除 pip。离线发行包同时保留这些输入和前端 lockfile。
+
+调整 Python 依赖后，用 Python 3.12 对应的锁定输入生成新的 wheel 哈希清单，复核锁文件差异，再重新构建并审计实际安装的软件包。开发机可通过 `UV_CACHE_DIR` 和 `UV_PYTHON_INSTALL_DIR` 将构建缓存及托管 Python 都放在项目的 `artifacts/` 下。
+
+```sh
+uv pip compile backend/requirements.txt --python-version 3.12 --universal \
+  --only-binary ':all:' --generate-hashes --no-annotate \
+  --output-file backend/requirements-container.lock
+```
