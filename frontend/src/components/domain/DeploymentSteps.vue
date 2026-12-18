@@ -70,8 +70,10 @@ onBeforeUnmount(() => request?.abort())
     <DataTable v-if="run.steps?.length" label="部署步骤">
       <thead><tr><th scope="col">步骤</th><th scope="col">状态</th><th scope="col">退出码</th><th scope="col">耗时</th><th scope="col">日志</th></tr></thead>
       <tbody><tr v-for="step in run.steps" :key="step.id">
-        <th scope="row"><span class="muted">{{ step.seq }}.</span> {{ step.name }}</th>
-        <td><StatusBadge :status="step.status" /></td><td>{{ step.exit_code ?? '—' }}</td>
+        <th scope="row"><span class="muted">{{ step.seq }}.</span> {{ step.name }}<div v-if="step.run_as === 'root'" class="muted">Guest root</div></th>
+        <td><StatusBadge :status="step.status" /></td><td>{{ step.exit_code ?? '—' }}
+          <div v-if="step.expected_exit_code != null" class="muted">预期 {{ step.expected_exit_code }}</div>
+        </td>
         <td>{{ step.duration_seconds == null ? '—' : `${step.duration_seconds.toFixed(2)} 秒` }}</td>
         <td><button v-if="step.has_log" type="button" class="text-button" :aria-label="'查看日志 ' + step.name"
           :aria-expanded="open?.id === step.id" @click="show(step, $event.currentTarget)"><FileText :size="15" aria-hidden="true" />查看日志</button>

@@ -40,7 +40,7 @@
 |R2-08|IN_PROGRESS|暂停、选择文件、SHA-256 校验与分片续传实测。尚缺完整拖放和失效分支|[browser-transfer.json](../../artifacts/v2/test-evidence/browser-transfer.json)|
 |R2-09|IN_PROGRESS|保留制品分析，未知二进制只保留元数据；OCI 多架构页面需专项测试|[browser-transfer.json](../../artifacts/v2/test-evidence/browser-transfer.json)|
 |R2-10|PASS|可视化编辑按事实域提供字典字段、单位和比较方式；Chrome 完成发布、JSON 下载和导入、三类版本差异核对。实采快照验证全部 21 个比较器及布尔类型错误、未测版本和条件行为，历史发布摘要保持|[完整实测](../../artifacts/v2/test-evidence/browser-contract-versions.json)|
-|R2-11|IN_PROGRESS|实际通过浏览器发布、修订与保留配方。执行身份、secret 引用和全离线配置待补|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
+|R2-11|IN_PROGRESS|配方已通过 Chrome 发布、修订和历史复核。原生样例实测 Guest root 与普通用户、非敏感变量、非零预期退出码和离线开关。预期退出码不符时阻断后续步骤。凭据引用和 Docker 专项复验待补|[编辑与运行](../../artifacts/v2/test-evidence/browser-recipe-execution.json) · [资产回归](../../artifacts/v2/test-evidence/browser-assets.json)|
 |R2-12|PASS|发布固定清单记载必测、选测、操作、预期和证据要求。实际部署使用该版本，直接接口拒绝缺必测证据和无理由跳过选测，完整清单通过签验|[浏览器签验](../../artifacts/v2/test-evidence/browser-acceptance-evidence.json)|
 |R2-13|PASS|Chrome 实测按客户或主机、产品、阶段、状态和日期组合筛选，历史失败版不覆盖当前报告状态。打开详情返回、刷新和真实分页均恢复条件；任务服务器端保存并支持重新登录继续|[筛选与分页](../../artifacts/v2/test-evidence/browser-validation-filters.json) · [任务恢复](../../artifacts/v2/test-evidence/browser-task-continuity.json)|
 |R2-14|IN_PROGRESS|快照入口与发布选择已实测，支持按项目搜索旧客户快照、按产品版本筛选与分页制品及历史任务恢复。所有阻断与候选提示仍需扩测|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json) · [browser-binding.json](../../artifacts/v2/test-evidence/browser-binding.json)|

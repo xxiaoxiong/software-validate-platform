@@ -18,6 +18,11 @@ from app.sandbox.guest import GuestConnector
 DOCKER_INSTALL_TIMEOUT = 900
 
 
+def ensure_offline_network(sandbox: Sandbox, recipe: DeploymentRecipe) -> None:
+    if (recipe.spec or {}).get("offline_only") and (sandbox.network_config or {}).get("mode") != "isolated":
+        raise ApiError("OFFLINE_NETWORK_REQUIRED", "离线配方需要隔离网络模式的 Guest", status_code=409)
+
+
 @dataclass
 class StepResult:
     name: str
@@ -28,10 +33,12 @@ class StepResult:
     duration_seconds: float
     kind: str = "shell"
     required: bool = True
+    expected_exit_code: int = 0
+    run_as: str = "guest"
 
     @property
     def status(self) -> str:
-        if self.exit_code == 0:
+        if self.exit_code == self.expected_exit_code:
             return "SUCCEEDED"
         return "FAILED" if self.required else "WARNING"
 
@@ -54,16 +61,32 @@ class DeploymentExecutor:
         self.spec = recipe.spec or {}
         self.before_step = None
         self.on_step = None  # 由编排层注入，用于逐步持久化
-        self.run_command = connector.exec
+        self.run_command = self._execute_command
 
     def run(self, context: dict[str, Any]) -> ExecutionResult:
         raise NotImplementedError
 
     # --- 公共步骤 ---------------------------------------------------------
-    def _run_step(self, name: str, command: str, *, timeout: int = 600, required: bool = True) -> StepResult:
+    def _execute_command(self, command: str, *, timeout: int, run_as: str):
+        if run_as == "root":
+            command = shlex.join(["sudo", "-n", "/bin/bash", "-c", command])
+        return self.connector.exec(command, timeout=timeout)
+
+    def recipe_steps(self) -> list[StepResult]:
+        variables = self.spec.get("variables") or {}
+        exports = "".join(f"export {shlex.quote(name + '=' + value)}\n" for name, value in variables.items())
+        return [
+            self._run_step(str(step.get("name", "step")), exports + str(step["command"]), timeout=int(step.get("timeout_seconds", 600)),
+                           required=step.get("required", True), run_as=step.get("run_as", "guest"),
+                           expected_exit_code=step.get("expected_exit_code", 0))
+            for step in self.spec.get("steps", [])
+        ]
+
+    def _run_step(self, name: str, command: str, *, timeout: int = 600, required: bool = True,
+                  run_as: str = "guest", expected_exit_code: int = 0) -> StepResult:
         if self.before_step:
             self.before_step()
-        result = self.run_command(command, timeout=timeout)
+        result = self.run_command(command, timeout=timeout, run_as=run_as)
         step = StepResult(
             name=name,
             command=command,
@@ -72,10 +95,12 @@ class DeploymentExecutor:
             stderr=result.stderr[-20000:],
             duration_seconds=result.duration_seconds,
             required=required,
+            expected_exit_code=expected_exit_code,
+            run_as=run_as,
         )
         if self.on_step is not None:
             self.on_step(step)
-        if required and result.exit_code != 0:
+        if required and step.status != "SUCCEEDED":
             raise StepFailure(step)
         return step
 
@@ -89,7 +114,7 @@ class DeploymentExecutor:
 
 class StepFailure(Exception):
     def __init__(self, step: StepResult) -> None:
-        super().__init__(f"步骤失败: {step.name} (exit={step.exit_code})")
+        super().__init__(f"步骤失败: {step.name} (exit={step.exit_code}, expected={step.expected_exit_code})")
         self.step = step
 
 
@@ -105,9 +130,7 @@ class DockerAdapter(DeploymentExecutor):
         docker = str(self.spec.get("docker_cmd") or "sudo docker")
 
         steps.append(self.preflight())
-        for step in self.spec.get("steps", []):
-            steps.append(self._run_step(step["name"], step["command"], timeout=int(step.get("timeout_seconds", 600)),
-                                        required=bool(step.get("required", True))))
+        steps.extend(self.recipe_steps())
         install = self.spec.get("install_docker")
         steps.append(
             self._run_step(
@@ -157,9 +180,10 @@ class DockerAdapter(DeploymentExecutor):
             'test "$(sudo docker image inspect --format "{{.Os}}/{{.Architecture}}" "$image")" = "linux/$arch"; done',
         )
         steps.append(inspect)
+        offline_flags = " --pull never --no-build" if self.spec.get("offline_only") else ""
         up = self._run_step(
             "compose-up",
-            f"cd {shlex.quote(remote_dir)} && sudo docker compose -f {shlex.quote(compose_file)} up -d --remove-orphans",
+            f"cd {shlex.quote(remote_dir)} && sudo docker compose -f {shlex.quote(compose_file)} up -d --remove-orphans{offline_flags}",
             timeout=1800,
         )
         steps.append(up)
@@ -206,25 +230,17 @@ class NativeAdapter(DeploymentExecutor):
         if artifact.kind == "rpm":
             steps.append(self._run_step("install-rpm", f"sudo rpm -Uvh --replacepkgs {shlex.quote(artifact_path)}", timeout=1800))
         elif artifact.kind == "deb":
+            fallback = "" if self.spec.get("offline_only") else " || sudo env DEBIAN_FRONTEND=noninteractive apt-get -f install -y"
             steps.append(
                 self._run_step(
                     "install-deb",
-                    f"sudo env DEBIAN_FRONTEND=noninteractive dpkg -i {shlex.quote(artifact_path)} || "
-                    f"sudo env DEBIAN_FRONTEND=noninteractive apt-get -f install -y",
+                    f"sudo env DEBIAN_FRONTEND=noninteractive dpkg -i {shlex.quote(artifact_path)}{fallback}",
                     timeout=1800,
                 )
             )
         elif artifact.kind == "offline-bundle":
             steps.append(self._run_step("unpack-bundle", f"sudo tar -xzf {shlex.quote(artifact_path)} -C {shlex.quote(remote_dir)}", timeout=900))
-        for step in self.spec.get("steps", []):
-            steps.append(
-                self._run_step(
-                    str(step.get("name", "step")),
-                    str(step["command"]),
-                    timeout=int(step.get("timeout_seconds", 600)),
-                    required=bool(step.get("required", True)),
-                )
-            )
+        steps.extend(self.recipe_steps())
         if self.spec.get("service"):
             service = str(self.spec["service"])
             steps.append(self._run_step("systemctl-start", f"sudo systemctl daemon-reload && sudo systemctl enable --now {shlex.quote(service)}", timeout=300))

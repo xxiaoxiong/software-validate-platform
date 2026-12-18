@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import SessionLocal
 from app.errors import ApiError
-from app.execution.adapters import StepFailure, StepResult, adapter_for
+from app.execution.adapters import StepFailure, StepResult, adapter_for, ensure_offline_network
 from app.execution.checks import collect_key_facts, compare_drift, run_checks
 from app.jobs.queue import append_event
 from app.models import (
@@ -98,6 +98,7 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         recipe = session.get(DeploymentRecipe, run.recipe_id)
         if sandbox is None or artifact is None or recipe is None:
             raise ApiError("INVALID_RUN", "部署运行关联对象缺失", status_code=409)
+        ensure_offline_network(sandbox, recipe)
         if sandbox.backend == "tcg":
             get_settings().require_tcg_trust(artifact.sha256)
         if sandbox.state != "RUNNING":
@@ -190,14 +191,15 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                 _save_step(s2, run_id, seq, step)
                 if current is not None:
                     append_event(s2, current, "step_finished", redact_log(step.name),
-                                 {"step_seq": seq, "exit_code": step.exit_code, "status": step.status})
+                                 {"step_seq": seq, "exit_code": step.exit_code, "expected_exit_code": step.expected_exit_code,
+                                  "run_as": step.run_as, "status": step.status})
                 s2.commit()
 
         executor.before_step = before_step
         executor.on_step = persist_step
         if job:
-            executor.run_command = lambda command, *, timeout: connector.exec_deployment_step(
-                run_id, command, timeout=timeout, checkpoint=before_step,
+            executor.run_command = lambda command, *, timeout, run_as: connector.exec_deployment_step(
+                run_id, command, timeout=timeout, checkpoint=before_step, run_as=run_as,
             )
 
         def upload_assets() -> None:
@@ -357,7 +359,8 @@ def _save_step(session: Session, run_id: int, seq: int, step: StepResult) -> Non
             command=redact_log(step.command)[:4000],
             exit_code=step.exit_code,
             log_path=relative,
-            detail={"duration_seconds": step.duration_seconds, "log_sha256": sha},
+            detail={"duration_seconds": step.duration_seconds, "log_sha256": sha,
+                    "expected_exit_code": step.expected_exit_code, "run_as": step.run_as},
             started_at=utcnow(),
             finished_at=utcnow(),
         )

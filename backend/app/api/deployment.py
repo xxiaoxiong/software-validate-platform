@@ -14,6 +14,7 @@ from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access, ensure_project_capability
 from app.errors import ApiError
+from app.execution.adapters import ensure_offline_network
 from app.execution.checks import check_name
 from app.jobs.queue import enqueue
 from app.models import (
@@ -145,6 +146,8 @@ def run_to_dict(run: DeploymentRun, *, include_steps: bool = False) -> dict[str,
                 "name": s.name,
                 "status": s.status,
                 "exit_code": s.exit_code,
+                "expected_exit_code": (s.detail or {}).get("expected_exit_code"),
+                "run_as": (s.detail or {}).get("run_as"),
                 "command": s.command,
                 "duration_seconds": (s.detail or {}).get("duration_seconds"),
                 "log_path": s.log_path,
@@ -180,6 +183,7 @@ def create_deployment_run(
     recipe = session.get(DeploymentRecipe, payload.recipe_id)
     if recipe is None or recipe.project_id != project_id:
         raise ApiError("NOT_FOUND", "部署配方不存在", status_code=404)
+    ensure_offline_network(sandbox, recipe)
     if sandbox.backend == "tcg":
         from app.config import get_settings
         from app.deps import require_admin

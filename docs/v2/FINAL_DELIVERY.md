@@ -14,6 +14,7 @@
 - 总览可直接进入当前待签验与阻断验证列表。使用实际 ARM64 快照与 AMD64 制品复测阻断，通过独立项目核对真实配额和零预留，节点能力显示采样时间。[总览与筛选](../../artifacts/v2/test-evidence/browser-dashboard-states.json)
 - 客户环境导入和筛选、产品版本与制品、可视化配方、发布契约及验收清单。浏览器操作由实际接口完成。
 - Chrome 完成契约规则 JSON 下载和导入，比较已发布版本的新增、移除和字段变更。真实快照复测全部 21 个比较器，旧版发布摘要保持。[契约实测](../../artifacts/v2/test-evidence/browser-contract-versions.json)
+- 原生配方已实测步骤执行身份、非敏感变量和预期退出码。当前步骤返回 17 时，按实际预期通过或停止后续步骤。运行记录保存身份、实际退出码和预期值。[配方运行证据](../../artifacts/v2/test-evidence/browser-recipe-execution.json)
 - 两种架构的离线采集器可以从客户环境页下载，并核对实际 ELF 和 SHA-256。下载的 AMD64 版本已在断网 Linux 容器运行，97 条真实事实随后由 Chrome 导入。可在全量历史快照中搜索、分页及选取比较对象。[实测](../../artifacts/v2/test-evidence/browser-collector-release.json)
 - 快照比较区分两份报告都有实测值且一致、确有变化、同一字段双侧未测。真实重复采集中，8 项双侧或单侧证据不足的事实归入无法判定。对比表可按领域和影响筛选，并展开采集来源。[差异实测](../../artifacts/v2/test-evidence/browser-snapshot-diff.json)
 - 环境快照与主机档案共用系统摘要、九域事实和逐项采集证据。Chrome 与 Edge 核对原始 JSON 下载摘要及项目票据，服务端记录读取审计。[详情实测](../../artifacts/v2/test-evidence/browser-snapshot-detail.json)

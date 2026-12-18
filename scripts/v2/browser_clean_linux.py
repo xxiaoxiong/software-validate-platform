@@ -64,7 +64,8 @@ def main():
             checks["packaged_collector_downloads_match_release"] = True
         page.get_by_role("button", name="导入报告").click()
         dialog = page.get_by_role("dialog", name="导入环境报告")
-        dialog.get_by_label("环境报告 JSON").set_input_files(ROOT / "artifacts/test-evidence/p0-collector/repeat-1.json")
+        measured = ROOT / "artifacts/test-evidence/p0-collector/repeat-1.json"
+        dialog.get_by_label("环境报告 JSON").set_input_files(measured)
         with page.expect_response("**/environment-reports/import") as imported:
             dialog.get_by_role("button", name="导入报告").click()
         assert imported.value.status in (200, 201)
@@ -73,6 +74,19 @@ def main():
         expect(dialog).to_be_hidden()
         expect(page.get_by_text("报告已导入", exact=True)).to_be_visible()
         page.screenshot(path=destination / "clean-workbench-import.jpg", quality=87, animations="disabled")
+        if os.environ.get("AT14_SNAPSHOT_DETAIL") == "1":
+            snapshot = imported.value.json()["id"]
+            page.get_by_role("link", name="查看快照", exact=True).click()
+            expect(page.get_by_role("heading", name=f"环境快照 #{snapshot}", exact=True)).to_be_visible()
+            expect(page.get_by_role("region", name="关键环境信息")).to_be_visible()
+            with page.expect_download() as received:
+                page.get_by_role("button", name="下载报告 JSON", exact=True).click()
+            expected_digest = hashlib.sha256(measured.read_bytes()).hexdigest()
+            assert hashlib.sha256(received.value.path().read_bytes()).hexdigest() == expected_digest
+            no_overflow(page)
+            result["snapshot_digest"] = expected_digest
+            checks["packaged_snapshot_detail_and_verified_download"] = True
+            page.screenshot(path=destination / "clean-workbench-snapshot.jpg", quality=87, animations="disabled")
         assert not errors, errors
         browser.close()
     result.update(status="PASS", detail="Packaged workbench opened through local SSH forwarding after the Guest reboot")

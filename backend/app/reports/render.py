@@ -95,7 +95,9 @@ TEMPLATE = """<!DOCTYPE html>
 
 <h2>7. 部署步骤</h2>
 <table><tr><th>#</th><th>步骤</th><th>退出码</th><th>状态</th><th>耗时(s)</th><th>日志与摘要</th></tr>
-{% for s in report.steps %}<tr><td>{{ s.seq }}</td><td>{{ s.name }}</td><td>{{ s.exit_code }}</td><td>{{ s.status }}</td><td>{{ s.duration }}</td><td>{{ s.log }}<br>{{ s.sha256 }}</td></tr>{% endfor %}
+{% for s in report.steps %}<tr><td>{{ s.seq }}</td><td>{{ s.name }}{% if s.run_as == 'root' %}<br>Guest root{% endif %}</td>
+<td>{{ s.exit_code }}{% if s.expected_exit_code is not none %}<br>预期 {{ s.expected_exit_code }}{% endif %}</td>
+<td>{{ s.status }}</td><td>{{ s.duration }}</td><td>{{ s.log }}<br>{{ s.sha256 }}</td></tr>{% endfor %}
 </table>
 
 <h2>8. 自动检查</h2>
@@ -288,6 +290,8 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
                 "sha256": (s.detail or {}).get("log_sha256", ""),
                 "name": s.name,
                 "exit_code": s.exit_code,
+                "expected_exit_code": (s.detail or {}).get("expected_exit_code"),
+                "run_as": (s.detail or {}).get("run_as"),
                 "status": s.status,
                 "duration": (s.detail or {}).get("duration_seconds", ""),
             }

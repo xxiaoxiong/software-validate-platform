@@ -10,6 +10,7 @@ const draft = ref(null)
 const saving = ref(false)
 const error = ref('')
 const editedId = ref(null)
+const variables = ref([])
 const supported = {
   systemd: { label: 'systemd 服务', fields: [{ key: 'service', label: '服务名' }] },
   process: { label: '进程', fields: [{ key: 'pattern', label: '进程模式' }] },
@@ -43,6 +44,7 @@ async function open(recipe, copy = false) {
   error.value = ''
   editedId.value = !copy ? recipe?.id ?? null : null
   const spec = JSON.parse(JSON.stringify(recipe?.spec || {}))
+  variables.value = Object.entries(spec.variables || {}).map(([name, value]) => ({ name, value }))
   draft.value = {
     name: recipe ? recipe.name + (copy ? ' 副本' : '') : '',
     mode: recipe?.mode || 'native',
@@ -63,6 +65,10 @@ async function save() {
   try {
     if (!props.versionId || !draft.value.spec.steps.length) throw new Error('请绑定产品版本并添加至少一个部署步骤。')
     const spec = Object.fromEntries(Object.entries(draft.value.spec).filter(([, value]) => value !== ''))
+    const names = variables.value.map(variable => variable.name)
+    if (names.length !== new Set(names).size) throw new Error('环境变量名不能重复。')
+    if (variables.value.length) spec.variables = Object.fromEntries(variables.value.map(({ name, value }) => [name, value]))
+    else delete spec.variables
     spec.steps = spec.steps.map(step => Object.fromEntries(Object.entries(step).filter(([, value]) => value !== '')))
     spec.checks = spec.checks.map(check => Object.fromEntries(Object.entries(check).filter(([, value]) => value !== '')))
     const payload = { name: draft.value.name.trim(), mode: draft.value.mode, spec }
@@ -94,17 +100,31 @@ defineExpose({ open })
         <label v-if="draft.mode === 'native'">systemd 服务（可选）<input v-model.trim="draft.spec.service" /></label>
         <label v-else>Compose 文件名<input v-model.trim="draft.spec.compose_file" placeholder="docker-compose.yml" /></label>
       </div>
+      <label class="row"><input v-model="draft.spec.offline_only" type="checkbox" />要求隔离网络和离线安装</label>
       <template v-if="draft.mode === 'docker'">
         <label>Compose 内容（可选）<textarea v-model="draft.spec.compose_content" rows="4" spellcheck="false" /></label>
         <label>离线 Docker 安装命令（可选）<textarea v-model="draft.spec.install_docker" rows="2" spellcheck="false" /></label>
         <label>启动后等待秒数<input v-model.number="draft.spec.settle_seconds" type="number" min="0" max="300" placeholder="5" /></label>
       </template>
+      <details class="editor-fieldset">
+        <summary>非敏感环境变量</summary>
+        <div v-for="(variable, index) in variables" :key="index" class="form-grid">
+          <label>变量名<input v-model.trim="variable.name" pattern="[A-Za-z_][A-Za-z0-9_]{0,63}" required /></label>
+          <label>变量值<input v-model="variable.value" /></label>
+          <button type="button" class="text-button" :aria-label="'移除变量 ' + (index + 1)" @click="variables.splice(index, 1)">移除</button>
+        </div>
+        <button type="button" @click="variables.push({ name: '', value: '' })"><Plus :size="15" />添加变量</button>
+      </details>
       <div class="section-heading"><h3>部署步骤</h3><button type="button" @click="addStep"><Plus :size="15" />添加步骤</button></div>
       <fieldset v-for="(step, index) in draft.spec.steps" :key="index" class="editor-fieldset">
         <legend>步骤 {{ index + 1 }}</legend>
         <div class="form-grid">
           <label>步骤名称<input v-model.trim="step.name" required maxlength="160" /></label>
           <label>超时（秒）<input v-model.number="step.timeout_seconds" type="number" min="1" max="7200" :placeholder="String(600)" /></label>
+          <label>执行身份<select :value="step.run_as || 'guest'" @change="step.run_as = $event.target.value">
+            <option value="guest">沙箱用户</option><option value="root">Guest root</option>
+          </select></label>
+          <label>预期退出码<input v-model.number="step.expected_exit_code" type="number" min="0" max="255" placeholder="0" /></label>
         </div>
         <label>Guest 命令<textarea v-model="step.command" rows="2" required spellcheck="false" /></label>
         <div class="row">

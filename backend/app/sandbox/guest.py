@@ -5,6 +5,7 @@ QEMU Guest Agent 仅作为辅助；没有 Agent 时使用 SSH 与 relay 端口�
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import os
 import posixpath
@@ -213,18 +214,27 @@ class GuestConnector:
         )
 
     def exec_deployment_step(self, run_id: int, command: str, *, timeout: int,
-                             checkpoint: Callable[[], None]) -> CommandResult:
+                             checkpoint: Callable[[], None], run_as: str = "guest") -> CommandResult:
         unit = f"vvp-deploy-{run_id}-{uuid.uuid4().hex[:16]}"
         path = f"/tmp/{unit}.sh"
+        private_path = f"/run/{unit}.sh" if run_as == "root" else ""
+        payload = command.encode("utf-8")
         checkpoint()
-        self.upload_bytes(command.encode("utf-8"), path, mode=0o600)
+        self.upload_bytes(payload, path, mode=0o600)
         arguments = [
             "sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect", f"--unit={unit}",
-            f"--uid={self.username}", f"--working-directory=/home/{self.username}",
+            f"--uid={'0' if private_path else self.username}", f"--working-directory=/home/{self.username}",
             "--slice=system.slice", "--property=KillMode=process", f"--property=RuntimeMaxSec={timeout + 15}s", "--property=TimeoutStopSec=5s",
-            "/bin/bash", path,
+            "/bin/bash", private_path or path,
         ]
         try:
+            if private_path:
+                install = shlex.join(["sudo", "-n", "install", "-m", "0600", "--", path, private_path])
+                verify = shlex.join(["sudo", "-n", "sha256sum", "--", private_path])
+                staged = self.exec(f"{install} && {verify}", timeout=20, checkpoint=checkpoint)
+                expected = hashlib.sha256(payload).hexdigest()
+                if staged.exit_code != 0 or staged.stdout.split(maxsplit=1)[0:1] != [expected]:
+                    raise ApiError("DEPLOYMENT_SCRIPT_STAGING_FAILED", "Guest root 步骤脚本暂存校验失败", status_code=409)
             return self.exec(shlex.join(arguments), timeout=timeout, checkpoint=checkpoint)
         except Exception as failure:
             # A job may have lost SSH or its lease after making changes. Stop the named unit and
@@ -243,7 +253,8 @@ class GuestConnector:
                                     "cause": getattr(failure, "error_code", type(failure).__name__)}) from failure
         finally:
             try:
-                self.exec(shlex.join(["rm", "-f", "--", path]), timeout=10)
+                cleanup = ["sudo", "-n", "rm", "-f", "--", path, private_path] if private_path else ["rm", "-f", "--", path]
+                self.exec(shlex.join(cleanup), timeout=10)
             except (ApiError, OSError, paramiko.SSHException):
                 pass
 

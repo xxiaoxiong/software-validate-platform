@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
@@ -456,6 +457,8 @@ def reanalyze_artifact(project_id: int, artifact_id: int, user: CurrentUser, ses
 
 # --- 部署配方 --------------------------------------------------------------
 def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
+    if not isinstance(spec.get("offline_only", False), bool):
+        raise ApiError("INVALID_RECIPE", "offline_only 需要布尔值", status_code=422)
     steps = spec.get("steps")
     if not isinstance(steps, list) or not steps:
         raise ApiError("INVALID_RECIPE", "recipe 必须包含非空 steps 数组", status_code=422)
@@ -471,6 +474,18 @@ def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
             raise ApiError("INVALID_RECIPE", f"steps[{i}].timeout_seconds 需要 1–7200 的整数", status_code=422)
         if not isinstance(step.get("required", True), bool):
             raise ApiError("INVALID_RECIPE", f"steps[{i}].required 需要布尔值", status_code=422)
+        if step.get("run_as", "guest") not in ("guest", "root"):
+            raise ApiError("INVALID_RECIPE", f"steps[{i}].run_as 需要 guest 或 root", status_code=422)
+        expected = step.get("expected_exit_code", 0)
+        if type(expected) is not int or not 0 <= expected <= 255:
+            raise ApiError("INVALID_RECIPE", f"steps[{i}].expected_exit_code 需要 0–255 的整数", status_code=422)
+    variables = spec.get("variables", {})
+    if not isinstance(variables, dict) or any(
+        not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", key)
+        or not isinstance(value, str) or "\x00" in value
+        for key, value in variables.items()
+    ):
+        raise ApiError("INVALID_RECIPE", "variables 需要有效的环境变量名和文本值", status_code=422)
     checks = spec.get("checks", [])
     if not isinstance(checks, list) or len(checks) > 200:
         raise ApiError("INVALID_RECIPE", "checks 必须是最多 200 项的数组", status_code=422)
