@@ -293,7 +293,7 @@ def get_upload_session(project_id: int, session_id: str, user: CurrentUser, sess
         "sha256": upload.sha256_declared,
         "received_chunks": upload.received_chunks or [],
         "received_bytes": upload.received_bytes,
-        "state": "MISSING" if upload.state == "UPLOADING" and not storage.object_path(upload.temp_path).is_file() else upload.state,
+        "state": "MISSING" if upload.state in {"INIT", "UPLOADING"} and not storage.object_path(upload.temp_path).is_file() else upload.state,
         "artifact_id": upload.artifact_id,
     }
 

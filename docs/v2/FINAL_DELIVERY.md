@@ -18,6 +18,7 @@
 - Chrome 已从配方编辑器发布、复制与排序 Docker 配方。在隔离 KVM Guest 安装固定摘要的 Docker 27.5.1 运行时并通过 HTTP 检查。项目凭据按步骤交付，真实回归核对了两种输出流的隐藏、暂存清理和跨项目拒绝。[离线配方实测](../../artifacts/v2/test-evidence/browser-recipe-inputs.json)
 - 制品分析从实际 OCI 索引、清单和配置提取镜像平台，逐平台呈现镜像层与详细证据。真实 AMD64 和 ARM64 采集器归档通过两个实采目标的内置架构项。配置摘要损坏时，界面显示风险，预检维持 `UNVERIFIED`。本项验证范围为静态分析及架构预检。[浏览器实测](../../artifacts/v2/test-evidence/browser-oci-analysis.json) · [OCI 索引规范](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-index.md)
 - 产品清单展示最近版本的架构、部署方式和实际验证阶段。按版本查询历史可打开固定尝试、独立部署及报告。Chrome 复核了同一任务更换版本后的两次绑定，旧版本关联记录保持，未签验报告仍为 `INCOMPLETE`。[产品版本实测](../../artifacts/v2/test-evidence/browser-product-history.json)
+- Chrome 使用真实 47.4 MiB Docker 制品验证了拖放与文件选择。首次收到 8 MiB 后断线，重试只补缺失分片。失效会话收到真实过期状态后开启新上传，实测取消从服务端清理暂存。[上传恢复证据](../../artifacts/v2/test-evidence/browser-artifact-upload-recovery.json)
 - 两种架构的离线采集器可以从客户环境页下载，并核对实际 ELF 和 SHA-256。下载的 AMD64 版本已在断网 Linux 容器运行，97 条真实事实随后由 Chrome 导入。可在全量历史快照中搜索、分页及选取比较对象。[实测](../../artifacts/v2/test-evidence/browser-collector-release.json)
 - 快照比较区分两份报告都有实测值且一致、确有变化、同一字段双侧未测。真实重复采集中，8 项双侧或单侧证据不足的事实归入无法判定。对比表可按领域和影响筛选，并展开采集来源。[差异实测](../../artifacts/v2/test-evidence/browser-snapshot-diff.json)
 - 环境快照与主机档案共用系统摘要、九域事实和逐项采集证据。Chrome 与 Edge 核对原始 JSON 下载摘要及项目票据，服务端记录读取审计。[详情实测](../../artifacts/v2/test-evidence/browser-snapshot-detail.json)

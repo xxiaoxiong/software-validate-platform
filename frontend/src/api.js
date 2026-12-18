@@ -95,7 +95,7 @@ async function scopedRead(projectId, purpose, objectId, path, { signal, guestPat
 }
 
 // A resume key only holds an opaque session ID. The server's received-chunk list is authoritative.
-async function uploadArtifact(projectId, file, { kind, productVersionId, deploymentMode, userId, onProgress, signal }) {
+async function uploadArtifact(projectId, file, { kind, productVersionId, deploymentMode, userId, onProgress, onSession, signal }) {
   if (!file.size) throw new Error('请选择非空制品文件。')
   const report = (phase, bytes, extra = {}) => onProgress?.({ phase, bytes, total: file.size, ...extra })
   report('hash', 0)
@@ -104,30 +104,35 @@ async function uploadArtifact(projectId, file, { kind, productVersionId, deploym
   const key = ['vvp-upload-v2', userId, projectId, productVersionId, kind, deploymentMode, digest].join(':')
   const remembered = localStorage.getItem(key)
   let session
+  let replacement
   if (remembered) {
     try {
       const current = await get(root + '/' + remembered, signal)
       if (current.state === 'COMPLETED' && current.artifact_id) {
         const result = await get('/projects/' + projectId + '/artifacts/' + current.artifact_id, signal)
-        localStorage.removeItem(key)
+        if (localStorage.getItem(key) === remembered) localStorage.removeItem(key)
         report('done', file.size, { digest, resumed: true })
         return result
       }
-      if (current.state === 'UPLOADING' && current.size_bytes === file.size && current.sha256 === digest) session = current
+      if (['INIT', 'UPLOADING'].includes(current.state) && current.size_bytes === file.size && current.sha256 === digest) session = current
+      else replacement = current.state
     } catch (failure) {
       if (failure.status !== 404) throw failure
+      replacement = 'MISSING'
     }
   }
   const resumed = Boolean(session)
   if (!session) {
     session = await request(root, { method: 'POST', body: { filename: file.name, size_bytes: file.size, sha256: digest } })
     localStorage.setItem(key, session.id)
-    signal?.throwIfAborted()
   }
+  onSession?.({ id: session.id, key })
+  signal?.throwIfAborted()
+  const metadata = { digest, resumed, replacement }
   const received = new Set(session.received_chunks)
   const total = Math.ceil(file.size / session.chunk_size)
   let bytes = session.received_bytes || 0
-  report('upload', bytes, { digest, resumed })
+  report('upload', bytes, metadata)
   for (let index = 0; index < total; index += 1) {
     if (received.has(index)) continue
     const start = index * session.chunk_size
@@ -136,18 +141,30 @@ async function uploadArtifact(projectId, file, { kind, productVersionId, deploym
       method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: blob, signal,
     })
     bytes = ack.received_bytes
-    report('upload', bytes, { digest, resumed })
+    report('upload', bytes, metadata)
   }
   signal?.throwIfAborted()
-  report('verify', file.size, { digest, resumed })
+  report('verify', file.size, metadata)
   // Completing a session is idempotent. An interrupted response is recovered by reading session status first.
   const complete = await request(root + '/' + session.id + '/complete', {
     method: 'POST', body: { kind, product_version_id: productVersionId, deployment_mode: deploymentMode },
     timeoutMs: 900000,
   })
-  localStorage.removeItem(key)
-  report('done', file.size, { digest, resumed })
+  if (localStorage.getItem(key) === session.id) localStorage.removeItem(key)
+  report('done', file.size, metadata)
   return complete
+}
+
+async function abandonArtifactUpload(projectId, session) {
+  let cleanupPending = false
+  try {
+    await del(`/projects/${projectId}/artifacts/upload-sessions/${session.id}`)
+  } catch (failure) {
+    if (failure.status !== 404 && failure.code !== 'UPLOAD_CLEANUP_PENDING') throw failure
+    cleanupPending = failure.code === 'UPLOAD_CLEANUP_PENDING'
+  }
+  if (localStorage.getItem(session.key) === session.id) localStorage.removeItem(session.key)
+  return { cleanupPending }
 }
 
 export const api = {
@@ -215,6 +232,7 @@ export const api = {
   productValidationHistory: (projectId, productId, versionId, page, signal) =>
     get(`/projects/${projectId}/products/${productId}/versions/${versionId}/validation-history?page=${page}`, signal),
   uploadArtifact,
+  abandonArtifactUpload,
   artifacts: (projectId, { versionId, page = 1, page_size = 20, q = '' } = {}, signal) => {
     const query = new URLSearchParams({ page, page_size })
     if (versionId) query.set('version_id', versionId)

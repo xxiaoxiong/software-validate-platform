@@ -10,6 +10,7 @@ import { confirmAction } from '../app/confirm'
 import ChecklistEditor from '../components/domain/ChecklistEditor.vue'
 import RecipeEditor from '../components/domain/RecipeEditor.vue'
 import ArtifactAnalysis from '../components/domain/ArtifactAnalysis.vue'
+import ArtifactFilePicker from '../components/domain/ArtifactFilePicker.vue'
 import ProductValidationHistory from '../components/domain/ProductValidationHistory.vue'
 import DataTable from '../components/ui/DataTable.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
@@ -83,10 +84,20 @@ const versionForm = ref({ version: '', notes: '' })
 const upload = ref({ file: null, kind: '', deploymentMode: '', productVersionId: '' })
 const uploadProgress = ref(null)
 const uploadPaused = ref(false)
+const uploadFailure = ref('')
+const uploadNotice = ref('')
+const uploadSession = ref(null)
+const cancellingUpload = ref(false)
 let uploadController
+let uploadOperation
 const transferPhases = { hash: '计算文件 SHA-256', upload: '发送缺失分片', verify: '服务端校验与分析', done: '已归档' }
+const replacementMessages = { EXPIRED: '上次上传会话已过期，已开启新的上传。', ABORTED: '上次上传已取消，已开启新的上传。',
+  MISSING: '上次暂存不可用，已开启新的上传。' }
 const uploading = ref(false)
 const uploadResult = ref(null)
+const uploadLocked = computed(() => uploading.value || cancellingUpload.value)
+const canCancelUpload = computed(() => !cancellingUpload.value && uploadProgress.value?.phase !== 'verify' &&
+  (uploading.value || Boolean(uploadSession.value)))
 
 const analyzingId = ref(null)
 const analysisArtifact = ref(null)
@@ -332,15 +343,22 @@ async function chooseVersion(versionId) {
   await Promise.all([loadContracts(), loadRecipes()])
 }
 
-function onFileChange(event) {
-  upload.value.file = event.target.files && event.target.files[0] ? event.target.files[0] : null
+function onFileSelected(file) {
+  upload.value.file = file
+  upload.value.productVersionId = selectedProductId.value ? activeVersionId.value : upload.value.productVersionId
   uploadProgress.value = null
   uploadResult.value = null
+  uploadPaused.value = false
+  uploadSession.value = null
+  uploadFailure.value = ''
+  uploadNotice.value = ''
 }
 
 async function submitUpload() {
-  if (uploading.value) return
+  if (uploadLocked.value) return
   uploadPaused.value = false
+  uploadFailure.value = ''
+  uploadNotice.value = ''
   const controller = new AbortController()
   uploadController = controller
   error.value = ''
@@ -348,31 +366,57 @@ async function submitUpload() {
   permissionDenied.value = false
   uploadResult.value = null
   if (!upload.value.file) {
-    error.value = '请选择要上传的制品文件'
+    uploadFailure.value = '请选择要上传的制品文件。'
     return
   }
   uploading.value = true
   uploadProgress.value = null
   try {
-    const result = await api.uploadArtifact(props.projectId, upload.value.file, {
+    uploadOperation = api.uploadArtifact(props.projectId, upload.value.file, {
       kind: upload.value.kind,
       userId: props.user?.id,
       signal: controller.signal,
       productVersionId: upload.value.productVersionId ? Number(upload.value.productVersionId) : null,
       deploymentMode: upload.value.deploymentMode,
+      onSession: session => { uploadSession.value = session },
       onProgress: (progress) => {
         uploadProgress.value = progress
       }
     })
+    const result = await uploadOperation
+    uploadSession.value = null
     uploadResult.value = result
     message.value = `上传完成：${result.name}（状态 ${result.state}）`
     upload.value.file = null
     await Promise.all([loadArtifacts(), loadProductDetail()])
   } catch (e) {
     if (controller.signal.aborted) uploadPaused.value = true
-    else handleError(e)
+    else uploadFailure.value = e.message
   } finally {
+    uploadOperation = null
     uploading.value = false
+  }
+}
+
+async function cancelUpload() {
+  if (!canCancelUpload.value || !await confirmAction('取消后，服务端将清理本次上传的已接收分片。', {
+    title: '取消上传', confirmLabel: '确认取消',
+  })) return
+  if (!canCancelUpload.value) return
+  cancellingUpload.value = true
+  uploadFailure.value = ''
+  try {
+    uploadController?.abort()
+    await uploadOperation?.catch(() => {})
+    const result = uploadSession.value ? await api.abandonArtifactUpload(props.projectId, uploadSession.value) : null
+    uploadSession.value = null
+    uploadProgress.value = null
+    uploadPaused.value = false
+    uploadNotice.value = result?.cleanupPending ? '上传已取消，服务端仍在清理暂存。' : '上传已取消。'
+  } catch (failure) {
+    uploadFailure.value = failure.message
+  } finally {
+    cancellingUpload.value = false
   }
 }
 
@@ -552,26 +596,24 @@ onMounted(loadAll)
       <p class="muted">产品版本本身不存储架构/部署模式，二者随制品记录并按版本汇总展示。</p>
     </div>
 
-    <div v-if="tab === 'artifacts' && canEdit" class="card">
+    <div v-if="tab === 'artifacts' && canEdit" class="card artifact-upload">
       <h3>上传制品</h3>
-      <div class="row" style="margin-bottom: 8px">
-        <input type="file" aria-label="选择制品文件" :disabled="uploading" @change="onFileChange" />
-        <select v-model="upload.kind">
-          <option value="">类型（自动推断）</option>
-          <option v-for="k in KINDS" :key="k" :value="k">{{ k }}</option>
-        </select>
-        <select v-model="upload.deploymentMode">
-          <option value="">部署模式（未指定）</option>
-          <option value="docker">docker</option>
-          <option value="native">native</option>
-        </select>
-        <select v-model="upload.productVersionId">
-          <option value="">不绑定产品版本</option>
-          <option v-for="v in versionOptions()" :key="v.id" :value="String(v.id)">{{ v.version }}</option>
-        </select>
-        <button class="primary" :disabled="uploading" @click="submitUpload">
-          {{ uploading ? '上传中…' : '上传' }}
-        </button>
+      <ArtifactFilePicker :filename="upload.file?.name" :size="upload.file ? fmtSize(upload.file.size) : ''" :disabled="uploadLocked"
+        @selected="onFileSelected" @invalid="uploadFailure = $event" />
+      <div class="upload-options">
+        <div><label for="upload-artifact-kind">制品类型</label><select id="upload-artifact-kind" v-model="upload.kind" :disabled="uploadLocked">
+          <option value="">自动识别类型</option><option v-for="k in KINDS" :key="k" :value="k">{{ k }}</option>
+        </select></div>
+        <div><label for="upload-artifact-mode">部署方式</label><select id="upload-artifact-mode" v-model="upload.deploymentMode" :disabled="uploadLocked">
+          <option value="">未指定</option><option value="docker">Docker</option><option value="native">原生</option>
+        </select></div>
+        <div><label for="upload-artifact-version">绑定产品版本</label><select id="upload-artifact-version" v-model="upload.productVersionId" :disabled="uploadLocked">
+          <option value="">不绑定产品版本</option><option v-for="v in versionOptions()" :key="v.id" :value="String(v.id)">{{ v.version }}</option>
+        </select></div>
+        <div class="row">
+          <button type="button" class="primary" :disabled="uploadLocked || !upload.file" @click="submitUpload">{{ uploading ? '上传中…' : uploadFailure ? '重试上传' : '上传' }}</button>
+          <button v-if="canCancelUpload" type="button" @click="cancelUpload">取消上传</button>
+        </div>
       </div>
       <div v-if="uploadProgress" class="transfer-progress" role="status">
         <strong>{{ transferPhases[uploadProgress.phase] }}</strong>
@@ -581,8 +623,11 @@ onMounted(loadAll)
         <span v-if="uploadProgress.phase !== 'verify'" class="muted">{{ fmtSize(uploadProgress.bytes) }} / {{ fmtSize(uploadProgress.total) }}</span>
         <button v-if="uploading && uploadProgress.phase !== 'verify'" type="button" @click="uploadController.abort()">暂停</button>
       </div>
-      <p class="muted" v-if="uploadPaused">上传已暂停，可用同一文件及相同绑定继续。</p>
-      <p class="muted">刷新后重新选择同一文件和相同绑定。平台核对摘要后，仅发送服务端未收到的分片。</p>
+      <p v-if="uploadProgress?.digest && !uploadResult" class="muted upload-digest">SHA-256 <code>{{ uploadProgress.digest }}</code></p>
+      <p v-if="uploadProgress?.replacement && replacementMessages[uploadProgress.replacement]" class="muted" role="status">{{ replacementMessages[uploadProgress.replacement] }}</p>
+      <p v-if="uploadPaused" class="muted">上传已暂停，可用同一文件及相同绑定继续。</p>
+      <p v-if="uploadNotice" class="muted" role="status">{{ uploadNotice }}</p>
+      <p v-if="uploadFailure" class="inline-error" role="alert">{{ uploadFailure }}</p>
       <div v-if="uploadResult" style="margin-top: 8px">
         <p>
           制品 #{{ uploadResult.id }} · {{ uploadResult.name }}
@@ -715,4 +760,10 @@ onMounted(loadAll)
 
 <style scoped>
 .product-description { margin-block-start: var(--space-1); font-weight: normal; max-width: 28ch; overflow-wrap: anywhere; }
+.artifact-upload { display: grid; gap: var(--space-3); }
+.artifact-upload > :is(h3, p) { margin: 0; }
+.upload-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: var(--space-3); align-items: end; }
+.upload-options > :not(.row) { display: grid; gap: var(--space-1); }
+.upload-options :is(label, select) { min-width: 0; width: 100%; }
+.upload-digest { overflow-wrap: anywhere; }
 </style>
