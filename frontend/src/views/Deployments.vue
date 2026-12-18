@@ -116,7 +116,7 @@ async function followEvents(jobId, runId, signal) {
       const page = await api.jobEvents(jobId, { signal, lastSeq: cursor })
       if (signal.aborted) return
       cursor = page.last_seq
-      events.value.push(...page.items)
+      events.value.push(...page.items.filter(event => event.type !== 'step_output'))
       activeJob.value = { id: jobId, status: page.job_status }
       streamNotice.value = ''
       const finished = ended.has(page.job_status)
@@ -274,7 +274,7 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
           <ol v-if="events.length" class="timeline">
             <li v-for="event in events" :key="event.seq">
               <div class="row"><strong>{{ event.message || event.type }}</strong><time :datetime="event.created_at">{{ formatTime(event.created_at, { includeSeconds: true }) }}</time></div>
-              <div class="muted">事件 #{{ event.seq }}<span v-if="event.payload?.step_seq"> · 步骤 {{ event.payload.step_seq }} · 退出码 {{ event.payload.exit_code }}</span></div>
+              <div class="muted">事件 #{{ event.seq }}<span v-if="event.payload?.step_seq"> · 步骤 {{ event.payload.step_seq }}<span v-if="event.payload.exit_code != null"> · 退出码 {{ event.payload.exit_code }}</span></span></div>
             </li>
           </ol>
           <StatePanel v-else title="暂无部署事件" />

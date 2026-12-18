@@ -56,3 +56,5 @@ Rocky 实测模板中核对了单行 SELinux 控件和已选 RPM。沙箱页先�
 真实配方运行的步骤表并列展示退出码和预期，特殊执行身份直接标在步骤名下。[配方表单](../../artifacts/v2/screenshots/after/1440x900/recipe-execution-editor.jpg) · [实际日志](../../artifacts/v2/screenshots/after/1440x900/recipe-execution-result.jpg)
 
 Docker 配方弹窗并列展示离线依赖名称与摘要，凭据配置下沉到对应步骤。运行详情对凭据步骤显示隐藏输出说明和真实退出码。[离线依赖](../../artifacts/v2/screenshots/recipe-inputs/1440x900/recipe-offline-dependencies.jpg) · [凭据引用](../../artifacts/v2/screenshots/recipe-inputs/1440x900/recipe-credential-references.jpg) · [运行日志](../../artifacts/v2/screenshots/recipe-inputs/1440x900/recipe-credential-run.jpg)
+
+运行中步骤位于历史步骤表上方。Chrome 实测的实时视图并列显示步骤名和运行状态，等宽输出区展示标准输出、错误流及脱敏结果。[执行中](../../artifacts/v2/screenshots/live-step/1440x900/deployment-live-output-running.jpg) · [重连补取](../../artifacts/v2/screenshots/live-step/1440x900/deployment-live-output-recovered.jpg)

@@ -167,7 +167,7 @@ class GuestConnector:
 
     def exec(self, command: str, *, timeout: int = 300, sudo: bool = False,
              checkpoint: Callable[[], None] | None = None, input_data: bytes | None = None,
-             capture_output: bool = True) -> CommandResult:
+             capture_output: bool = True, on_output: Callable[[bytes, bytes], None] | None = None) -> CommandResult:
         """执行命令并返回真实退出码；超时会中断并报告。"""
         client = self._client or self._connect()
         if sudo:
@@ -181,6 +181,8 @@ class GuestConnector:
         limit = get_settings().job_log_max_bytes
         deadline = time.monotonic() + timeout
         next_checkpoint = time.monotonic() + 1
+        next_update = time.monotonic()
+        out_cursor = err_cursor = 0
         try:
             if input_data is not None:
                 channel.sendall(input_data)
@@ -202,6 +204,10 @@ class GuestConnector:
                         err.extend(block)
                 if len(out) + len(err) > limit:
                     raise ApiError("OUTPUT_LIMIT", "Guest 命令输出超过上限，需核对实际进程状态", status_code=413)
+                if on_output and now >= next_update and (len(out) > out_cursor or len(err) > err_cursor):
+                    on_output(bytes(out[out_cursor:]), bytes(err[err_cursor:]))
+                    out_cursor, err_cursor = len(out), len(err)
+                    next_update = now + 1
                 if not channel.recv_ready() and not channel.recv_stderr_ready():
                     if channel.exit_status_ready():
                         if channel.recv_ready() or channel.recv_stderr_ready():
@@ -213,6 +219,8 @@ class GuestConnector:
             channel.close()
         if exit_code < 0:
             raise ApiError("GUEST_SSH_RESULT_LOST", "SSH 会话已关闭，未收到 Guest 命令退出状态", status_code=502)
+        if on_output and (len(out) > out_cursor or len(err) > err_cursor):
+            on_output(bytes(out[out_cursor:]), bytes(err[err_cursor:]))
         return CommandResult(
             exit_code=exit_code,
             stdout=out.decode("utf-8", "replace"),
@@ -222,7 +230,8 @@ class GuestConnector:
 
     def exec_deployment_step(self, run_id: int, command: str, *, timeout: int,
                              checkpoint: Callable[[], None], run_as: str = "guest",
-                             credentials: dict[str, bytes] | None = None) -> CommandResult:
+                             credentials: dict[str, bytes] | None = None,
+                             on_output: Callable[[bytes, bytes], None] | None = None) -> CommandResult:
         unit = f"vvp-deploy-{run_id}-{uuid.uuid4().hex[:16]}"
         path = f"/tmp/{unit}.sh"
         private_path = f"/run/{unit}.sh" if run_as == "root" else ""
@@ -248,7 +257,8 @@ class GuestConnector:
                 self._stage_deployment_credentials(unit, credential_dir, credentials, timeout, checkpoint)
                 arguments.extend(f"--property=LoadCredential={name}:{credential_dir}/{name}" for name in credentials)
             arguments.extend(("/bin/bash", private_path or path))
-            result = self.exec(shlex.join(arguments), timeout=timeout, checkpoint=checkpoint, capture_output=not credentials)
+            result = self.exec(shlex.join(arguments), timeout=timeout, checkpoint=checkpoint,
+                               capture_output=not credentials, on_output=None if credentials else on_output)
             if credentials:
                 result.stdout = "已隐藏项目凭据步骤的命令输出"
             return result

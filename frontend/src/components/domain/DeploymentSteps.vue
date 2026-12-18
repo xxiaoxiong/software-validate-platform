@@ -1,8 +1,9 @@
 <script setup>
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Clipboard, FileText } from '@lucide/vue'
-import { api } from '../../api'
+import { api, streamJobEvents } from '../../api'
 import { errorMessage } from '../../app/presentation'
+import { delay } from '../../app/request-scope'
 import DataTable from '../ui/DataTable.vue'
 import StatePanel from '../ui/StatePanel.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
@@ -14,6 +15,10 @@ const loading = ref(false)
 const failure = ref('')
 const feedback = ref('')
 const logTitle = ref(null)
+const active = computed(() => ['RUNNING', 'QUEUED'].includes(props.run.state))
+const liveStep = ref(null)
+const liveLog = ref(null)
+const reconnecting = ref(false)
 let request = null
 let trigger = null
 
@@ -59,6 +64,45 @@ async function copyLog() {
 }
 
 watch([() => props.projectId, () => props.run.id], () => close())
+watch([() => props.projectId, () => props.run.id, () => props.run.job_id, active],
+  async ([projectId, , jobId, running], _previous, onCleanup) => {
+    const control = new AbortController()
+    onCleanup(() => control.abort())
+    liveStep.value = null
+    reconnecting.value = false
+    if (!jobId || !running) return
+    const { signal } = control
+    let cursor = 0
+    const accept = event => {
+      if (signal.aborted || event.seq <= cursor) return
+      cursor = event.seq
+      reconnecting.value = false
+      const { step_seq: sequence, stdout, stderr, notice, output_hidden: hidden } = event.payload || {}
+      if (event.type === 'step_started') {
+        liveStep.value = { sequence, name: event.message, hidden, text: '', notice: '' }
+      } else if (liveStep.value?.sequence === sequence) {
+        if (event.type === 'step_finished') liveStep.value = null
+        if (event.type === 'step_output') {
+          const previous = liveLog.value
+          const followTail = !previous || previous.scrollHeight - previous.scrollTop - previous.clientHeight < 12
+          liveStep.value.text += (stdout || '') + (stderr ? `[stderr] ${stderr}` : '')
+          if (notice) liveStep.value.notice = notice
+          if (followTail) nextTick(() => { if (liveLog.value) liveLog.value.scrollTop = liveLog.value.scrollHeight })
+        }
+      }
+    }
+    while (!signal.aborted) {
+      try {
+        const outcome = await streamJobEvents(projectId, jobId, { lastSeq: cursor, signal, onEvent: accept })
+        if (outcome === 'end') return
+        reconnecting.value = outcome === 'disconnected'
+      } catch {
+        if (!signal.aborted) reconnecting.value = true
+      }
+      if (!reconnecting.value) continue
+      try { await delay(1500, signal) } catch { return }
+    }
+  }, { immediate: true })
 onBeforeUnmount(() => request?.abort())
 </script>
 
@@ -67,6 +111,18 @@ onBeforeUnmount(() => request?.abort())
     <p v-if="run.result?.failed_step" class="inline-error" role="alert">
       <strong>失败步骤 {{ run.result.failed_step }}</strong><span v-if="errorMessage(run.result.error)"> · {{ errorMessage(run.result.error) }}</span>
     </p>
+    <p v-if="active && reconnecting" class="muted" role="status">正在恢复实时日志连接。</p>
+    <section v-if="active && liveStep" class="step-log live-step" aria-label="实时步骤日志">
+      <div class="section-heading">
+        <h4>正在执行 · {{ liveStep.name }}</h4><StatusBadge status="RUNNING" />
+      </div>
+      <p v-if="liveStep.hidden" class="muted">此步骤使用项目凭据，已隐藏命令输出。</p>
+      <template v-else>
+        <pre v-if="liveStep.text" ref="liveLog" tabindex="0" aria-label="实时脱敏日志内容">{{ liveStep.text }}</pre>
+        <p v-else class="muted">等待 Guest 输出。</p>
+        <p v-if="liveStep.notice" class="muted">{{ liveStep.notice }}</p>
+      </template>
+    </section>
     <DataTable v-if="run.steps?.length" label="部署步骤">
       <thead><tr><th scope="col">步骤</th><th scope="col">状态</th><th scope="col">退出码</th><th scope="col">耗时</th><th scope="col">日志</th></tr></thead>
       <tbody><tr v-for="step in run.steps" :key="step.id">
@@ -108,5 +164,6 @@ onBeforeUnmount(() => request?.abort())
 .step-log .section-heading { padding: var(--space-3); }
 .step-log h4 { margin: 0; }
 .step-log pre { margin: 0; max-height: 24rem; overflow: auto; overscroll-behavior: contain; }
+.live-step pre { max-height: 15rem; }
 .step-log p { padding-inline: var(--space-3); }
 </style>

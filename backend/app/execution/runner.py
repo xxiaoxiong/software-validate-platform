@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import shlex
 import time
 from typing import Any
@@ -15,6 +14,7 @@ from app.db import SessionLocal
 from app.errors import ApiError
 from app.execution.adapters import StepFailure, StepResult, adapter_for, ensure_offline_network
 from app.execution.checks import collect_key_facts, compare_drift, run_checks
+from app.execution.live_output import LiveDeploymentOutput, redact_log
 from app.execution.recipe_inputs import resolve_recipe_assets, resolve_recipe_credentials
 from app.jobs.queue import append_event
 from app.models import (
@@ -55,16 +55,6 @@ def verify_artifact_integrity(artifact: Artifact) -> str:
             details={"expected": artifact.sha256, "actual": actual},
         )
     return actual
-
-
-def redact_log(value: str) -> str:
-    value = re.sub(r"(?is)-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)", "[REDACTED]", value)
-    value = re.sub(r"(?i)(\bBearer\s+)\S+", r"\1[REDACTED]", value)
-    value = re.sub(r"(?i)(://[^:\s/]+:)[^@\s]+@", r"\1[REDACTED]@", value)
-    return re.sub(
-        r"""(?i)([\w-]*(?:password|passwd|token|secret|api[_-]?key)["']?\s*(?:[:=]|\s)\s*)("[^"]*"|'[^']*'|[^\s,;]+)""",
-        r"\1[REDACTED]", value,
-    )
 
 
 def guard_job(session: Session, job: Job | None) -> Job | None:
@@ -200,10 +190,34 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         executor.before_step = before_step
         executor.on_step = persist_step
         executor.credentials = credentials
-        if job or credentials:
-            executor.run_command = lambda command, *, timeout, run_as, credentials: connector.exec_deployment_step(
+
+        def execute_step(name: str, command: str, *, timeout: int, run_as: str, credentials: dict[str, bytes]):
+            seq = seq_holder["seq"] + 1
+            preview = LiveDeploymentOutput()
+
+            def publish(event_type: str, message: str, payload: dict) -> None:
+                if job is not None:
+                    with SessionLocal() as events:
+                        current = guard_job(events, job)
+                        append_event(events, current, event_type, message, {"step_seq": seq, **payload})
+                        events.commit()
+
+            def show_output(stdout: bytes, stderr: bytes, *, final: bool = False) -> None:
+                update = preview.receive(stdout, stderr, final=final)
+                if update:
+                    publish("step_output", "", update)
+
+            publish("step_started", redact_log(name), {"run_as": run_as, "output_hidden": bool(credentials)})
+            result = connector.exec_deployment_step(
                 run_id, command, timeout=timeout, checkpoint=before_step, run_as=run_as, credentials=credentials,
+                on_output=show_output if job and not credentials else None,
             )
+            if job and not credentials:
+                show_output(b"", b"", final=True)
+            return result
+
+        if job or credentials:
+            executor.run_command = execute_step
 
         def upload_assets() -> None:
             if not assets:

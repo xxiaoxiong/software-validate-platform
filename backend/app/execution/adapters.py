@@ -68,7 +68,7 @@ class DeploymentExecutor:
         raise NotImplementedError
 
     # --- 公共步骤 ---------------------------------------------------------
-    def _execute_command(self, command: str, *, timeout: int, run_as: str, credentials: dict[str, bytes]):
+    def _execute_command(self, name: str, command: str, *, timeout: int, run_as: str, credentials: dict[str, bytes]):
         if credentials:
             raise RuntimeError("项目凭据需要托管步骤执行器")
         if run_as == "root":
@@ -90,7 +90,7 @@ class DeploymentExecutor:
                   run_as: str = "guest", expected_exit_code: int = 0, credentials: dict[str, bytes] | None = None) -> StepResult:
         if self.before_step:
             self.before_step()
-        result = self.run_command(command, timeout=timeout, run_as=run_as, credentials=credentials or {})
+        result = self.run_command(name, command, timeout=timeout, run_as=run_as, credentials=credentials or {})
         step = StepResult(
             name=name,
             command=command,

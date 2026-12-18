@@ -38,7 +38,7 @@ let streaming = false
 function addEvents(rows) {
   for (const row of rows) {
     if (row.seq <= eventCursor.value) continue
-    events.value.push(row)
+    if (row.type !== 'step_output') events.value.push(row)
     eventCursor.value = row.seq
   }
 }
