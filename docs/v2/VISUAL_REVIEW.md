@@ -58,3 +58,5 @@ Rocky 实测模板中核对了单行 SELinux 控件和已选 RPM。沙箱页先�
 Docker 配方弹窗并列展示离线依赖名称与摘要，凭据配置下沉到对应步骤。运行详情对凭据步骤显示隐藏输出说明和真实退出码。[离线依赖](../../artifacts/v2/screenshots/recipe-inputs/1440x900/recipe-offline-dependencies.jpg) · [凭据引用](../../artifacts/v2/screenshots/recipe-inputs/1440x900/recipe-credential-references.jpg) · [运行日志](../../artifacts/v2/screenshots/recipe-inputs/1440x900/recipe-credential-run.jpg)
 
 运行中步骤位于历史步骤表上方。Chrome 实测的实时视图并列显示步骤名和运行状态，等宽输出区展示标准输出、错误流及脱敏结果。[执行中](../../artifacts/v2/screenshots/live-step/1440x900/deployment-live-output-running.jpg) · [重连补取](../../artifacts/v2/screenshots/live-step/1440x900/deployment-live-output-recovered.jpg)
+
+制品分析页默认展示实际架构、格式、系统、依赖和风险，详细证据可按需展开。双架构 OCI 出现两条平台记录。配置损坏时仍展示另一条已解析记录，同时突出待确认状态及摘要错误。[双平台](../../artifacts/v2/screenshots/oci-analysis/1440x900/oci-two-platforms.jpg) · [配置损坏](../../artifacts/v2/screenshots/oci-analysis/1440x900/oci-invalid-config.jpg)

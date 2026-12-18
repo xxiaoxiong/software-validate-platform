@@ -9,8 +9,9 @@ import ContractVersionDiff from '../components/domain/ContractVersionDiff.vue'
 import { confirmAction } from '../app/confirm'
 import ChecklistEditor from '../components/domain/ChecklistEditor.vue'
 import RecipeEditor from '../components/domain/RecipeEditor.vue'
+import ArtifactAnalysis from '../components/domain/ArtifactAnalysis.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
-import { formatTime } from '../app/presentation'
+import { artifactArchitectures, formatTime } from '../app/presentation'
 
 const props = defineProps({ projectId: Number, projectRole: String, user: Object })
 const route = useRoute()
@@ -127,7 +128,7 @@ const versionArtifacts = computed(() => {
 
 function versionArches(versionId) {
   const rows = versionArtifacts.value[versionId] || []
-  const set = new Set(rows.map((a) => a.arch).filter(Boolean))
+  const set = new Set(rows.flatMap(artifactArchitectures))
   return set.size ? Array.from(set).join(', ') : '—'
 }
 
@@ -547,7 +548,7 @@ onMounted(async () => {
           <span class="badge" :class="uploadResult.state" style="margin-left: 8px">{{ uploadResult.state }}</span>
         </p>
         <p class="muted">
-          kind {{ uploadResult.kind }} · 架构 {{ uploadResult.arch || '未识别' }} · OS {{ uploadResult.os_family || '未识别' }}
+          类型 {{ uploadResult.kind }} · 架构 {{ artifactArchitectures(uploadResult).join('、') || '未识别' }} · OS {{ uploadResult.os_family || '未识别' }}
           · 部署模式 {{ uploadResult.deployment_mode || '未指定' }} · 大小 {{ fmtSize(uploadResult.size_bytes) }}
         </p>
         <p class="muted" style="word-break: break-all">SHA-256 {{ uploadResult.sha256 }}</p>
@@ -555,6 +556,7 @@ onMounted(async () => {
       </div>
     </div>
 
+    <ArtifactAnalysis v-if="tab === 'artifacts' && analysisArtifact" :artifact="analysisArtifact" @close="analysisArtifact = null" />
     <div v-if="tab === 'artifacts'" class="card">
       <h3>制品列表</h3>
       <div style="overflow-x: auto">
@@ -567,7 +569,7 @@ onMounted(async () => {
             <td>{{ a.id }}</td>
             <td>{{ a.name }}</td>
             <td>{{ a.kind }}</td>
-            <td>{{ a.arch || '—' }}</td>
+            <td>{{ artifactArchitectures(a).join('、') || '未识别' }}</td>
             <td>{{ a.deployment_mode || '—' }}</td>
             <td>{{ fmtSize(a.size_bytes) }}</td>
             <td class="muted" style="word-break: break-all; max-width: 240px">{{ a.sha256 }}</td>
@@ -586,41 +588,6 @@ onMounted(async () => {
       </div>
       <p v-if="artifactsLoading" class="muted">加载中…</p>
       <p v-else-if="!displayedArtifacts.length" class="muted">暂无制品</p>
-    </div>
-
-    <div v-if="tab === 'artifacts' && analysisArtifact" class="card">
-      <div class="row" style="justify-content: space-between">
-        <h3>制品分析 · #{{ analysisArtifact.id }} {{ analysisArtifact.name }}</h3>
-        <button @click="analysisArtifact = null">关闭</button>
-      </div>
-      <p>
-        分析状态
-        <span class="badge" :class="(analysisArtifact.analysis || {}).status === 'OK' ? 'VERIFIED' : 'PENDING'">
-          {{ (analysisArtifact.analysis || {}).status || '—' }}
-        </span>
-        <span class="muted">
-          · 架构 {{ (analysisArtifact.analysis || {}).architecture || '未识别' }}
-          · OS {{ (analysisArtifact.analysis || {}).os || '未识别' }}
-          · 分析器 {{ (analysisArtifact.analysis || {}).analyzer_version || '—' }}
-        </span>
-      </p>
-      <div v-if="((analysisArtifact.analysis || {}).errors || []).length">
-        <h4 style="color: var(--fail)">错误</h4>
-        <ul>
-          <li v-for="(item, i) in (analysisArtifact.analysis || {}).errors" :key="i">{{ item }}</li>
-        </ul>
-      </div>
-      <div v-if="((analysisArtifact.analysis || {}).warnings || []).length">
-        <h4 style="color: var(--warn)">警告</h4>
-        <ul>
-          <li v-for="(item, i) in (analysisArtifact.analysis || {}).warnings" :key="i">{{ item }}</li>
-        </ul>
-      </div>
-      <p v-if="!((analysisArtifact.analysis || {}).errors || []).length && !((analysisArtifact.analysis || {}).warnings || []).length" class="muted">
-        无错误与警告
-      </p>
-      <h4>解析明细</h4>
-      <pre>{{ JSON.stringify((analysisArtifact.analysis || {}).details || {}, null, 2) }}</pre>
     </div>
 
     <section v-if="route.params.productId && tab === 'contracts'" class="surface">

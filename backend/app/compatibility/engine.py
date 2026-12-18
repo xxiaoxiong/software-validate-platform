@@ -125,7 +125,7 @@ def _builtin_rules(snapshot: EnvironmentSnapshot, artifact: Artifact | None, fac
                 "operator": "eq",
                 "severity": "blocker",
                 "fidelity": "EXACT",
-                "expected": artifact.arch or "unknown",
+                "expected": (artifact.analysis or {}).get("architectures") or artifact.arch or "unknown",
                 "actual": target_arch,
                 "rationale": "不同架构的可执行文件/镜像无法在目标 CPU 上直接运行",
                 "remediation": "提供目标架构制品，或改用跨架构模拟做功能性验证（不等同实机认证）",
@@ -246,17 +246,26 @@ def _evaluate_builtin(
             (f.value for f in facts if f.fact_key == "cpu.arch" and f.status == "COLLECTED"),
             None,
         )
-        if not artifact.arch:
+        analysis = artifact.analysis or {}
+        architectures = analysis.get("architectures")
+        if architectures is not None:
+            if analysis.get("status") != "OK" or not architectures:
+                return "UNVERIFIED", actual, "容器制品架构未完整确认", "修复镜像归档或重新分析制品", {}
+        elif artifact.arch:
+            architectures = [normalize_arch(artifact.arch)]
+        else:
             return "UNVERIFIED", actual, "制品架构未识别（分析未给出 architecture）", "补充制品元数据或提供带架构信息的制品", {}
         if actual is None:
             return "UNVERIFIED", None, "目标架构事实缺失或未采集", "重新采集 cpu.arch", {}
-        same = normalize_arch(str(actual)) == normalize_arch(artifact.arch)
+        target_arch = normalize_arch(str(actual))
+        declared = architectures[0] if len(architectures) == 1 else architectures
+        same = target_arch in architectures
         return (
             "PASS" if same else "FAIL",
-            {"artifact": artifact.arch, "target": normalize_arch(str(actual))},
-            "" if same else f"制品架构 {artifact.arch} 与目标 {actual} 不一致",
+            {"artifact": declared, "target": target_arch},
+            "" if same else f"制品架构支持 {', '.join(architectures)}，与目标 {actual} 不一致",
             "提供目标架构制品；跨架构模拟仅用于功能验证",
-            {"artifact_arch": artifact.arch, "target_arch": normalize_arch(str(actual))},
+            {"artifact_arch": declared, "target_arch": target_arch},
         )
     if builtin == "package_manager":
         if artifact is None or artifact.kind not in {"rpm", "deb"}:

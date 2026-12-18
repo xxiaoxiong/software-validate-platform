@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import io
 import json
 import lzma
@@ -20,6 +21,10 @@ import zstandard
 MAX_ENTRIES = 20000
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
 MAX_CONFIG_BYTES = 4 * 1024 * 1024
+MAX_IMAGE_DESCRIPTORS = 64
+OCI_INDEX_TYPES = {"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
+OCI_MANIFEST_TYPES = {"application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"}
+OCI_CONFIG_TYPES = {"application/vnd.oci.image.config.v1+json", "application/vnd.docker.container.image.v1+json"}
 
 ELF_MACHINES = {
     3: "i386",
@@ -58,7 +63,7 @@ def normalize_arch(value: str | None) -> str:
 
 def _result(kind: str, filename: str) -> dict[str, Any]:
     return {
-        "analyzer_version": "1.0",
+        "analyzer_version": "1.1",
         "kind": kind,
         "filename": filename,
         "status": "OK",
@@ -94,10 +99,10 @@ def analyze_file(path: str, kind: str, filename: str) -> dict[str, Any]:
 
 
 # --- 容器镜像 --------------------------------------------------------------
-def _load_json_member(tar: tarfile.TarFile, name: str) -> dict | None:
+def _load_json_member(tar: tarfile.TarFile, name: str) -> Any:
     try:
         member = tar.getmember(name)
-        if member.size > MAX_CONFIG_BYTES:
+        if not member.isfile() or member.size > MAX_CONFIG_BYTES:
             return None
         fh = tar.extractfile(member)
         if fh is None:
@@ -107,7 +112,88 @@ def _load_json_member(tar: tarfile.TarFile, name: str) -> dict | None:
         return None
 
 
+def _read_oci_descriptor(tar: tarfile.TarFile, descriptor: dict) -> dict:
+    digest = descriptor.get("digest", "")
+    size = descriptor.get("size")
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+        raise ValueError("OCI 描述符缺少受支持的 SHA-256")
+    if type(size) is not int or not 0 < size <= MAX_CONFIG_BYTES:
+        raise ValueError(f"OCI 描述符大小无效（{digest}）")
+    try:
+        member = tar.getmember("blobs/sha256/" + digest[7:])
+    except KeyError:
+        raise ValueError(f"OCI 归档缺少描述符对象（{digest}）") from None
+    if not member.isfile() or member.size != size:
+        raise ValueError(f"OCI 描述符对象大小不符（{digest}）")
+    with tar.extractfile(member) as source:
+        content = source.read(size + 1)
+    if hashlib.sha256(content).hexdigest() != digest[7:]:
+        raise ValueError(f"OCI 描述符对象摘要不符（{digest}）")
+    document = json.loads(content)
+    if not isinstance(document, dict):
+        raise ValueError("OCI 描述符对象需要 JSON 映射")
+    return document
+
+
+def _oci_images(tar: tarfile.TarFile, index: dict, result: dict) -> list[dict]:
+    images = []
+    remaining = MAX_IMAGE_DESCRIPTORS
+
+    def visit(document: dict, depth: int) -> None:
+        nonlocal remaining
+        manifests = document.get("manifests")
+        if not isinstance(manifests, list) or depth > 5:
+            raise ValueError("OCI 镜像索引格式无效或嵌套过深")
+        for entry in manifests:
+            if not remaining:
+                raise ValueError("OCI 索引超过分析条目上限")
+            remaining -= 1
+            try:
+                if not isinstance(entry, dict):
+                    raise ValueError("OCI 镜像描述符需要 JSON 映射")
+                media_type = entry.get("mediaType")
+                if not isinstance(media_type, str):
+                    raise ValueError("OCI 描述符缺少媒体类型")
+                if media_type in OCI_INDEX_TYPES:
+                    visit(_read_oci_descriptor(tar, entry), depth + 1)
+                    continue
+                if media_type not in OCI_MANIFEST_TYPES:
+                    raise ValueError("OCI 索引包含未识别的媒体类型")
+                manifest = _read_oci_descriptor(tar, entry)
+                config = manifest.get("config")
+                annotations = entry.get("annotations")
+                attestation = isinstance(annotations, dict) and annotations.get("vnd.docker.reference.type") == "attestation-manifest"
+                if manifest.get("artifactType") or attestation:
+                    continue
+                if not isinstance(config, dict) or config.get("mediaType") not in OCI_CONFIG_TYPES:
+                    raise ValueError("OCI 镜像缺少可读的镜像配置")
+                measured = _read_oci_descriptor(tar, config)
+                architecture = measured.get("architecture")
+                arch = normalize_arch(architecture) if isinstance(architecture, str) else ""
+                system = measured.get("os")
+                declared = entry.get("platform") or {}
+                if not arch or arch == "unknown" or not isinstance(system, str) or not system or system == "unknown":
+                    raise ValueError("OCI 镜像配置缺少可确认的操作系统或架构")
+                if not isinstance(declared, dict) or (normalize_arch(declared.get("architecture")) not in {"", arch}
+                                                      or declared.get("os") not in {None, "", system}):
+                    raise ValueError(f"OCI 平台声明与镜像配置不符（{entry['digest']}）")
+                layers = manifest.get("layers")
+                if not isinstance(layers, list):
+                    raise ValueError("OCI 镜像清单缺少层列表")
+                images.append({"digest": entry["digest"], "media_type": media_type, "config": config["digest"],
+                               "architecture": arch, "os": system, "variant": measured.get("variant") or declared.get("variant", ""),
+                               "layers": len(layers)})
+            except (TypeError, ValueError) as failure:
+                result["errors"].append(str(failure))
+
+    visit(index, 0)
+    if not images:
+        result["errors"].append("OCI 归档中没有可确认平台的镜像配置")
+    return images
+
+
 def _analyze_image_tar(path: str, result: dict[str, Any]) -> None:
+    result["architectures"] = []
     with tarfile.open(path, "r:*") as tar:
         names = tar.getnames()
         if len(names) > MAX_ENTRIES:
@@ -118,13 +204,26 @@ def _analyze_image_tar(path: str, result: dict[str, Any]) -> None:
         config_doc: dict | None = None
         images: list[dict] = []
 
-        if manifest:
+        if isinstance(index, dict) and (result["kind"] == "oci-image" or not manifest):
+            details["format"] = "oci-image"
+            layout = _load_json_member(tar, "oci-layout")
+            details["oci_layout"] = isinstance(layout, dict) and layout.get("imageLayoutVersion") == "1.0.0"
+            if not details["oci_layout"]:
+                result["errors"].append("OCI 归档缺少有效的 oci-layout 1.0.0")
+            images = _oci_images(tar, index, result)
+        elif isinstance(manifest, list) and manifest:
             details["format"] = "docker-archive"
-            for entry in manifest[:10]:
+            if len(manifest) > MAX_IMAGE_DESCRIPTORS:
+                result["errors"].append("Docker 归档超过分析条目上限")
+            for entry in manifest[:MAX_IMAGE_DESCRIPTORS]:
                 cfg_name = entry.get("Config", "")
                 cfg = _load_json_member(tar, cfg_name) if cfg_name else None
-                if cfg:
+                if isinstance(cfg, dict):
                     config_doc = cfg
+                else:
+                    cfg = {}
+                if not cfg.get("architecture") or not cfg.get("os"):
+                    result["errors"].append("Docker 归档缺少可确认的镜像配置")
                 images.append(
                     {
                         "tags": entry.get("RepoTags") or [],
@@ -134,18 +233,12 @@ def _analyze_image_tar(path: str, result: dict[str, Any]) -> None:
                         "os": (cfg or {}).get("os", ""),
                     }
                 )
-        elif index:
-            details["format"] = "oci-image"
-            for desc in (index.get("manifests") or [])[:10]:
-                digest = desc.get("digest", "")
-                images.append({"digest": digest, "media_type": desc.get("mediaType", "")})
-            details["oci_layout"] = "oci-layout" in names
         else:
             result["status"] = "UNVERIFIED"
             result["errors"].append("未找到 manifest.json 或 index.json，无法确认镜像架构")
             return
 
-        if config_doc:
+        if config_doc and len(images) == 1:
             container_config = config_doc.get("config") or {}
             env = container_config.get("Env") or []
             details["image_config"] = {
@@ -162,8 +255,13 @@ def _analyze_image_tar(path: str, result: dict[str, Any]) -> None:
                 "env_keys": sorted({item.split("=", 1)[0] for item in env})[:80],
                 "labels": sorted((container_config.get("Labels") or {}).keys())[:40],
             }
-            result["architecture"] = normalize_arch(config_doc.get("architecture"))
-            result["os"] = config_doc.get("os", "")
+        architectures = sorted({normalize_arch(image.get("architecture")) for image in images if image.get("architecture")})
+        systems = sorted({image["os"] for image in images if image.get("os")})
+        result["architectures"] = architectures
+        result["architecture"] = architectures[0] if len(architectures) == 1 and not result["errors"] else ""
+        result["os"] = systems[0] if len(systems) == 1 and not result["errors"] else ""
+        if result["errors"]:
+            result["status"] = "UNVERIFIED"
         details["images"] = images
 
 

@@ -344,7 +344,7 @@ def complete_upload(
     session.flush()
     artifact.analysis = analysis
     artifact.state = "READY" if analysis["status"] == "OK" else "ANALYZED_WITH_WARNINGS"
-    if not artifact.arch:
+    if "architectures" in analysis or not artifact.arch:
         artifact.arch = normalize_arch(analysis.get("architecture"))
     if not artifact.os_family:
         artifact.os_family = analysis.get("os", "")
@@ -448,7 +448,10 @@ def reanalyze_artifact(project_id: int, artifact_id: int, user: CurrentUser, ses
         raise ApiError("NOT_FOUND", "制品文件缺失", status_code=404)
     analysis = analyze_file(str(path), artifact.kind, artifact.name)
     artifact.analysis = analysis
-    artifact.arch = normalize_arch(analysis.get("architecture")) or artifact.arch
+    if "architectures" in analysis:
+        artifact.arch = normalize_arch(analysis.get("architecture"))
+    else:
+        artifact.arch = normalize_arch(analysis.get("architecture")) or artifact.arch
     artifact.os_family = analysis.get("os") or artifact.os_family
     artifact.state = "READY" if analysis["status"] == "OK" else "ANALYZED_WITH_WARNINGS"
     record_audit(session, action="artifact.analyze", user=user, project_id=project_id, object_type="artifact", object_id=artifact.id)

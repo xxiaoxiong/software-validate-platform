@@ -1,6 +1,13 @@
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 const secondFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
 
+export function artifactArchitectures(artifact) {
+  const analysis = artifact?.analysis || {}
+  if (Array.isArray(analysis.architectures)) return analysis.architectures
+  const architecture = analysis.architecture || artifact?.arch
+  return architecture ? [architecture] : []
+}
+
 export function formatTime(value, { includeSeconds = false } = {}) {
   const time = value ? new Date(value) : null
   return time && Number.isFinite(time.getTime()) ? (includeSeconds ? secondFormat : timeFormat).format(time) : '—'

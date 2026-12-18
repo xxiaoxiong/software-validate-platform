@@ -38,7 +38,7 @@
 |R2-06|PASS|Chrome 在真实跨架构与重复采集中核对架构变化、已实测的一致值和两侧无实测值的未知项。默认展示变化、未知与关键事实，可按领域、影响和采集状态筛选并展开两侧证据|[差异复测](../../artifacts/v2/test-evidence/browser-snapshot-diff.json)|
 |R2-07|IN_PROGRESS|产品可搜索，独立详情、版本切换和用途栏目；历史、架构与状态覆盖未全|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |R2-08|IN_PROGRESS|暂停、选择文件、SHA-256 校验与分片续传实测。尚缺完整拖放和失效分支|[browser-transfer.json](../../artifacts/v2/test-evidence/browser-transfer.json)|
-|R2-09|IN_PROGRESS|保留制品分析，未知二进制只保留元数据；OCI 多架构页面需专项测试|[browser-transfer.json](../../artifacts/v2/test-evidence/browser-transfer.json)|
+|R2-09|PASS|制品详情区分架构、格式、依赖、风险与详细证据。Chrome 上传真实双架构采集器 OCI 归档，内置架构项基于实采 AMD64 和 ARM64 均通过。损坏 OCI 配置摘要使分析与架构预检保持 UNVERIFIED。未知二进制只保留元数据|[多架构实测](../../artifacts/v2/test-evidence/browser-oci-analysis.json) · [未知二进制](../../artifacts/v2/test-evidence/browser-transfer.json)|
 |R2-10|PASS|可视化编辑按事实域提供字典字段、单位和比较方式；Chrome 完成发布、JSON 下载和导入、三类版本差异核对。实采快照验证全部 21 个比较器及布尔类型错误、未测版本和条件行为，历史发布摘要保持|[完整实测](../../artifacts/v2/test-evidence/browser-contract-versions.json)|
 |R2-11|PASS|Chrome 完成配方发布、复制、排序、修订及历史复核。原生样例实测两种 Guest 身份、非敏感变量、预期退出和成功后继续运行。Docker 样例实测固定摘要依赖、就绪等待、HTTP 复测、项目凭据及其清理。错误摘要、缺依赖、跨项目凭据和非隔离 Guest 全部阻断|[原生步骤](../../artifacts/v2/test-evidence/browser-recipe-execution.json) · [Docker 与凭据](../../artifacts/v2/test-evidence/browser-recipe-inputs.json)|
 |R2-12|PASS|发布固定清单记载必测、选测、操作、预期和证据要求。实际部署使用该版本，直接接口拒绝缺必测证据和无理由跳过选测，完整清单通过签验|[浏览器签验](../../artifacts/v2/test-evidence/browser-acceptance-evidence.json)|
