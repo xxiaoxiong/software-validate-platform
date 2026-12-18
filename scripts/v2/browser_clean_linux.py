@@ -8,7 +8,34 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
+from browser_oci_analysis import open_analysis, upload
 from browser_workbench import ROOT, VIEWS, no_overflow
+
+
+def check_oci(page, nav, archive, destination):
+    nav.get_by_role("link", name="产品与制品", exact=True).click()
+    page.get_by_role("button", name="新建产品", exact=True).click()
+    product = page.get_by_role("dialog", name="新建产品")
+    product.get_by_label("产品名称").fill("离线候选 OCI 核对")
+    product.get_by_role("button", name="新建产品", exact=True).click()
+    page.get_by_role("link", name="管理产品", exact=True).click()
+    page.get_by_role("button", name="新增版本", exact=True).click()
+    dialog = page.get_by_role("dialog", name="新增版本")
+    dialog.get_by_label("版本号").fill("1.0.0")
+    with page.expect_response(re.compile(r"/products/\d+/versions$")) as created:
+        dialog.get_by_role("button", name="新增版本", exact=True).click()
+    assert created.value.status == 201
+    version = created.value.json()["id"]
+    page.get_by_role("navigation", name="产品版本资产").get_by_role("button", name="制品", exact=True).click()
+    artifact = upload(page, version, archive)
+    assert artifact["analysis"]["architectures"] == ["aarch64", "x86_64"]
+    assert artifact["analysis"]["status"] == "OK"
+    details = open_analysis(page, artifact)
+    expect(details).to_contain_text("aarch64、x86_64")
+    expect(details).to_contain_text("OCI 镜像布局")
+    no_overflow(page)
+    page.screenshot(path=destination / "clean-workbench-oci.jpg", quality=87, animations="disabled")
+    return {"sha256": artifact["sha256"], "architectures": artifact["analysis"]["architectures"]}
 
 
 def main():
@@ -87,6 +114,10 @@ def main():
             result["snapshot_digest"] = expected_digest
             checks["packaged_snapshot_detail_and_verified_download"] = True
             page.screenshot(path=destination / "clean-workbench-snapshot.jpg", quality=87, animations="disabled")
+        archive = os.environ.get("AT14_OCI_ARTIFACT")
+        if archive:
+            result["packaged_oci_analysis"] = check_oci(page, nav, Path(archive), destination)
+            checks["packaged_oci_reports_both_architectures"] = True
         assert not errors, errors
         browser.close()
     result.update(status="PASS", detail="Packaged workbench opened through local SSH forwarding after the Guest reboot")
