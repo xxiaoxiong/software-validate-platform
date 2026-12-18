@@ -5,10 +5,11 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { FileUp, Plus, RefreshCw } from '@lucide/vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import CollectorDownload from '../components/domain/CollectorDownload.vue'
+import EnvironmentSnapshotFacts from '../components/domain/EnvironmentSnapshotFacts.vue'
 import DataTable from '../components/ui/DataTable.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import { formatTime } from '../app/presentation'
-import { api } from '../api'
+import { api, downloadSnapshot } from '../api'
 
 const props = defineProps({ projectId: Number, projectRole: String, user: Object })
 const route = useRoute()
@@ -54,7 +55,6 @@ const profileDetail = ref(null)
 const profileFacts = ref([])
 const profileLoading = ref(false)
 const profileError = ref('')
-const factSearch = ref('')
 const visibleCustomers = computed(() => customers.value.filter(row => matches(customerFilter.value, [row.id, row.name, row.code])))
 const visibleProfiles = computed(() => profiles.value.filter(row => matches(profileFilter.value, [row.id, row.host_alias, row.customer?.name])))
 
@@ -71,9 +71,8 @@ let snapshotRequest = 0
 const snapshotDetail = ref(null)
 const snapshotRawText = ref('')
 const snapshotRawLoading = ref(false)
+const snapshotDownloading = ref(false)
 const snapshotDetailError = ref('')
-const snapshotSearch = ref('')
-const domainFilter = ref('')
 
 const importFile = ref(null)
 const importHostAlias = ref('')
@@ -123,17 +122,6 @@ function domainOf(factKey) {
   if (prefix === 'mem' || prefix === 'device') return 'cpu'
   if (['filesystem', 'disk', 'mount'].includes(prefix)) return 'storage'
   return DOMAINS.some(domain => domain.key === prefix) ? prefix : 'other'
-}
-
-function domainLabel(key) {
-  const hit = DOMAINS.find((item) => item.key === key)
-  return hit ? hit.label : '其他'
-}
-
-function factStatusClass(status) {
-  if (status === 'COLLECTED') return 'VERIFIED'
-  if (status === 'ERROR' || status === 'NO_PERMISSION') return 'FAILED'
-  return 'PENDING'
 }
 
 async function loadCustomers() {
@@ -266,7 +254,6 @@ async function openProfile(profile) {
   profileLoading.value = true
   profileDetail.value = null
   profileFacts.value = []
-  factSearch.value = ''
   try {
     const detail = await api.profile(props.projectId, profile.id)
     profileDetail.value = detail
@@ -281,37 +268,6 @@ async function openProfile(profile) {
     profileLoading.value = false
   }
 }
-
-const profileGroups = computed(() => {
-  const query = factSearch.value.trim().toLowerCase()
-  const facts = profileFacts.value.filter((fact) => {
-    if (!query) return true
-    return (
-      String(fact.fact_key || '').toLowerCase().includes(query) ||
-      String(fact.subject_id || '').toLowerCase().includes(query) ||
-      fmtValue(fact.value).toLowerCase().includes(query)
-    )
-  })
-  const buckets = new Map()
-  for (const fact of facts) {
-    const key = domainOf(fact.fact_key)
-    if (!buckets.has(key)) buckets.set(key, [])
-    buckets.get(key).push(fact)
-  }
-  const ordered = DOMAINS.filter((d) => buckets.has(d.key)).map((d) => ({
-    key: d.key,
-    label: d.label,
-    facts: buckets.get(d.key)
-  }))
-  for (const [key, items] of buckets.entries()) {
-    if (!DOMAINS.some((d) => d.key === key)) {
-      ordered.push({ key, label: domainLabel(key), facts: items })
-    }
-  }
-  return ordered
-})
-
-const profileFactCount = computed(() => profileFacts.value.length)
 
 async function openSnapshot(row) {
   snapshotDetailError.value = ''
@@ -338,17 +294,18 @@ async function loadRaw() {
   }
 }
 
-const filteredSnapshotFacts = computed(() => {
-  const query = snapshotSearch.value.trim().toLowerCase()
-  const facts = (snapshotDetail.value && snapshotDetail.value.facts) || []
-  const domainFacts = domainFilter.value ? facts.filter(fact => domainOf(fact.fact_key) === domainFilter.value) : facts
-  if (!query) return domainFacts
-  return domainFacts.filter(
-    (fact) =>
-      String(fact.fact_key || '').toLowerCase().includes(query) ||
-      fmtValue(fact.value).toLowerCase().includes(query)
-  )
-})
+async function saveSnapshot() {
+  if (!snapshotDetail.value || snapshotDownloading.value) return
+  snapshotDetailError.value = ''
+  snapshotDownloading.value = true
+  try {
+    await downloadSnapshot(props.projectId, snapshotDetail.value, AbortSignal.timeout(45000))
+  } catch (failure) {
+    snapshotDetailError.value = describeError(failure)
+  } finally {
+    snapshotDownloading.value = false
+  }
+}
 
 const diffRows = computed(() => {
   if (!diffResult.value) return []
@@ -448,7 +405,8 @@ watch([snapshotQuery, snapshotPage], () => {
 
 <template>
   <div>
-    <PageHeader :title="detailId ? '环境快照 #' + detailId : '客户环境'" description="从脱敏报告建立环境档案，查看快照与环境差异。">
+    <PageHeader :title="detailId ? '环境快照 #' + detailId : '客户环境'"
+      :description="detailId ? snapshotDetail?.anonymous_host_alias : '从脱敏报告建立环境档案，查看快照与环境差异。'">
       <template #actions>
         <RouterLink v-if="detailId" class="button" :to="{ name: 'environments', params: { projectId }, query: snapshotListQuery }">返回环境列表</RouterLink>
         <button type="button" @click="refresh"><RefreshCw :size="15" />刷新</button>
@@ -539,39 +497,19 @@ watch([snapshotQuery, snapshotPage], () => {
 
     <div v-if="section === 'profiles' && profileLoading" class="card"><p class="muted">画像加载中…</p></div>
     <div v-else-if="section === 'profiles' && profileError" class="card"><p style="color: var(--fail)">{{ profileError }}</p></div>
-    <div v-else-if="section === 'profiles' && profileDetail" class="card">
-      <div class="row" style="justify-content: space-between">
-        <h3>九域画像 · {{ profileDetail.host_alias }}</h3>
-        <span class="muted">
-          档案 #{{ profileDetail.id }} · 快照 {{ (profileDetail.snapshots || []).length }} 个
-          <template v-if="(profileDetail.snapshots || [])[0]">
-            · 画像基于最新快照 #{{ profileDetail.snapshots[0].id }}（{{ profileDetail.snapshots[0].collected_at }}）
-          </template>
-        </span>
-      </div>
-      <div class="row" style="margin-bottom: 8px">
-        <input v-model="factSearch" placeholder="按 fact_key / 值搜索" style="width: 280px" />
-        <span class="muted">共 {{ profileFactCount }} 条事实，命中 {{ profileGroups.reduce((n, g) => n + g.facts.length, 0) }} 条</span>
-      </div>
-      <p v-if="!profileDetail.snapshots || !profileDetail.snapshots.length" class="muted">该档案暂无快照</p>
-      <div v-for="group in profileGroups" :key="group.key" style="margin-bottom: 14px">
-        <h4>{{ group.label }} <span class="muted">（{{ group.facts.length }}）</span></h4>
-        <div style="overflow-x: auto">
-          <table>
-            <tr><th>事实键</th><th>主体</th><th>值</th><th>状态</th><th>单位</th><th>来源</th></tr>
-            <tr v-for="fact in group.facts" :key="`${fact.scope}-${fact.subject_id}-${fact.fact_key}`">
-              <td>{{ fact.fact_key }}</td>
-              <td class="muted">{{ fact.subject_id || 'host' }}</td>
-              <td style="word-break: break-all">{{ fmtValue(fact.value) }}</td>
-              <td><span class="badge" :class="factStatusClass(fact.status)">{{ fact.status }}</span></td>
-              <td class="muted">{{ fact.unit || '—' }}</td>
-              <td class="muted">{{ fact.source || '—' }}</td>
-            </tr>
-          </table>
-        </div>
-      </div>
-      <p v-if="!profileGroups.length" class="muted">无匹配事实</p>
-    </div>
+    <template v-else-if="section === 'profiles' && profileDetail">
+      <section class="surface environment-record">
+        <header class="section-heading">
+          <div><h2>九域画像 · {{ profileDetail.host_alias }}</h2><p>档案 #{{ profileDetail.id }}</p></div>
+          <RouterLink v-if="profileDetail.snapshots?.[0]" class="button"
+            :to="{ name: 'environment-detail', params: { projectId, snapshotId: profileDetail.snapshots[0].id } }">
+            打开最新快照 #{{ profileDetail.snapshots[0].id }}
+          </RouterLink>
+        </header>
+        <StatePanel v-if="!profileDetail.snapshots?.length" title="该档案暂无快照" />
+      </section>
+      <EnvironmentSnapshotFacts v-if="profileDetail.snapshots?.length" :key="profileDetail.id" :facts="profileFacts" :domains="DOMAINS" :domain-of="domainOf" />
+    </template>
 
     <section v-if="!detailId && section === 'snapshots'" class="surface" aria-labelledby="snapshots-heading">
       <header class="section-heading"><h2 id="snapshots-heading">环境快照</h2><span class="muted">共 {{ snapshotTotal }} 份</span></header>
@@ -601,46 +539,29 @@ watch([snapshotQuery, snapshotPage], () => {
     </section>
 
     <StatePanel v-if="detailId && snapshotDetailError && !snapshotDetail" kind="error" title="快照加载失败" :detail="snapshotDetailError"><button @click="refresh">重试</button></StatePanel>
-    <div v-if="snapshotDetail" class="card">
-      <div class="row" style="justify-content: space-between">
-        <h3>快照 #{{ snapshotDetail.id }} · {{ snapshotDetail.anonymous_host_alias }}</h3>
-        <RouterLink class="button primary" v-if="canEdit" :to="{ name: 'wizard', params: { projectId }, query: { snapshot: detailId } }">用此快照发起验证</RouterLink>
-        <button :disabled="snapshotRawLoading" @click="loadRaw">
-          {{ snapshotRawLoading ? '加载中…' : '查看原始报告' }}
-        </button>
-      </div>
-      <p class="muted">
-        report_id {{ snapshotDetail.report_id }} · 采集 {{ snapshotDetail.collected_at }} · schema
-        {{ snapshotDetail.schema_version }} · 采集器 {{ snapshotDetail.tool_version }} · SHA-256
-        {{ snapshotDetail.raw_sha256 }}
-      </p>
-      <div class="row" style="margin-bottom: 8px">
-        <label for="domain-filter">事实领域</label>
-        <select id="domain-filter" v-model="domainFilter"><option value="">全部领域</option><option v-for="item in DOMAINS" :key="item.key" :value="item.key">{{ item.label }}</option></select>
-        <input v-model="snapshotSearch" aria-label="搜索事实键或值" placeholder="按事实键或值搜索" />
-        <span class="muted">事实 {{ filteredSnapshotFacts.length }} / {{ (snapshotDetail.facts || []).length }}</span>
-      </div>
-      <div style="overflow-x: auto; max-height: 420px">
-        <table>
-          <tr><th>事实键</th><th>域</th><th>主体</th><th>值</th><th>状态</th><th>类型</th><th>敏感级别</th></tr>
-          <tr v-for="fact in filteredSnapshotFacts" :key="fact.id">
-            <td>{{ fact.fact_key }}</td>
-            <td class="muted">{{ domainLabel(domainOf(fact.fact_key)) }}</td>
-            <td class="muted">{{ fact.subject_id || 'host' }}</td>
-            <td style="word-break: break-all">{{ fmtValue(fact.value) }}</td>
-            <td><span class="badge" :class="factStatusClass(fact.status)">{{ fact.status }}</span></td>
-            <td class="muted">{{ fact.value_type }}</td>
-            <td class="muted">{{ fact.sensitivity }}</td>
-          </tr>
-        </table>
-      </div>
-      <p v-if="!(snapshotDetail.facts || []).length" class="muted">无事实数据</p>
-      <div v-if="snapshotRawText">
-        <h4>原始报告</h4>
-        <pre>{{ snapshotRawText }}</pre>
-      </div>
-      <p v-if="snapshotDetailError" style="color: var(--fail)">{{ snapshotDetailError }}</p>
-    </div>
+    <StatePanel v-else-if="detailId && !snapshotDetail" kind="loading" title="正在读取环境快照" />
+    <template v-if="snapshotDetail">
+      <section class="surface environment-record" aria-label="报告归档">
+        <header class="section-heading">
+          <div><h2>报告归档</h2><p><time :datetime="snapshotDetail.collected_at">{{ formatTime(snapshotDetail.collected_at) }}</time>
+            · {{ snapshotDetail.deep_mode ? '深度采集' : '基础采集' }} · 采集器 {{ snapshotDetail.tool_version || '未知' }}</p></div>
+          <div class="row">
+            <button v-if="!snapshotRawText" :disabled="snapshotRawLoading" @click="loadRaw">{{ snapshotRawLoading ? '读取中…' : '查看原始报告' }}</button>
+            <button v-else @click="snapshotRawText = ''">关闭原始报告</button>
+            <button :disabled="snapshotDownloading" @click="saveSnapshot">{{ snapshotDownloading ? '正在校验摘要…' : '下载报告 JSON' }}</button>
+            <RouterLink class="button primary" v-if="canEdit" :to="{ name: 'wizard', params: { projectId }, query: { snapshot: detailId } }">用此快照发起验证</RouterLink>
+          </div>
+        </header>
+        <details><summary>报告标识与 SHA-256</summary>
+          <dl class="snapshot-identifiers"><dt>报告 ID</dt><dd>{{ snapshotDetail.report_id }}</dd>
+            <dt>Schema</dt><dd>{{ snapshotDetail.schema_version }}</dd>
+            <dt>SHA-256</dt><dd><code>{{ snapshotDetail.raw_sha256 }}</code></dd></dl>
+        </details>
+        <pre v-if="snapshotRawText" class="raw-environment-report" aria-label="原始报告预览" tabindex="0">{{ snapshotRawText }}</pre>
+        <p v-if="snapshotDetailError" class="inline-error" role="alert">{{ snapshotDetailError }}</p>
+      </section>
+      <EnvironmentSnapshotFacts :key="snapshotDetail.id" :facts="snapshotDetail.facts || []" :domains="DOMAINS" :domain-of="domainOf" />
+    </template>
 
     <div v-if="!detailId && section === 'diff'" class="card">
       <h3>快照差异</h3>
@@ -718,6 +639,12 @@ watch([snapshotQuery, snapshotPage], () => {
 </template>
 
 <style scoped>
+.environment-record { padding: var(--space-4); min-width: 0; }
+.environment-record summary { cursor: pointer; }
+.snapshot-identifiers { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-3); }
+.snapshot-identifiers dt { color: var(--muted); }
+.snapshot-identifiers dd { margin: 0; overflow-wrap: anywhere; }
+.raw-environment-report { max-height: 26rem; overflow: auto; }
 .comparison-selection { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: var(--space-3); }
 .diff-field, .diff-filter-grid { display: grid; min-width: 0; gap: var(--space-2); }
 .diff-field :is(input, select) { min-width: 0; width: 100%; }

@@ -327,6 +327,18 @@ export async function downloadReport(projectId, reportId, version) {
   }, { signal: AbortSignal.timeout(45000) })
 }
 
+export async function downloadSnapshot(projectId, snapshot, signal) {
+  const path = `/projects/${projectId}/environment-snapshots/${snapshot.id}/raw`
+  await downloadFile(projectId, 'snapshot.raw', snapshot.id, path, {
+    name: `environment-snapshot-${snapshot.id}.json`, sha256: snapshot.raw_sha256,
+  }, { signal })
+}
+
+export function downloadContractRules(contract) {
+  const data = new Blob([JSON.stringify({ rules: contract.rules }, null, 2) + '\n'], { type: 'application/json' })
+  saveBlob(data, `contract-${contract.id}-v${contract.version}.json`)
+}
+
 export async function downloadGuestFile(projectId, sandboxId, row, signal) {
   const path = `/projects/${projectId}/sandboxes/${sandboxId}/files/download?path=${encodeURIComponent(row.path)}`
   await downloadFile(projectId, 'guest.download', sandboxId, path, row, { signal, guestPath: row.path })
@@ -347,7 +359,7 @@ export async function downloadCollector(projectId, collector, signal) {
   saveBlob(blob, collector.name)
 }
 
-async function downloadFile(projectId, purpose, objectId, path, { name, size = 0 }, options) {
+async function downloadFile(projectId, purpose, objectId, path, { name, size = 0, sha256 }, options) {
   let destination
   const limit = 64 * 1024 * 1024
   if (size > limit) {
@@ -371,7 +383,11 @@ async function downloadFile(projectId, purpose, objectId, path, { name, size = 0
     await response.body.cancel()
     throw new Error('无法确认文件可在浏览器缓冲区内保存，请刷新数据后重试。')
   }
-  saveBlob(await response.blob(), name)
+  const blob = await response.blob()
+  if (sha256 && await hashFile(blob, { signal: options.signal }) !== sha256) {
+    throw new ApiError('文件摘要与归档记录不一致。', { code: 'DOWNLOAD_HASH_MISMATCH' })
+  }
+  saveBlob(blob, name)
 }
 
 function saveBlob(blob, name) {

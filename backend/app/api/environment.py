@@ -203,6 +203,9 @@ def download_raw_report(project_id: int, snapshot_id: int, request: Request, use
     path = storage.object_path(snapshot.raw_path)
     if not path.is_file():
         raise ApiError("NOT_FOUND", "原始报告文件缺失", status_code=404)
+    record_audit(session, action="environment.raw_read", user=user, project_id=project_id,
+                 object_type="environment_snapshot", object_id=snapshot_id)
+    session.commit()
     return FileResponse(path, media_type="application/json", filename=f"{snapshot.report_id}.json",
                         headers={"Cache-Control": "private, no-store"})
 

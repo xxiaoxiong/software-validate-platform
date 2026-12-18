@@ -12,9 +12,13 @@ const rows = ref([])
 const currentId = ref(null)
 const advanced = ref(false)
 const raw = ref('')
+const loadingFile = ref(false)
 const error = ref('')
 const saving = ref(false)
 const fields = dictionary.fields || dictionary.facts || {}
+const domains = dictionary.domains
+const fieldGroups = Object.fromEntries(Object.keys(domains).map(key =>
+  [key, Object.entries(fields).filter(([, definition]) => definition.domain === key)]))
 const operators = schema.definitions.rule.properties.operator.enum
 const scopes = schema.definitions.rule.properties.scope.enum
 const precision = schema.definitions.rule.properties.fidelity.enum
@@ -25,13 +29,15 @@ const ordered = new Set(['gt', 'gte', 'lt', 'lte'])
 
 function wrap(rule) {
   const condition = rule.condition || {}
+  const expected = Object.hasOwn(rule, 'expected') ? rule.expected : ''
   return {
     rule: { ...rule },
+    domain: fields[rule.fact_key]?.domain || '',
     target: rule.builtin ? 'builtin' : 'fact',
     conditionEnabled: Boolean(rule.condition),
     conditionDraft: { ...condition },
-    expectedType: rule.expected != null ? Array.isArray(rule.expected) ? 'json' : typeof rule.expected === 'object' ? 'json' : typeof rule.expected : 'string',
-    expectedText: typeof rule.expected === 'string' ? rule.expected : JSON.stringify(rule.expected ?? ''),
+    expectedType: typeof expected === 'object' ? 'json' : typeof expected,
+    expectedText: typeof expected === 'string' ? expected : JSON.stringify(expected),
     conditionText: condition.expected === undefined ? '' : JSON.stringify(condition.expected),
   }
 }
@@ -59,6 +65,9 @@ function valueOf(row) {
   if (row.expectedType === 'json') {
     const value = JSON.parse(row.expectedText)
     if (arrays.has(row.rule.operator) && !Array.isArray(value)) throw new Error('集合或区间规则需要 JSON 数组。')
+    if (row.rule.operator === 'range' && (value.length !== 2 || value.some(bound => typeof bound !== 'number' || !Number.isFinite(bound)) || value[0] > value[1])) {
+      throw new Error('区间需要两个从小到大排列的数字。')
+    }
     return value
   }
   return row.expectedText
@@ -91,6 +100,27 @@ function changeMode() {
     advanced.value = !advanced.value
   } catch (failure) {
     error.value = failure.message
+  }
+}
+
+async function readRuleFile(event) {
+  const field = event.currentTarget
+  const file = field.files?.[0]
+  if (!file || loadingFile.value) return
+  loadingFile.value = true
+  error.value = ''
+  try {
+    const content = JSON.parse(await file.text())
+    const rules = Array.isArray(content) ? content : content?.rules
+    if (!Array.isArray(rules) || !rules.length || rules.some(rule => !rule || typeof rule !== 'object' || Array.isArray(rule))) {
+      throw new Error('请选择包含非空规则列表的契约 JSON。')
+    }
+    raw.value = JSON.stringify(rules, null, 2)
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    loadingFile.value = false
+    field.value = ''
   }
 }
 
@@ -131,8 +161,9 @@ defineExpose({ open })
   <dialog ref="modal" class="confirm-dialog recipe-dialog" aria-labelledby="contract-editor-title" @cancel.prevent="!saving && modal.close()">
     <form class="dialog-form" @submit.prevent="save">
       <h2 id="contract-editor-title">{{ currentId ? '编辑契约草稿' : '创建契约草稿' }}</h2>
-      <div class="toolbar"><button type="button" @click="changeMode">{{ advanced ? '返回可视化编辑' : '高级 JSON' }}</button></div>
+      <div class="toolbar"><button type="button" :disabled="loadingFile" @click="changeMode">{{ advanced ? '返回可视化编辑' : '高级 JSON' }}</button></div>
       <template v-if="advanced">
+        <label>导入规则文件<input type="file" accept=".json,application/json" :disabled="loadingFile || saving" @change="readRuleFile" /></label>
         <label>规则 JSON<textarea v-model="raw" class="mono" rows="16" spellcheck="false" required /></label>
       </template>
       <template v-else>
@@ -145,9 +176,20 @@ defineExpose({ open })
             <label>规则标识<input v-model.trim="row.rule.id" required /></label>
             <label>规则名称<input v-model.trim="row.rule.title" /></label>
             <label>比较对象<select v-model="row.target"><option value="fact">环境事实</option><option value="builtin">内置检查</option></select></label>
-            <label v-if="row.target === 'fact'">事实键<input v-model.trim="row.rule.fact_key" list="contract-fact-keys" required /><small v-if="fields[row.rule.fact_key]" class="muted">{{ fields[row.rule.fact_key].desc }} · {{ fields[row.rule.fact_key].value_type }} {{ fields[row.rule.fact_key].unit }}</small></label>
+            <template v-if="row.target === 'fact'">
+              <label>环境领域<select v-model="row.domain"><option value="">全部领域</option>
+                <option v-for="(label, key) in domains" :key="key" :value="key">{{ label }}</option>
+              </select></label>
+              <datalist v-if="row.domain" :id="`contract-facts-${index}`">
+                <option v-for="[key, fact] in fieldGroups[row.domain]" :key="key" :value="key">{{ fact.desc }}</option>
+              </datalist>
+              <label>事实键<input v-model.trim="row.rule.fact_key" :list="row.domain ? `contract-facts-${index}` : 'contract-fact-keys'" required />
+                <small v-if="fields[row.rule.fact_key]" class="muted">{{ fields[row.rule.fact_key].desc }} · {{ fields[row.rule.fact_key].value_type }} {{ fields[row.rule.fact_key].unit }}</small>
+              </label>
+            </template>
             <label v-else>内置检查<select v-model="row.rule.builtin" required><option value="">选择</option><option v-for="key in ['arch_match','cpu_baseline','disk_space','package_manager','external_api']" :key="key" :value="key">{{ key }}</option></select></label>
             <label>作用域<select v-model="row.rule.scope"><option v-for="value in scopes" :key="value">{{ value }}</option></select></label>
+            <label v-if="row.rule.scope && row.rule.scope !== 'host'">主体 ID<input v-model.trim="row.rule.subject_id" /></label>
             <label>比较方式<select v-model="row.rule.operator"><option v-for="value in operators" :key="value">{{ value }}</option></select></label>
             <label v-if="!noValue.has(row.rule.operator)">值类型<select v-model="row.expectedType"><option value="string">文本</option><option value="number">数字</option><option value="boolean">布尔</option><option value="json">JSON 对象或数组</option></select></label>
             <label v-if="!noValue.has(row.rule.operator)">期望值<input v-model="row.expectedText" required /></label>
@@ -171,7 +213,7 @@ defineExpose({ open })
       </template>
       <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
       <div class="dialog-actions"><button type="button" :disabled="saving" @click="modal.close()">取消</button>
-        <button class="primary" :disabled="saving">保存草稿</button></div>
+        <button class="primary" :disabled="saving || loadingFile">保存草稿</button></div>
     </form>
   </dialog>
 </template>

@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-COMPARATOR_VERSION = "1.0"
+COMPARATOR_VERSION = "1.1"
 
 
 class Unverifiable(ValueError):
@@ -303,7 +303,9 @@ def evaluate_fact(
 
 def _eq(actual: Any, expected: Any) -> bool:
     if isinstance(actual, bool) or isinstance(expected, bool):
-        return bool(actual) == bool(expected)
+        if not (isinstance(actual, bool) and isinstance(expected, bool)):
+            raise Unverifiable("布尔值只能与布尔值比较")
+        return actual == expected
     if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
         return float(actual) == float(expected)
     if isinstance(expected, list):

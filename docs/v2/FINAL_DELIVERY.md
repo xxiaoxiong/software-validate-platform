@@ -13,8 +13,10 @@
 - 统一导航、局部表格滚动、真实任务中心、项目与详情深链接、语义状态组件、确认弹窗与分组设置。
 - 总览可直接进入当前待签验与阻断验证列表。使用实际 ARM64 快照与 AMD64 制品复测阻断，通过独立项目核对真实配额和零预留，节点能力显示采样时间。[总览与筛选](../../artifacts/v2/test-evidence/browser-dashboard-states.json)
 - 客户环境导入和筛选、产品版本与制品、可视化配方、发布契约及验收清单。浏览器操作由实际接口完成。
+- Chrome 完成契约规则 JSON 下载和导入，比较已发布版本的新增、移除和字段变更。真实快照复测全部 21 个比较器，旧版发布摘要保持。[契约实测](../../artifacts/v2/test-evidence/browser-contract-versions.json)
 - 两种架构的离线采集器可以从客户环境页下载，并核对实际 ELF 和 SHA-256。下载的 AMD64 版本已在断网 Linux 容器运行，97 条真实事实随后由 Chrome 导入。可在全量历史快照中搜索、分页及选取比较对象。[实测](../../artifacts/v2/test-evidence/browser-collector-release.json)
 - 快照比较区分两份报告都有实测值且一致、确有变化、同一字段双侧未测。真实重复采集中，8 项双侧或单侧证据不足的事实归入无法判定。对比表可按领域和影响筛选，并展开采集来源。[差异实测](../../artifacts/v2/test-evidence/browser-snapshot-diff.json)
+- 环境快照与主机档案共用系统摘要、九域事实和逐项采集证据。Chrome 与 Edge 核对原始 JSON 下载摘要及项目票据，服务端记录读取审计。[详情实测](../../artifacts/v2/test-evidence/browser-snapshot-detail.json)
 - PostgreSQL 验证任务和历史尝试、资产与摘要绑定、任务 ID 联合事务保存。报告按版本归档，验收人来自登录身份，必测项与签名固定。
 - 实际 Guest PTY、一次性终端票据、分块浏览器 SHA-256、分片续传、Guest 配置与多节点的同节点能力匹配。Chrome 完成文件上传与下载、独立源预览、连续两次停止与启动、重置和删除。[沙箱工作区实测](../../artifacts/v2/test-evidence/browser-guest.json)
 - 预览网关实测站内重定向、相对静态资源、真实上传与 WebSocket，页面刷新后读取到同一文件摘要。浏览器与 Guest 的 Cookie 隔离，撤销链接返回 403。依赖 Cookie 登录或固定根路径的应用需要独立授权的访问地址。[预览代理实测](../../artifacts/v2/test-evidence/browser-preview-routes.json)

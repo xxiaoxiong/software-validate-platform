@@ -1,10 +1,11 @@
 <script setup>
 import PageHeader from "../components/ui/PageHeader.vue"
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { api, downloadArtifact } from '../api'
+import { api, downloadArtifact, downloadContractRules } from '../api'
 import { RouterLink, useRoute } from 'vue-router'
 import { Plus, RefreshCw } from '@lucide/vue'
 import ContractEditor from '../components/domain/ContractEditor.vue'
+import ContractVersionDiff from '../components/domain/ContractVersionDiff.vue'
 import { confirmAction } from '../app/confirm'
 import ChecklistEditor from '../components/domain/ChecklistEditor.vue'
 import RecipeEditor from '../components/domain/RecipeEditor.vue'
@@ -20,6 +21,7 @@ const productDialog = ref(null)
 const versionDialog = ref(null)
 const recipeEditor = ref(null)
 const contractEditor = ref(null)
+const contractDiff = ref(null)
 async function onContractSaved(contract) {
   message.value = '契约 v' + contract.version + ' 已保存为草稿'
   await loadContracts()
@@ -63,6 +65,7 @@ const displayedArtifacts = computed(() => route.params.productId
 const activeVersionId = ref('')
 const contracts = ref([])
 const contractsLoading = ref(false)
+let contractRequest = 0
 const recipes = ref([])
 const recipesLoading = ref(false)
 
@@ -198,17 +201,22 @@ async function loadArtifacts() {
 }
 
 async function loadContracts() {
-  if (!activeVersionId.value) {
-    contracts.value = []
+  const version = Number(activeVersionId.value)
+  const request = ++contractRequest
+  contracts.value = []
+  contractError.value = ''
+  if (!version) {
+    contractsLoading.value = false
     return
   }
   contractsLoading.value = true
   try {
-    contracts.value = await api.contracts(props.projectId, Number(activeVersionId.value))
+    const data = await api.contracts(props.projectId, version)
+    if (request === contractRequest) contracts.value = data
   } catch (e) {
-    handleError(e)
+    if (request === contractRequest) contractError.value = e.message
   } finally {
-    contractsLoading.value = false
+    if (request === contractRequest) contractsLoading.value = false
   }
 }
 
@@ -615,17 +623,21 @@ onMounted(async () => {
       <pre>{{ JSON.stringify((analysisArtifact.analysis || {}).details || {}, null, 2) }}</pre>
     </div>
 
-    <div v-if="route.params.productId && tab === 'contracts'" class="card">
-      <div class="row"><h3>契约规则</h3>
-        <button v-if="canEdit" type="button" class="primary" @click="contractEditor.open()"><Plus :size="15" />新建草稿</button>
-      </div>
+    <section v-if="route.params.productId && tab === 'contracts'" class="surface">
+      <header class="section-heading"><h2>契约规则</h2>
+        <div class="row">
+          <button v-if="contracts.length > 1" type="button" :disabled="contractsLoading" @click="contractDiff.open()">比较契约版本</button>
+          <button v-if="canEdit" type="button" class="primary" :disabled="!activeVersionId" @click="contractEditor.open()"><Plus :size="15" />新建草稿</button>
+        </div>
+      </header>
       <ContractEditor v-if="canEdit" ref="contractEditor" :project-id="projectId" :version-id="Number(activeVersionId)" @saved="onContractSaved" />
-      <div class="row" style="margin-bottom: 8px">
-        <select v-model="activeVersionId" @change="chooseVersion(activeVersionId)">
+      <ContractVersionDiff ref="contractDiff" :contracts="contracts" />
+      <div class="toolbar">
+        <label for="contract-product-version">产品版本</label>
+        <select id="contract-product-version" v-model="activeVersionId" @change="chooseVersion(activeVersionId)">
           <option value="">选择产品版本</option>
           <option v-for="v in versionOptions()" :key="v.id" :value="String(v.id)">{{ v.version }}</option>
         </select>
-        <span class="muted">契约按产品版本维护，发布后不可原位修改。</span>
       </div>
       <p v-if="contractError" style="color: var(--fail)">{{ contractError }}</p>
       <div style="overflow-x: auto">
@@ -634,16 +646,17 @@ onMounted(async () => {
           <tr v-for="c in contracts" :key="c.id">
             <td>{{ c.id }}</td>
             <td>v{{ c.version }}</td>
-            <td><span class="badge" :class="c.state === 'published' ? 'VERIFIED' : 'PENDING'">{{ c.state }}</span></td>
+            <td><StatusBadge :status="c.state === 'published' ? 'PASS' : 'DRAFT'" :label="c.state === 'published' ? '已发布' : '草稿'" /></td>
             <td>{{ (c.rules || []).length }}</td>
             <td class="muted" style="word-break: break-all; max-width: 220px">{{ c.content_sha256 || '—' }}</td>
-            <td class="muted">{{ c.published_at || '—' }}</td>
+            <td class="muted">{{ formatTime(c.published_at) }}</td>
             <td>
               <button v-if="canEdit && c.state === 'draft'" :disabled="contractBusy" @click="contractEditor.open(c)">编辑草稿</button>
               <button v-if="canEdit && c.state === 'published'" :disabled="contractBusy" @click="contractEditor.open(c, true)">复制为草稿</button>
               <button v-if="canEdit && c.state !== 'published'" style="margin-left: 6px" :disabled="contractBusy" @click="publishContract(c)">
-                {{ c.state === 'published' ? '已发布' : '发布' }}
+                发布
               </button>
+              <button type="button" class="text-button" @click="downloadContractRules(c)">下载规则 JSON</button>
             </td>
           </tr>
         </table>
@@ -651,7 +664,7 @@ onMounted(async () => {
       <p v-if="contractsLoading" class="muted">加载中…</p>
       <p v-else-if="!contracts.length" class="muted">该版本暂无契约</p>
 
-    </div>
+    </section>
 
     <ChecklistEditor v-if="route.params.productId && tab === 'acceptance'" :project-id="projectId" :version-id="Number(activeVersionId)" :editable="canEdit" />
     <RecipeEditor v-if="canEdit" ref="recipeEditor" :project-id="projectId" :version-id="Number(activeVersionId)" @saved="onRecipeSaved" />

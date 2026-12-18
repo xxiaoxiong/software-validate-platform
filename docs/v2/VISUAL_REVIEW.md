@@ -44,3 +44,7 @@ Chrome 158 首批浏览器执行包含登录、十个功能入口、环境快照
 Edge 159 复跑三个分辨率和 125% 等效布局。部署表在 1440×900 的等效宽度可读，筛选与列标题均保留。Chrome 已签验列表显示证据摘要和下载位置，归档的打印首页显示五阶段结论及目标环境。[Edge 部署](../../artifacts/v2/screenshots/edge/zoom125/1440x900/deployments.jpg) · [签验](../../artifacts/v2/screenshots/after/1440x900/acceptance-signed-evidence.jpg) · [打印首页](../../artifacts/v2/test-evidence/browser-acceptance-archive/print-page-1.png)
 
 Rocky 实测模板中核对了单行 SELinux 控件和已选 RPM。沙箱页先展示实际版本、系统参数与安全状态，再展开实际签名输出。两页检查了全页横向溢出。[环境模板](../../artifacts/v2/screenshots/rocky/1440x900/offline-rocky-dependency.jpg) · [签名与实测](../../artifacts/v2/screenshots/rocky/1440x900/offline-rocky-runtime.jpg)
+
+实测快照在 1280×720 可查看关键环境摘要和报告动作。事实页签显示各域数量，长 CPU 标志列表和采集时间可逐项展开。Chrome 与 Edge 的页面均核对了横向边界。[摘要](../../artifacts/v2/screenshots/snapshot-final/1280x720/snapshot-summary-chrome.jpg) · [来源](../../artifacts/v2/screenshots/snapshot-final/1440x900/snapshot-fact-source-msedge.jpg)
+
+真实契约的版本比较在 1280×720 同屏显示新增、移除和规则字段变更，新增和移除规则可展开完整内容。Escape 关闭比较窗并回到触发按钮。[版本差异](../../artifacts/v2/screenshots/after/1280x720/contract-version-differences.jpg)
