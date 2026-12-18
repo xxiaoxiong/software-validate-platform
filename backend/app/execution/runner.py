@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import hashlib
-import shlex
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from sqlalchemy import select
@@ -35,17 +36,21 @@ from app.models import (
     utcnow,
 )
 from app.sandbox.service import _collector_binary, _ssh_connector, collect_guest_facts, verify_environment_config
-from app.storage.local import storage
+from app.storage.local import safe_filename, storage
 
 
-def verify_artifact_integrity(artifact: Artifact) -> str:
+def verify_artifact_integrity(artifact: Artifact, progress: Callable[[int, int], None]) -> str:
     path = storage.object_path(artifact.storage_path)
     if not path.is_file():
         raise ApiError("ARTIFACT_MISSING", "制品文件缺失，无法部署", status_code=409)
     digest = hashlib.sha256()
+    measured = 0
+    size = path.stat().st_size
     with open(path, "rb") as fh:
         for block in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(block)
+            measured += len(block)
+            progress(measured, size)
     actual = digest.hexdigest()
     if artifact.sha256 and actual != artifact.sha256:
         raise ApiError(
@@ -71,6 +76,63 @@ def guard_job(session: Session, job: Job | None) -> Job | None:
     return current
 
 
+class DeploymentTrace:
+    def __init__(self, run_id: int, job: Job | None) -> None:
+        self.run_id = run_id
+        self.job = job
+        self.sequence = 0
+        self.next_progress = 0.0
+
+    def publish(self, kind: str, message: str, data: dict) -> None:
+        if self.job is not None:
+            with SessionLocal() as session:
+                current = guard_job(session, self.job)
+                append_event(session, current, kind, redact_log(message), {"step_seq": self.sequence + 1, **data})
+                session.commit()
+
+    def start(self, name: str, kind: str = "shell", *, run_as: str = "guest", output_hidden: bool = False) -> None:
+        self.next_progress = 0.0
+        self.publish("step_started", name, {"kind": kind, "run_as": run_as, "output_hidden": output_hidden})
+
+    def progress(self, measured: int, total: int) -> None:
+        now = time.monotonic()
+        if now >= self.next_progress or measured == total:
+            self.next_progress = now + 1
+            self.publish("step_progress", "", {"bytes_processed": measured, "total_bytes": total})
+
+    def finish(self, step: StepResult) -> None:
+        sequence = self.sequence + 1
+        with SessionLocal() as session:
+            current = guard_job(session, self.job)
+            _save_step(session, self.run_id, sequence, step)
+            if current is not None:
+                append_event(session, current, "step_finished", redact_log(step.name),
+                             {"step_seq": sequence, "exit_code": step.exit_code, "expected_exit_code": step.expected_exit_code,
+                              "run_as": step.run_as, "status": step.status})
+            session.commit()
+        self.sequence = sequence
+
+    @contextmanager
+    def phase(self, name: str, command: str, kind: str) -> Iterator[StepResult]:
+        self.start(name, kind)
+        started = time.monotonic()
+        result = StepResult(name, command, None, "", "", 0.0, kind=kind)
+        try:
+            yield result
+        except Exception as failure:
+            if getattr(failure, "error_code", "") not in {"FENCED", "CANCELLED", "TIMED_OUT"}:
+                result.exit_code = 1
+                result.stderr = f"{failure.error_code} · {failure.message}" if isinstance(failure, ApiError) else type(failure).__name__
+                result.duration_seconds = time.monotonic() - started
+                self.finish(result)
+            raise
+        else:
+            if result.exit_code is None:
+                result.exit_code = 0
+            result.duration_seconds = time.monotonic() - started
+            self.finish(result)
+
+
 def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
     from app.compatibility.engine import run_compatibility
 
@@ -78,6 +140,7 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         with SessionLocal() as control:
             guard_job(control, job)
 
+    trace = DeploymentTrace(run_id, job)
     before_step()
     with SessionLocal() as session:
         run = session.get(DeploymentRun, run_id)
@@ -131,7 +194,9 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                 f"复现门禁为 {sandbox.repro_status}，禁止正式部署；可显式开启诊断模式并标记",
                 status_code=409,
             )
-        digest = verify_artifact_integrity(artifact)
+        with trace.phase("verify-artifact", "校验平台制品 SHA-256", "verify") as verification:
+            digest = verify_artifact_integrity(artifact, trace.progress)
+            verification.stdout = f"sha256={digest}"
         guard_job(session, job)
         run.artifact_sha256 = digest
         run.state = "RUNNING"
@@ -151,63 +216,37 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         connector.upload(local_collector, collector_path)
         before = collect_key_facts(connector, collector_path)
         remote_dir = "/opt/vvp-artifacts"
-        from app.storage.local import safe_filename
-
         remote_path = f"{remote_dir}/{safe_filename(artifact.name)}"
-        # vvp 用户对 /opt 无写权限：目录必须 sudo 创建后把属主交回连接用户，否则 SFTP 上传直接失败。
-        connector.exec(
-            f"sudo mkdir -p {remote_dir} && sudo chown $(id -u):$(id -g) {remote_dir}", timeout=60
-        )
-        before_step()
-        connector.upload(storage.object_path(artifact.storage_path), remote_path)
-        before_step()
-        hash_check = connector.exec(f"sha256sum {shlex.quote(remote_path)} | awk '{{print $1}}'", timeout=180)
-        remote_sha = hash_check.stdout.strip().split()[0] if hash_check.stdout.strip() else ""
-        if artifact.sha256 and remote_sha != artifact.sha256:
-            raise ApiError(
-                "ARTIFACT_TRANSFER_CORRUPTED",
-                "制品上传到 Guest 后哈希不一致",
-                status_code=502,
-                details={"expected": artifact.sha256, "remote": remote_sha},
-            )
+        with trace.phase("transfer-artifact", f"SFTP {safe_filename(artifact.name)} → {remote_path}", "upload") as transfer:
+            setup = connector.exec(f"sudo mkdir -p {remote_dir} && sudo chown $(id -u):$(id -g) {remote_dir}", timeout=60)
+            if setup.exit_code != 0:
+                raise ApiError("ARTIFACT_TRANSFER_FAILED", "Guest 制品目录准备失败", status_code=502)
+            size = artifact.size_bytes or storage.object_path(artifact.storage_path).stat().st_size
+            try:
+                with storage.stream_read(artifact.storage_path) as source:
+                    remote_sha = connector.publish_file(source, remote_path, size, digest, overwrite=True, mode=0o755,
+                                                        checkpoint=before_step, on_progress=trace.progress)
+            except ApiError as failure:
+                if failure.error_code != "GUEST_TRANSFER_MISMATCH":
+                    raise
+                raise ApiError("ARTIFACT_TRANSFER_CORRUPTED", "制品上传到 Guest 后校验失败", status_code=502, details=failure.details) from failure
+            transfer.stdout = f"sha256={remote_sha} size={size}"
 
         executor = adapter_for(run.mode, connector, sandbox, recipe)
         _update_artifact_path(executor.spec, remote_path)
-        seq_holder = {"seq": 0}
-
-        def persist_step(step: StepResult) -> None:
-            seq_holder["seq"] += 1
-            with SessionLocal() as s2:
-                current = guard_job(s2, job)
-                seq = seq_holder["seq"]
-                _save_step(s2, run_id, seq, step)
-                if current is not None:
-                    append_event(s2, current, "step_finished", redact_log(step.name),
-                                 {"step_seq": seq, "exit_code": step.exit_code, "expected_exit_code": step.expected_exit_code,
-                                  "run_as": step.run_as, "status": step.status})
-                s2.commit()
-
         executor.before_step = before_step
-        executor.on_step = persist_step
+        executor.on_step = trace.finish
         executor.credentials = credentials
 
         def execute_step(name: str, command: str, *, timeout: int, run_as: str, credentials: dict[str, bytes]):
-            seq = seq_holder["seq"] + 1
             preview = LiveDeploymentOutput()
-
-            def publish(event_type: str, message: str, payload: dict) -> None:
-                if job is not None:
-                    with SessionLocal() as events:
-                        current = guard_job(events, job)
-                        append_event(events, current, event_type, message, {"step_seq": seq, **payload})
-                        events.commit()
 
             def show_output(stdout: bytes, stderr: bytes, *, final: bool = False) -> None:
                 update = preview.receive(stdout, stderr, final=final)
                 if update:
-                    publish("step_output", "", update)
+                    trace.publish("step_output", "", update)
 
-            publish("step_started", redact_log(name), {"run_as": run_as, "output_hidden": bool(credentials)})
+            trace.start(name, run_as=run_as, output_hidden=bool(credentials))
             result = connector.exec_deployment_step(
                 run_id, command, timeout=timeout, checkpoint=before_step, run_as=run_as, credentials=credentials,
                 on_output=show_output if job and not credentials else None,
@@ -222,29 +261,26 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         def upload_assets() -> None:
             if not assets:
                 return
-            connector.exec("sudo mkdir -p /opt/vvp-assets && sudo chown $(id -u):$(id -g) /opt/vvp-assets", timeout=60)
+            setup = connector.exec("sudo mkdir -p /opt/vvp-assets && sudo chown $(id -u):$(id -g) /opt/vvp-assets", timeout=60)
+            if setup.exit_code != 0:
+                raise ApiError("ASSET_TRANSFER_FAILED", "Guest 离线依赖目录准备失败", status_code=502)
             for local, local_sha in assets:
-                before_step()
                 remote_asset = f"/opt/vvp-assets/{local.name}"
-                started = time.time()
-                connector.upload(local, remote_asset)
-                remote_sha = connector.exec(f"sha256sum {shlex.quote(remote_asset)} | awk '{{print $1}}'", timeout=300).stdout.strip()
-                persist_step(
-                    StepResult(
-                        name=f"upload-asset-{local.name}",
-                        command=f"upload {local.name} -> {remote_asset}",
-                        exit_code=0 if remote_sha == local_sha else 1,
-                        stdout=f"sha256={remote_sha} size={local.stat().st_size}",
-                        stderr="" if remote_sha == local_sha else f"sha256 不一致 expected={local_sha}",
-                        duration_seconds=time.time() - started,
-                        kind="upload",
-                    )
-                )
-                if remote_sha != local_sha:
-                    raise ApiError("ASSET_TRANSFER_CORRUPTED", f"资产 {local.name} 上传后哈希不一致", status_code=502)
+                with trace.phase(f"upload-asset-{local.name}", f"SFTP {local.name} → {remote_asset}", "upload") as transfer:
+                    size = local.stat().st_size
+                    try:
+                        with local.open("rb") as source:
+                            remote_sha = connector.publish_file(source, remote_asset, size, local_sha, overwrite=True, mode=0o755,
+                                                                checkpoint=before_step, on_progress=trace.progress)
+                    except ApiError as failure:
+                        if failure.error_code != "GUEST_TRANSFER_MISMATCH":
+                            raise
+                        raise ApiError("ASSET_TRANSFER_CORRUPTED", f"资产 {local.name} 上传后校验失败", status_code=502,
+                                       details=failure.details) from failure
+                    transfer.stdout = f"sha256={remote_sha} size={size}"
 
         upload_assets()
-        before_check_count = seq_holder["seq"]
+        before_check_count = trace.sequence
         try:
             execution = executor.run(context)
             success, error = True, ""
@@ -272,14 +308,20 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                 return {"state": "FAILED", "error": error}
 
             assert execution is not None
+            installation_steps = trace.sequence - before_check_count
             # 自动检查必须由编排层统一执行：适配器只负责部署动作，检查清单在 Guest 内真实跑一遍。
             check_specs = list((recipe.spec or {}).get("checks") or [])
+            check_results = []
+            if check_specs:
+                def publish_check(name: str, status: str) -> None:
+                    trace.publish("step_output", "", {"stdout": f"{redact_log(name)[:128]} · {status}\n"})
+
+                with trace.phase("automatic-checks", "运行配方登记的 Guest 自动检查", "check") as checking:
+                    check_results = run_checks(connector, check_specs, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)),
+                                               checkpoint=before_step, on_result=publish_check)
+                    checking.exit_code = int(any(check["status"] in {"FAIL", "ERROR"} for check in check_results))
+                    checking.stdout = "\n".join(f"{check['name']} · {check['status']}" for check in check_results)
             before_step()
-            check_results = (
-                run_checks(connector, check_specs, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)))
-                if check_specs
-                else []
-            )
             check_run = _persist_checks(session, run, check_results)
             after = collect_key_facts(connector, collector_path)
             guard_job(session, job)
@@ -301,7 +343,7 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                 "state": run.state,
                 "checks": check_run.summary,
                 "drift": drift["status"],
-                "steps": seq_holder["seq"] - before_check_count,
+                "steps": installation_steps,
             }
     finally:
         connector.close()
@@ -318,6 +360,8 @@ def mark_deployment_failed(run_id: int, error: str) -> None:
         run.state = "UNKNOWN" if run.state == "RUNNING" else "FAILED"
         run.finished_at = utcnow()
         run.result = {**(run.result or {}), "error": error[-2000:]}
+        if failed_step := _failed_step_name(session, run_id):
+            run.result = {**run.result, "failed_step": failed_step}
         session.commit()
 
 

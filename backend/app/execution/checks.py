@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 from app.sandbox.guest import GuestConnector
@@ -14,9 +15,13 @@ def check_name(spec: dict, index: int) -> str:
     return spec.get("name") or f"{spec.get('type')}-{index}"
 
 
-def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds: int = 5) -> list[dict[str, Any]]:
+def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds: int = 5,
+               checkpoint: Callable[[], None] | None = None,
+               on_result: Callable[[str, str], None] | None = None) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for check in checks:
+        if checkpoint:
+            checkpoint()
         kind = check.get("type")
         name = check_name(check, len(results))
         required = check.get("required", True)
@@ -31,11 +36,19 @@ def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds
         result["type"] = kind
         result["required"] = required
         results.append(result)
+        if on_result:
+            on_result(name, result["status"])
     if observe_seconds:
-        time.sleep(observe_seconds)
+        deadline = time.monotonic() + observe_seconds
+        while (remaining := deadline - time.monotonic()) > 0:
+            if checkpoint:
+                checkpoint()
+            time.sleep(min(1, remaining) if checkpoint else remaining)
         # 观察窗口后再验证关键存活（避免“启动后立即退出”被误判为通过）
         for check, result in zip(checks, results):
             if check.get("type") in {"process", "systemd", "port", "container", "http"} and result.get("status") == "PASS":
+                if checkpoint:
+                    checkpoint()
                 try:
                     recheck = _run_single(connector, check)
                 except Exception as exc:
@@ -44,6 +57,8 @@ def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds
                     result.update(recheck)
                     result["status"] = "FAIL"
                     result["detail"] = f"观察窗口后复查失败: {recheck.get('detail', '')}"[:500]
+                if on_result:
+                    on_result(result["name"] + "（复查）", result["status"])
     return results
 
 

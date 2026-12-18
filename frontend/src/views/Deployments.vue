@@ -116,7 +116,7 @@ async function followEvents(jobId, runId, signal) {
       const page = await api.jobEvents(jobId, { signal, lastSeq: cursor })
       if (signal.aborted) return
       cursor = page.last_seq
-      events.value.push(...page.items.filter(event => event.type !== 'step_output'))
+      events.value.push(...page.items.filter(event => event.type !== 'step_output' && event.type !== 'step_progress'))
       activeJob.value = { id: jobId, status: page.job_status }
       streamNotice.value = ''
       const finished = ended.has(page.job_status)

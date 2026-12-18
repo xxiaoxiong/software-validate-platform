@@ -21,6 +21,18 @@ const liveLog = ref(null)
 const reconnecting = ref(false)
 let request = null
 let trigger = null
+const stepTitles = { 'verify-artifact': '制品完整性校验', 'transfer-artifact': '传输制品并校验', preflight: 'Guest 执行前检查',
+  'prepare-dir': '准备部署目录', 'docker-presence': '核对 Docker 运行时', 'install-docker': '安装 Docker 运行时',
+  'load-image': '导入容器镜像', 'compose-up': '启动 Docker Compose', 'automatic-checks': '运行自动检查',
+  'install-deb': '安装 DEB', 'install-rpm': '安装 RPM', 'systemctl-start': '启动原生服务' }
+
+function stepTitle(name) {
+  return stepTitles[name] || (name?.startsWith('upload-asset-') ? `传输依赖 ${name.slice(13)}` : name)
+}
+
+function transferSize(bytes) {
+  return bytes >= 1024 ** 2 ? `${(bytes / 1024 ** 2).toFixed(1)} MiB` : `${(bytes / 1024).toFixed(1)} KiB`
+}
 
 function close(returnFocus = false) {
   request?.abort()
@@ -77,11 +89,15 @@ watch([() => props.projectId, () => props.run.id, () => props.run.job_id, active
       if (signal.aborted || event.seq <= cursor) return
       cursor = event.seq
       reconnecting.value = false
-      const { step_seq: sequence, stdout, stderr, notice, output_hidden: hidden } = event.payload || {}
+      const { step_seq: sequence, stdout, stderr, notice, output_hidden: hidden,
+        bytes_processed: processed, total_bytes: total } = event.payload || {}
       if (event.type === 'step_started') {
-        liveStep.value = { sequence, name: event.message, hidden, text: '', notice: '' }
+        liveStep.value = { sequence, name: event.message, hidden, text: '', notice: '', progress: null }
       } else if (liveStep.value?.sequence === sequence) {
         if (event.type === 'step_finished') liveStep.value = null
+        if (event.type === 'step_progress' && Number.isFinite(processed) && total > 0) {
+          liveStep.value.progress = { processed, total }
+        }
         if (event.type === 'step_output') {
           const previous = liveLog.value
           const followTail = !previous || previous.scrollHeight - previous.scrollTop - previous.clientHeight < 12
@@ -109,26 +125,30 @@ onBeforeUnmount(() => request?.abort())
 <template>
   <section class="deployment-steps" aria-label="部署步骤与日志">
     <p v-if="run.result?.failed_step" class="inline-error" role="alert">
-      <strong>失败步骤 {{ run.result.failed_step }}</strong><span v-if="errorMessage(run.result.error)"> · {{ errorMessage(run.result.error) }}</span>
+      <strong>失败步骤 {{ stepTitle(run.result.failed_step) }}</strong><span v-if="errorMessage(run.result.error)"> · {{ errorMessage(run.result.error) }}</span>
     </p>
     <p v-if="active && reconnecting" class="muted" role="status">正在恢复实时日志连接。</p>
     <section v-if="active && liveStep" class="step-log live-step" aria-label="实时步骤日志">
       <div class="section-heading">
-        <h4>正在执行 · {{ liveStep.name }}</h4><StatusBadge status="RUNNING" />
+        <h4>正在执行 · {{ stepTitle(liveStep.name) }}</h4><StatusBadge status="RUNNING" />
       </div>
       <p v-if="liveStep.hidden" class="muted">此步骤使用项目凭据，已隐藏命令输出。</p>
       <template v-else>
+        <div v-if="liveStep.progress" class="step-progress">
+          <progress :value="liveStep.progress.processed" :max="liveStep.progress.total" :aria-label="stepTitle(liveStep.name) + '进度'" />
+          <span>{{ transferSize(liveStep.progress.processed) }} / {{ transferSize(liveStep.progress.total) }}</span>
+        </div>
         <pre v-if="liveStep.text" ref="liveLog" tabindex="0" aria-label="实时脱敏日志内容">{{ liveStep.text }}</pre>
-        <p v-else class="muted">等待 Guest 输出。</p>
+        <p v-else-if="!liveStep.progress" class="muted">等待步骤输出。</p>
         <p v-if="liveStep.notice" class="muted">{{ liveStep.notice }}</p>
       </template>
     </section>
     <DataTable v-if="run.steps?.length" label="部署步骤">
       <thead><tr><th scope="col">步骤</th><th scope="col">状态</th><th scope="col">退出码</th><th scope="col">耗时</th><th scope="col">日志</th></tr></thead>
       <tbody><tr v-for="step in run.steps" :key="step.id">
-        <th scope="row"><span class="muted">{{ step.seq }}.</span> {{ step.name }}<div v-if="step.run_as === 'root'" class="muted">Guest root</div></th>
-        <td><StatusBadge :status="step.status" /></td><td>{{ step.exit_code ?? '—' }}
-          <div v-if="step.expected_exit_code != null" class="muted">预期 {{ step.expected_exit_code }}</div>
+        <th scope="row"><span class="muted">{{ step.seq }}.</span> {{ stepTitle(step.name) }}<div v-if="step.run_as === 'root'" class="muted">Guest root</div></th>
+        <td><StatusBadge :status="step.status" /></td><td>{{ step.kind === 'shell' ? (step.exit_code ?? '—') : '—' }}
+          <div v-if="step.kind === 'shell' && step.expected_exit_code != null" class="muted">预期 {{ step.expected_exit_code }}</div>
         </td>
         <td>{{ step.duration_seconds == null ? '—' : `${step.duration_seconds.toFixed(2)} 秒` }}</td>
         <td><button v-if="step.has_log" type="button" class="text-button" :aria-label="'查看日志 ' + step.name"
@@ -139,7 +159,7 @@ onBeforeUnmount(() => request?.abort())
     <StatePanel v-else :kind="['RUNNING', 'QUEUED'].includes(run.state) ? 'loading' : 'empty'" title="暂无已记录的部署步骤" />
     <section v-if="open" class="step-log" aria-label="步骤日志">
       <div class="section-heading">
-        <h4 ref="logTitle" tabindex="-1">{{ open.name }} 的日志</h4>
+        <h4 ref="logTitle" tabindex="-1">{{ stepTitle(open.name) }} 的日志</h4>
         <div class="row">
           <button v-if="log" type="button" @click="copyLog"><Clipboard :size="15" aria-hidden="true" />复制脱敏日志</button>
           <button type="button" @click="close(true)">关闭日志</button>
@@ -166,4 +186,6 @@ onBeforeUnmount(() => request?.abort())
 .step-log pre { margin: 0; max-height: 24rem; overflow: auto; overscroll-behavior: contain; }
 .live-step pre { max-height: 15rem; }
 .step-log p { padding-inline: var(--space-3); }
+.step-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); padding: 0 var(--space-3) var(--space-3); }
+.step-progress progress { width: 100%; accent-color: var(--brand); }
 </style>

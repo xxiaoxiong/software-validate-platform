@@ -35,6 +35,7 @@
 - 独立 KVM 补跑 V1 的原生和离线 Docker、实际故障及恢复。两台新 Guest 的资源已清理。同一模板的历史重建及实际报告链接可复核，发现的已清理 Guest 终态被覆盖问题已修复。[部署回归](../../artifacts/v2/test-evidence/v1-deployment-regression/result.json) · [模板与完整报告](../../artifacts/v2/test-evidence/template-report-regression.json) · [历史状态修复](../../artifacts/v2/test-evidence/historical-sandbox-state.json)
 - 部署详情提供步骤日志、自动检查、漂移、验收和事件。Chrome 在真实 Docker 部署仍运行时读取步骤日志，从已清理 Guest 的历史部署读到实际失败退出码，重新检查保留原部署记录。该轮生成样例报告 14 后清理 Guest。[运行证据](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json)
 - 原生长步骤向 Chrome 推送实际标准输出和错误流。中断独立网关时，Guest 继续执行，重连后按序补取。跨输出块的测试值在实时事件和最终归档中均已脱敏。实际探测应用 HTTP 成功。[实时日志实测](../../artifacts/v2/test-evidence/browser-deployment-live-output.json)
+- 部署阶段已呈现制品校验、SFTP 传输、安装及自动检查的真实结果。实验制品损坏时，运行在校验阶段失败，恢复后同一 Guest 完成传输和 HTTP 观察窗口复查。Chrome 复测了部署日志与真实失败定位。[完整阶段](../../artifacts/v2/test-evidence/browser-deployment-phase-output.json)
 - 独立空库通过 Chrome 完成项目、Agent、真实镜像启动验证和环境模板。Ubuntu KVM 安装固定版本离线依赖，5 GiB XFS 挂载、重启与重置复核和原生 HTTP 检查通过。缺少实际依赖会阻断部署。[空库准备](../../artifacts/v2/test-evidence/browser-initial-setup.json) · [离线依赖与 XFS](../../artifacts/v2/test-evidence/offline-deb-provisioning.json)
 - Rocky Linux 9.9 官方签名镜像已在独立 KVM 实测，修复了 x86 CPU 基线特性缺失与 BIOS 设备配置。Chrome 创建的模板完成官方 RPM 验签、离线安装和复采，重启后版本与 SELinux Enforcing 保持，原生 HTTP 检查通过。测试 Guest 已清理。[启动与采集](../../artifacts/v2/test-evidence/rocky-9.9-guest.json) · [运行实测](../../artifacts/v2/test-evidence/rocky-9.9-rpm.json)
 - 独立 ARM64 TCG 实测应用访问、持久写入和清理。即使完成已固定的必测清单，诊断部署仍禁止签验，实际报告为 `INCOMPLETE`。[诊断和报告门禁](../../artifacts/v2/test-evidence/arm64-tcg-report/report-gate.json)

@@ -17,6 +17,7 @@ FIRST = "离线安装开始"
 SECOND = "实际安装仍在运行"
 STDERR = "Guest stderr 实时输出"
 GATEWAY = "vvpv2recovery-gateway-1"
+WORKER = "vvpv2recovery-worker-1"
 COMMAND = f'''set -e
 value=$(cat /proc/sys/kernel/random/uuid)
 printf '%s\\n' "$value" > /home/vvp/live-output-check
@@ -32,13 +33,52 @@ printf '%s\\n' '执行步骤即将结束'
 '''
 
 
+def alter_sample(project_id, artifact_id, restore=False):
+    program = """import hashlib, sys
+from app.db import SessionLocal
+from app.models import Artifact
+from app.storage.local import storage
+with SessionLocal() as session:
+    row = session.get(Artifact, int(sys.argv[2]))
+    assert row.project_id == int(sys.argv[1]) and row.name == 'app.py'
+    path = storage.object_path(row.storage_path)
+    assert path.stat().st_nlink == 1
+    original = path.read_bytes()
+    mutated = bytes([original[0] ^ 1]) + original[1:]
+    if sys.argv[3] == 'restore':
+        assert hashlib.sha256(mutated).hexdigest() == row.sha256
+    else:
+        assert hashlib.sha256(original).hexdigest() == row.sha256
+    path.write_bytes(mutated)
+"""
+    subprocess.run(["docker", "exec", WORKER, "python", "-c", program, str(project_id), str(artifact_id),
+                    "restore" if restore else "corrupt"], check=True, capture_output=True)
+
+
+def verify_artifact_gate(client, scope, guest, recipe_id, delivery):
+    project_id = int(scope.split("/")[1])
+    alter_sample(project_id, delivery["artifact_id"])
+    try:
+        launched = post(client, scope + "deployment-runs", sandbox_id=guest, recipe_id=recipe_id, **delivery)
+        outcome = wait_job(client, launched["job_id"], timeout=180)
+        run = client.get(f"{scope}deployment-runs/{launched['deployment_run']['id']}").raise_for_status().json()
+        assert outcome["error"].get("error_code") == "ARTIFACT_CORRUPTED" and run["state"] == "FAILED", outcome["error"]
+        assert run["result"]["failed_step"] == "verify-artifact"
+        assert [(step["name"], step["status"]) for step in run["steps"]] == [("verify-artifact", "FAILED")]
+        return {"id": run["id"], "failed_step": "verify-artifact", "error_code": "ARTIFACT_CORRUPTED", "transferred": False}
+    finally:
+        alter_sample(project_id, delivery["artifact_id"], restore=True)
+
+
 def verify(client, scope, guest, delivery, version, password, evidence):
     project_id = int(scope.split("/")[1])
     recipe = post(client, f"{scope}product-versions/{version}/recipes", name="长步骤实时输出实测", mode="native", spec={
         "offline_only": True,
         "steps": [{"name": STEP, "command": COMMAND, "timeout_seconds": 120}, {"name": "launch-http-app", "command": LAUNCH}],
         "checks": [{"name": "actual-http", "type": "http", "url": "http://127.0.0.1:18080/"}],
+        "observe_seconds": 9,
     })
+    evidence["real_checksum_failure"] = verify_artifact_gate(client, scope, guest, recipe["id"], delivery)
     with sync_playwright() as automation:
         browser = automation.chromium.launch(channel="chrome")
         context = browser.new_context(viewport={"width": 1440, "height": 900})
@@ -90,12 +130,30 @@ def verify(client, scope, guest, delivery, version, password, evidence):
         private_value = marker.raise_for_status().json()["content"].strip()
         assert private_value and private_value not in output.inner_text()
         evidence["reconnect_screenshot"] = screenshot(page, "1440x900", "deployment-live-output-recovered")
+        expect(live.get_by_role("heading", name="正在执行 · 运行自动检查")).to_be_visible(timeout=30_000)
+        expect(output).to_contain_text("actual-http · PASS", timeout=5_000)
+        evidence["automatic_checks_screenshot"] = screenshot(page, "1440x900", "deployment-automatic-checks-running")
 
         ended = wait_job(client, job, timeout=180)
         assert ended["status"] == "SUCCEEDED", ended["error"]
         result = client.get(f"{scope}deployment-runs/{run}").raise_for_status().json()
         assert result["state"] == "SUCCEEDED" and result["result"]["checks_summary"]["passed"] == 1
         events = client.get(f"jobs/{job}/events").raise_for_status().json()["items"]
+        steps = {step["name"]: step for step in result["steps"]}
+        asset = client.get(f"{scope}artifacts/{delivery['artifact_id']}").raise_for_status().json()
+        measured = {}
+        for step_name, kind in (("verify-artifact", "verify"), ("transfer-artifact", "upload")):
+            step = steps[step_name]
+            assert step["kind"] == kind and step["status"] == "SUCCEEDED" and step["duration_seconds"] is not None
+            records = [event["payload"] for event in events if event["type"] == "step_progress" and event["payload"]["step_seq"] == step["seq"]]
+            assert records and records[-1]["bytes_processed"] == records[-1]["total_bytes"] == asset["size_bytes"]
+            log = client.get(f"{scope}deployment-runs/{run}/steps/{step['id']}/log").raise_for_status().json()
+            assert asset["sha256"] in log["text"]
+            measured[step_name] = {"bytes": asset["size_bytes"], "sha256": asset["sha256"], "duration_seconds": step["duration_seconds"]}
+        checks = steps["automatic-checks"]
+        assert checks["kind"] == "check" and checks["status"] == "SUCCEEDED" and checks["duration_seconds"] >= 9
+        assert any("actual-http（复查） · PASS" in event["payload"].get("stdout", "") for event in events if event["type"] == "step_output")
+        evidence.update(measured_stages=measured, automatic_check_seconds=checks["duration_seconds"], actual_recheck=True)
         target = next(event for event in events if event["type"] == "step_started" and event["message"] == STEP)
         sequence = target["payload"]["step_seq"]
         updates = [event for event in events if event["type"] == "step_output" and event["payload"]["step_seq"] == sequence]
@@ -142,7 +200,7 @@ def main():
                     assert evidence["cleanup"] == "SUCCEEDED"
                 client.patch(scope.rstrip("/"), json={"archived": True}).raise_for_status()
     finally:
-        (EVIDENCE / "browser-deployment-live-output.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+        (EVIDENCE / "browser-deployment-phase-output.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
 
 
 if __name__ == "__main__":
