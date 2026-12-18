@@ -5,7 +5,6 @@ import hashlib
 import re
 import shlex
 import time
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -16,6 +15,7 @@ from app.db import SessionLocal
 from app.errors import ApiError
 from app.execution.adapters import StepFailure, StepResult, adapter_for, ensure_offline_network
 from app.execution.checks import collect_key_facts, compare_drift, run_checks
+from app.execution.recipe_inputs import resolve_recipe_assets, resolve_recipe_credentials
 from app.jobs.queue import append_event
 from app.models import (
     Artifact,
@@ -106,6 +106,8 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         diagnostic_mode = bool((run.result or {}).get("diagnostic_mode"))
         if run.state != "QUEUED":
             raise ApiError("REPLAY_DENIED", "部署已经开始或结束，禁止重放", status_code=409)
+        assets = resolve_recipe_assets(recipe.spec or {})
+        credentials = resolve_recipe_credentials(run.project_id, recipe.spec or {})
         if not diagnostic_mode:
             measured = collect_guest_facts(sandbox.id)
             verify_environment_config(sandbox.id)
@@ -197,29 +199,21 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
 
         executor.before_step = before_step
         executor.on_step = persist_step
-        if job:
-            executor.run_command = lambda command, *, timeout, run_as: connector.exec_deployment_step(
-                run_id, command, timeout=timeout, checkpoint=before_step, run_as=run_as,
+        executor.credentials = credentials
+        if job or credentials:
+            executor.run_command = lambda command, *, timeout, run_as, credentials: connector.exec_deployment_step(
+                run_id, command, timeout=timeout, checkpoint=before_step, run_as=run_as, credentials=credentials,
             )
 
         def upload_assets() -> None:
-            """离线资产（Docker 静态包、离线镜像等）只允许从配置目录取，落 Guest 后校验哈希。"""
-            names = list((recipe.spec or {}).get("assets") or [])
-            if not names:
+            if not assets:
                 return
-            asset_dir = Path(get_settings().runtime_assets_dir).resolve()
             connector.exec("sudo mkdir -p /opt/vvp-assets && sudo chown $(id -u):$(id -g) /opt/vvp-assets", timeout=60)
-            for entry in names:
+            for local, local_sha in assets:
                 before_step()
-                name = entry if isinstance(entry, str) else str(entry.get("name", ""))
-                local = (asset_dir / name).resolve()
-                if local.parent != asset_dir or not local.is_file():
-                    raise ApiError("ASSET_UNAVAILABLE", f"离线资产不可用: {name}", status_code=409)
                 remote_asset = f"/opt/vvp-assets/{local.name}"
                 started = time.time()
-                connector.upload(str(local), remote_asset)
-                with local.open("rb") as source:
-                    local_sha = hashlib.file_digest(source, "sha256").hexdigest()
+                connector.upload(local, remote_asset)
                 remote_sha = connector.exec(f"sha256sum {shlex.quote(remote_asset)} | awk '{{print $1}}'", timeout=300).stdout.strip()
                 persist_step(
                     StepResult(

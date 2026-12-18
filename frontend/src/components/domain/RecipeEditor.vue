@@ -11,6 +11,7 @@ const saving = ref(false)
 const error = ref('')
 const editedId = ref(null)
 const variables = ref([])
+const assets = ref([])
 const supported = {
   systemd: { label: 'systemd 服务', fields: [{ key: 'service', label: '服务名' }] },
   process: { label: '进程', fields: [{ key: 'pattern', label: '进程模式' }] },
@@ -45,6 +46,10 @@ async function open(recipe, copy = false) {
   editedId.value = !copy ? recipe?.id ?? null : null
   const spec = JSON.parse(JSON.stringify(recipe?.spec || {}))
   variables.value = Object.entries(spec.variables || {}).map(([name, value]) => ({ name, value }))
+  assets.value = (spec.assets || []).map(asset => {
+    const name = typeof asset === 'string' ? asset : asset.name
+    return asset.sha256 ? { name, sha256: asset.sha256 } : { name, sha256: '', legacyName: name }
+  })
   draft.value = {
     name: recipe ? recipe.name + (copy ? ' 副本' : '') : '',
     mode: recipe?.mode || 'native',
@@ -69,7 +74,16 @@ async function save() {
     if (names.length !== new Set(names).size) throw new Error('环境变量名不能重复。')
     if (variables.value.length) spec.variables = Object.fromEntries(variables.value.map(({ name, value }) => [name, value]))
     else delete spec.variables
-    spec.steps = spec.steps.map(step => Object.fromEntries(Object.entries(step).filter(([, value]) => value !== '')))
+    if (assets.value.length) {
+      spec.assets = assets.value.map(({ name, sha256, legacyName }) => !sha256 && name === legacyName ? name : { name, sha256 })
+    } else delete spec.assets
+    spec.steps = spec.steps.map(step => {
+      const entry = Object.fromEntries(Object.entries(step).filter(([, value]) => value !== ''))
+      const refs = typeof step.credential_refs === 'string' ? step.credential_refs.split(/\s+/).filter(Boolean) : step.credential_refs
+      if (refs?.length) entry.credential_refs = refs
+      else delete entry.credential_refs
+      return entry
+    })
     spec.checks = spec.checks.map(check => Object.fromEntries(Object.entries(check).filter(([, value]) => value !== '')))
     const payload = { name: draft.value.name.trim(), mode: draft.value.mode, spec }
     const result = editedId.value
@@ -106,6 +120,16 @@ defineExpose({ open })
         <label>离线 Docker 安装命令（可选）<textarea v-model="draft.spec.install_docker" rows="2" spellcheck="false" /></label>
         <label>启动后等待秒数<input v-model.number="draft.spec.settle_seconds" type="number" min="0" max="300" placeholder="5" /></label>
       </template>
+      <details class="editor-fieldset" :open="assets.length > 0">
+        <summary>离线依赖文件</summary>
+        <p class="muted">填写已存入执行服务离线资产目录的文件名和 SHA-256。校验通过的文件会传到 Guest 的 <code>/opt/vvp-assets/</code>，供配方命令使用。</p>
+        <div v-for="(asset, index) in assets" :key="index" class="recipe-asset-row">
+          <label>依赖文件名<input v-model.trim="asset.name" maxlength="160" required spellcheck="false" /></label>
+          <label>依赖 SHA-256<input v-model.trim="asset.sha256" pattern="[a-f0-9]{64}" maxlength="64" :required="asset.name !== asset.legacyName" :placeholder="asset.legacyName ? '历史依赖可补填摘要' : ''" spellcheck="false" /></label>
+          <button type="button" class="text-button" :aria-label="'移除依赖 ' + (index + 1)" @click="assets.splice(index, 1)">移除</button>
+        </div>
+        <button type="button" :disabled="assets.length >= 32" @click="assets.push({ name: '', sha256: '' })"><Plus :size="15" />添加依赖</button>
+      </details>
       <details class="editor-fieldset">
         <summary>非敏感环境变量</summary>
         <div v-for="(variable, index) in variables" :key="index" class="form-grid">
@@ -127,6 +151,11 @@ defineExpose({ open })
           <label>预期退出码<input v-model.number="step.expected_exit_code" type="number" min="0" max="255" placeholder="0" /></label>
         </div>
         <label>Guest 命令<textarea v-model="step.command" rows="2" required spellcheck="false" /></label>
+        <label>项目凭据名（可选）
+          <input :value="Array.isArray(step.credential_refs) ? step.credential_refs.join(' ') : step.credential_refs || ''"
+            @input="step.credential_refs = $event.target.value" spellcheck="false" placeholder="用空格分隔凭据名" />
+        </label>
+        <p v-if="step.credential_refs?.length" class="muted">启用隔离离线模式后，步骤可从 <code>$CREDENTIALS_DIRECTORY</code> 读取对应文件。此步骤的命令输出会隐藏。</p>
         <div class="row">
           <label><input type="checkbox" :checked="step.required !== false" @change="step.required = $event.target.checked" />失败时停止</label>
           <button type="button" :disabled="!index" :aria-label="'上移步骤 ' + (index + 1)" @click="move(draft.spec.steps, index, -1)"><ArrowUp :size="14" /></button>
@@ -135,6 +164,7 @@ defineExpose({ open })
         </div>
       </fieldset>
       <div class="section-heading"><h3>自动检查</h3><button type="button" @click="addCheck"><Plus :size="15" />添加检查</button></div>
+      <label>稳定性复测间隔（秒）<input v-model.number="draft.spec.observe_seconds" min="0" max="300" type="number" placeholder="5" /></label>
       <fieldset v-for="(check, index) in draft.spec.checks" :key="index" class="editor-fieldset">
         <legend>检查 {{ index + 1 }}</legend>
         <div class="form-grid">
@@ -158,3 +188,13 @@ defineExpose({ open })
     </form>
   </dialog>
 </template>
+
+<style scoped>
+.recipe-asset-row { display: grid; grid-template-columns: minmax(9rem, .8fr) minmax(0, 1.5fr) auto; gap: var(--space-2); align-items: end; }
+.recipe-asset-row > label { min-width: 0; }
+.recipe-asset-row input { width: 100%; }
+@media (max-width: 640px) {
+  .recipe-asset-row { grid-template-columns: minmax(0, 1fr); }
+  .recipe-asset-row > button { justify-self: start; }
+}
+</style>

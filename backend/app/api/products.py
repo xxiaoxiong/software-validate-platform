@@ -15,6 +15,7 @@ from app.config import get_settings
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
 from app.execution.checks import CHECK_TYPES
+from app.execution.recipe_inputs import recipe_asset_entries, recipe_step_credentials
 from app.models import Artifact, DeploymentRecipe, Product, ProductVersion, UploadSession
 from app.product.analysis import analyze_file, normalize_arch
 from app.storage.local import safe_filename, storage
@@ -459,6 +460,11 @@ def reanalyze_artifact(project_id: int, artifact_id: int, user: CurrentUser, ses
 def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
     if not isinstance(spec.get("offline_only", False), bool):
         raise ApiError("INVALID_RECIPE", "offline_only 需要布尔值", status_code=422)
+    recipe_asset_entries(spec)
+    for key in ("settle_seconds", "observe_seconds"):
+        seconds = spec.get(key, 5)
+        if type(seconds) is not int or not 0 <= seconds <= 300:
+            raise ApiError("INVALID_RECIPE", f"{key} 需要 0–300 的整数", status_code=422)
     steps = spec.get("steps")
     if not isinstance(steps, list) or not steps:
         raise ApiError("INVALID_RECIPE", "recipe 必须包含非空 steps 数组", status_code=422)
@@ -479,6 +485,7 @@ def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
         expected = step.get("expected_exit_code", 0)
         if type(expected) is not int or not 0 <= expected <= 255:
             raise ApiError("INVALID_RECIPE", f"steps[{i}].expected_exit_code 需要 0–255 的整数", status_code=422)
+        recipe_step_credentials(step, offline=spec.get("offline_only", False))
     variables = spec.get("variables", {})
     if not isinstance(variables, dict) or any(
         not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", key)

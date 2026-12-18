@@ -45,6 +45,8 @@ class Settings(BaseSettings):
 
     # 离线部署资产目录（Docker 静态包、离线镜像等）；只允许从这里取文件上传到 Guest
     runtime_assets_dir: str = "../artifacts/bin"
+    # Worker-only mount containing operator-provisioned test credentials by project ID.
+    recipe_credentials_dir: str = ""
     # 采集器二进制与 Schema 目录：允许通过 .env 指定（pydantic 不会把 .env 写回进程环境变量）
     collector_bin: str = ""
     schemas_dir: str = ""

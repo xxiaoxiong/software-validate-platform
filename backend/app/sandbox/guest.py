@@ -166,7 +166,8 @@ class GuestConnector:
             self._client = None
 
     def exec(self, command: str, *, timeout: int = 300, sudo: bool = False,
-             checkpoint: Callable[[], None] | None = None) -> CommandResult:
+             checkpoint: Callable[[], None] | None = None, input_data: bytes | None = None,
+             capture_output: bool = True) -> CommandResult:
         """执行命令并返回真实退出码；超时会中断并报告。"""
         client = self._client or self._connect()
         if sudo:
@@ -178,10 +179,12 @@ class GuestConnector:
         channel = stdout.channel
         out, err = bytearray(), bytearray()
         limit = get_settings().job_log_max_bytes
-        stdin.channel.shutdown_write()
         deadline = time.monotonic() + timeout
         next_checkpoint = time.monotonic() + 1
         try:
+            if input_data is not None:
+                channel.sendall(input_data)
+            stdin.channel.shutdown_write()
             while True:
                 now = time.monotonic()
                 if now >= deadline:
@@ -190,9 +193,13 @@ class GuestConnector:
                     checkpoint()
                     next_checkpoint = now + 2
                 if channel.recv_ready():
-                    out.extend(channel.recv(65536))
+                    block = channel.recv(65536)
+                    if capture_output:
+                        out.extend(block)
                 if channel.recv_stderr_ready():
-                    err.extend(channel.recv_stderr(65536))
+                    block = channel.recv_stderr(65536)
+                    if capture_output:
+                        err.extend(block)
                 if len(out) + len(err) > limit:
                     raise ApiError("OUTPUT_LIMIT", "Guest 命令输出超过上限，需核对实际进程状态", status_code=413)
                 if not channel.recv_ready() and not channel.recv_stderr_ready():
@@ -214,18 +221,20 @@ class GuestConnector:
         )
 
     def exec_deployment_step(self, run_id: int, command: str, *, timeout: int,
-                             checkpoint: Callable[[], None], run_as: str = "guest") -> CommandResult:
+                             checkpoint: Callable[[], None], run_as: str = "guest",
+                             credentials: dict[str, bytes] | None = None) -> CommandResult:
         unit = f"vvp-deploy-{run_id}-{uuid.uuid4().hex[:16]}"
         path = f"/tmp/{unit}.sh"
         private_path = f"/run/{unit}.sh" if run_as == "root" else ""
+        credential_dir = f"/run/{unit}.inputs"
         payload = command.encode("utf-8")
         checkpoint()
         self.upload_bytes(payload, path, mode=0o600)
         arguments = [
             "sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect", f"--unit={unit}",
             f"--uid={'0' if private_path else self.username}", f"--working-directory=/home/{self.username}",
-            "--slice=system.slice", "--property=KillMode=process", f"--property=RuntimeMaxSec={timeout + 15}s", "--property=TimeoutStopSec=5s",
-            "/bin/bash", private_path or path,
+            "--slice=system.slice", f"--property=KillMode={'control-group' if credentials else 'process'}",
+            f"--property=RuntimeMaxSec={timeout + 15}s", "--property=TimeoutStopSec=5s",
         ]
         try:
             if private_path:
@@ -235,7 +244,14 @@ class GuestConnector:
                 expected = hashlib.sha256(payload).hexdigest()
                 if staged.exit_code != 0 or staged.stdout.split(maxsplit=1)[0:1] != [expected]:
                     raise ApiError("DEPLOYMENT_SCRIPT_STAGING_FAILED", "Guest root 步骤脚本暂存校验失败", status_code=409)
-            return self.exec(shlex.join(arguments), timeout=timeout, checkpoint=checkpoint)
+            if credentials:
+                self._stage_deployment_credentials(unit, credential_dir, credentials, timeout, checkpoint)
+                arguments.extend(f"--property=LoadCredential={name}:{credential_dir}/{name}" for name in credentials)
+            arguments.extend(("/bin/bash", private_path or path))
+            result = self.exec(shlex.join(arguments), timeout=timeout, checkpoint=checkpoint, capture_output=not credentials)
+            if credentials:
+                result.stdout = "已隐藏项目凭据步骤的命令输出"
+            return result
         except Exception as failure:
             # A job may have lost SSH or its lease after making changes. Stop the named unit and
             # leave the deployment blocked for reconciliation even when termination can be verified.
@@ -254,9 +270,31 @@ class GuestConnector:
         finally:
             try:
                 cleanup = ["sudo", "-n", "rm", "-f", "--", path, private_path] if private_path else ["rm", "-f", "--", path]
+                if credentials:
+                    self.exec(
+                        shlex.join(["sudo", "-n", "rm", "-rf", "--", credential_dir]) + " && " +
+                        shlex.join(["sudo", "-n", "systemctl", "stop", f"{unit}-inputs.timer"]), timeout=10,
+                    )
                 self.exec(shlex.join(cleanup), timeout=10)
             except (ApiError, OSError, paramiko.SSHException):
                 pass
+
+    def _stage_deployment_credentials(self, unit: str, directory: str, credentials: dict[str, bytes], timeout: int,
+                                      checkpoint: Callable[[], None]) -> None:
+        # The cleanup timer also covers worker process loss after the upload to Guest tmpfs.
+        stage = [
+            "umask 077",
+            shlex.join(["systemd-run", "--quiet", "--collect", f"--unit={unit}-inputs",
+                        f"--on-active={timeout + 90}s", "--timer-property=AccuracySec=1s", "/usr/bin/rm", "-rf", "--", directory]),
+            shlex.join(["mkdir", "--", directory]),
+        ]
+        for name, data in credentials.items():
+            destination = shlex.quote(f"{directory}/{name}")
+            stage.extend((f"head -c {len(data)} > {destination}", f"test \"$(wc -c < {destination})\" -eq {len(data)}"))
+        staged = self.exec(" && ".join(stage), timeout=25, sudo=True, checkpoint=checkpoint,
+                           input_data=b"".join(credentials.values()), capture_output=False)
+        if staged.exit_code:
+            raise ApiError("DEPLOYMENT_CREDENTIAL_STAGING_FAILED", "Guest 项目凭据暂存失败", status_code=409)
 
     def _stop_deployment_unit(self, unit: str) -> bool:
         service = shlex.quote(f"{unit}.service")

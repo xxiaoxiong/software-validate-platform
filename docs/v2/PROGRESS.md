@@ -40,7 +40,7 @@
 |R2-08|IN_PROGRESS|暂停、选择文件、SHA-256 校验与分片续传实测。尚缺完整拖放和失效分支|[browser-transfer.json](../../artifacts/v2/test-evidence/browser-transfer.json)|
 |R2-09|IN_PROGRESS|保留制品分析，未知二进制只保留元数据；OCI 多架构页面需专项测试|[browser-transfer.json](../../artifacts/v2/test-evidence/browser-transfer.json)|
 |R2-10|PASS|可视化编辑按事实域提供字典字段、单位和比较方式；Chrome 完成发布、JSON 下载和导入、三类版本差异核对。实采快照验证全部 21 个比较器及布尔类型错误、未测版本和条件行为，历史发布摘要保持|[完整实测](../../artifacts/v2/test-evidence/browser-contract-versions.json)|
-|R2-11|IN_PROGRESS|配方已通过 Chrome 发布、修订和历史复核。原生样例实测 Guest root 与普通用户、非敏感变量、非零预期退出码和离线开关。预期退出码不符时阻断后续步骤。凭据引用和 Docker 专项复验待补|[编辑与运行](../../artifacts/v2/test-evidence/browser-recipe-execution.json) · [资产回归](../../artifacts/v2/test-evidence/browser-assets.json)|
+|R2-11|PASS|Chrome 完成配方发布、复制、排序、修订及历史复核。原生样例实测两种 Guest 身份、非敏感变量、预期退出和成功后继续运行。Docker 样例实测固定摘要依赖、就绪等待、HTTP 复测、项目凭据及其清理。错误摘要、缺依赖、跨项目凭据和非隔离 Guest 全部阻断|[原生步骤](../../artifacts/v2/test-evidence/browser-recipe-execution.json) · [Docker 与凭据](../../artifacts/v2/test-evidence/browser-recipe-inputs.json)|
 |R2-12|PASS|发布固定清单记载必测、选测、操作、预期和证据要求。实际部署使用该版本，直接接口拒绝缺必测证据和无理由跳过选测，完整清单通过签验|[浏览器签验](../../artifacts/v2/test-evidence/browser-acceptance-evidence.json)|
 |R2-13|PASS|Chrome 实测按客户或主机、产品、阶段、状态和日期组合筛选，历史失败版不覆盖当前报告状态。打开详情返回、刷新和真实分页均恢复条件；任务服务器端保存并支持重新登录继续|[筛选与分页](../../artifacts/v2/test-evidence/browser-validation-filters.json) · [任务恢复](../../artifacts/v2/test-evidence/browser-task-continuity.json)|
 |R2-14|IN_PROGRESS|快照入口与发布选择已实测，支持按项目搜索旧客户快照、按产品版本筛选与分页制品及历史任务恢复。所有阻断与候选提示仍需扩测|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json) · [browser-binding.json](../../artifacts/v2/test-evidence/browser-binding.json)|
@@ -73,7 +73,7 @@
 |R3-02|IN_PROGRESS|事务绑定 Job、幂等请求和旧 revision 拒绝；刷新实测，完整多标签并发待验|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R3-03|IN_PROGRESS|服务端核对当前尝试、关联 ID、制品摘要与计划。跨全部接口绑定与状态需扩测|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 |R3-04|IN_PROGRESS|执行态与结论拆分；仍需完善统一诊断和故障处理入口|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
-|R3-05|IN_PROGRESS|配方界面与校验、不可变修订，仍缺完整草稿与密钥治理|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
+|R3-05|IN_PROGRESS|配方校验、不可变修订与项目凭据引用已实测。凭据由 Worker 专用目录提供，Guest 受控交付及清理通过。完整草稿生命周期与密钥治理待补|[资产](../../artifacts/v2/test-evidence/browser-assets.json) · [凭据实测](../../artifacts/v2/test-evidence/browser-recipe-inputs.json)|
 |R3-06|IN_PROGRESS|空库同一项目经 Chrome 新建、登记节点与镜像、创建模板、导入真实环境、发布制品、契约及配方并生成报告，实际绑定逐项核对。资产全量导出和历史归档管理待补|[资产准备](../../artifacts/v2/test-evidence/browser-empty-native-assets.json) · [完整闭环](../../artifacts/v2/test-evidence/browser-empty-native-delivery.json)|
 |R3-07|IN_PROGRESS|Chrome 触发真实 Ubuntu KVM 启动、文件摘要、SSH、实测快照及清理；多节点、镜像变化与 TCG 实测待补|[browser-image.json](../../artifacts/v2/test-evidence/browser-image.json)|
 |R3-08|IN_PROGRESS|Chrome 实测四角色与全局角色上限。独立栈覆盖实际跨项目制品、票据、角色操作组合和成员撤销。旧 API 全量迁移待完成|[Chrome](../../artifacts/v2/test-evidence/browser-admin.json) · [对象权限](../../artifacts/v2/test-evidence/project-policy-matrix.json)|
@@ -91,7 +91,7 @@
 |R4-02|IN_PROGRESS|版本化 SystemProfile 和实测三值。通用离线动作类型仍需拓展|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
 |R4-03|IN_PROGRESS|规划使用同节点且启动前重验，尚缺混合节点实际资源测试|—|
 |R4-04|IN_PROGRESS|镜像以节点、摘要和实际采集为证。Ubuntu 已覆盖内核一致、同发行版内核近似及缺匹配资产。Rocky 9.9 的签名镜像在修正 CPU 特性与 BIOS 设备后通过 KVM 启动、SSH、采集和清理。受控更换内核待实现|[复现计划](../../artifacts/v2/test-evidence/planned-profile.json) · [Rocky 实测](../../artifacts/v2/test-evidence/rocky-9.9-guest.json)|
-|R4-05|IN_PROGRESS|Ubuntu 22.04、24.04 通过固定版本 DEB。Rocky 9.9 的 KVM Guest 在断网事务中验证官方签名、依赖和精确包版本，错误架构、摘要和系统版本均在创建模板时拒绝。版本化 Docker 运行时和客户离线依赖待验证|[22.04](../../artifacts/v2/test-evidence/offline-deb-provisioning.json) · [24.04](../../artifacts/v2/test-evidence/offline-noble-deb.json) · [Rocky RPM](../../artifacts/v2/test-evidence/rocky-9.9-rpm.json)|
+|R4-05|IN_PROGRESS|Ubuntu 22.04、24.04 通过固定版本 DEB。Rocky 9.9 的 KVM Guest 在断网事务中验证官方签名、依赖和精确包版本。隔离 Ubuntu KVM 实测固定摘要的 Docker 27.5.1 与 Compose，目录缺包和摘要不符阻断。客户依赖和更多运行时组合待验证|[22.04](../../artifacts/v2/test-evidence/offline-deb-provisioning.json) · [24.04](../../artifacts/v2/test-evidence/offline-noble-deb.json) · [Rocky RPM](../../artifacts/v2/test-evidence/rocky-9.9-rpm.json) · [Docker](../../artifacts/v2/test-evidence/browser-recipe-inputs.json)|
 |R4-06|IN_PROGRESS|时区、vm.swappiness、固定 DEB/RPM、5 GiB XFS 及 SELinux Enforcing 有 Guest 实测。XFS 与 DEB 经过停止启动和重置，Rocky 的 RPM 与 Enforcing 在重启后和原生 HTTP 部署时均复核，客户策略资产和权限组合待验证|[系统配置](../../artifacts/v2/test-evidence/guest-system-profile.json) · [XFS 与依赖](../../artifacts/v2/test-evidence/offline-deb-provisioning.json) · [SELinux 与 RPM](../../artifacts/v2/test-evidence/rocky-9.9-rpm.json)|
 |R4-07|IN_PROGRESS|实际样例的计划保存时区及 sysctl 配置前后测量，失败样例留有退出码。v2/v3 CPU 可见与执行分别采集。Rocky 的旧基线缺失能力导致启动失败，修正后 Guest 复采核对 LAHF/SAHF 和 LZCNT 能力标志|[复现计划](../../artifacts/v2/test-evidence/planned-profile.json) · [CPU 实测](../../artifacts/v2/test-evidence/cpu-baselines.json) · [Rocky 采集](../../artifacts/v2/test-evidence/rocky-9.9-guest.json)|
 |R4-08|IN_PROGRESS|仅允许两项版本化参数。自动有限修正与差异历史仍待拓展|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|

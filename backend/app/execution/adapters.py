@@ -62,12 +62,15 @@ class DeploymentExecutor:
         self.before_step = None
         self.on_step = None  # 由编排层注入，用于逐步持久化
         self.run_command = self._execute_command
+        self.credentials: dict[str, bytes] = {}
 
     def run(self, context: dict[str, Any]) -> ExecutionResult:
         raise NotImplementedError
 
     # --- 公共步骤 ---------------------------------------------------------
-    def _execute_command(self, command: str, *, timeout: int, run_as: str):
+    def _execute_command(self, command: str, *, timeout: int, run_as: str, credentials: dict[str, bytes]):
+        if credentials:
+            raise RuntimeError("项目凭据需要托管步骤执行器")
         if run_as == "root":
             command = shlex.join(["sudo", "-n", "/bin/bash", "-c", command])
         return self.connector.exec(command, timeout=timeout)
@@ -78,15 +81,16 @@ class DeploymentExecutor:
         return [
             self._run_step(str(step.get("name", "step")), exports + str(step["command"]), timeout=int(step.get("timeout_seconds", 600)),
                            required=step.get("required", True), run_as=step.get("run_as", "guest"),
-                           expected_exit_code=step.get("expected_exit_code", 0))
+                           expected_exit_code=step.get("expected_exit_code", 0),
+                           credentials={name: self.credentials[name] for name in step.get("credential_refs", [])})
             for step in self.spec.get("steps", [])
         ]
 
     def _run_step(self, name: str, command: str, *, timeout: int = 600, required: bool = True,
-                  run_as: str = "guest", expected_exit_code: int = 0) -> StepResult:
+                  run_as: str = "guest", expected_exit_code: int = 0, credentials: dict[str, bytes] | None = None) -> StepResult:
         if self.before_step:
             self.before_step()
-        result = self.run_command(command, timeout=timeout, run_as=run_as)
+        result = self.run_command(command, timeout=timeout, run_as=run_as, credentials=credentials or {})
         step = StepResult(
             name=name,
             command=command,

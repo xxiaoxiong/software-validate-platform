@@ -32,8 +32,8 @@ def no_overflow(page):
     assert dimensions[0] <= dimensions[1] + 1, f"Page horizontal overflow {dimensions}"
 
 
-def login(page, secret, size):
-    page.goto(f"{BASE}/projects/{PROJECT}/dashboard")
+def login(page, secret, size, *, project_id=PROJECT):
+    page.goto(f"{BASE}/projects/{project_id}/dashboard")
     expect(page.get_by_role("heading", name="登录工作台")).to_be_visible()
     no_overflow(page)
     login_image = screenshot(page, size, "00-login")

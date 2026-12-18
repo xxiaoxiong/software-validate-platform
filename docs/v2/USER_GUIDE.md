@@ -28,6 +28,12 @@
 
 部署配方可为步骤指定沙箱用户或 Guest root、超时和预期退出码。非敏感环境变量对配方内步骤生效。启用离线安装时，部署需要隔离网络模式的 Guest。实际退出码与预期、步骤身份可在部署详情核对。
 
+在配方的「离线依赖文件」登记文件名及完整 SHA-256。文件由运维人员放入 Worker 的只读离线资产目录。执行前核对本地摘要，传至 Guest 的 `/opt/vvp-assets/` 后再次校验，配方命令可从此路径安装依赖。缺少文件或摘要不符会阻断部署。离线 Docker Compose 只使用 Guest 内已导入的镜像。
+
+凭据引用需要在 Worker 上单独启用。部署时可通过 Compose 覆盖文件给 `worker` 设置 `VVP_RECIPE_CREDENTIALS_DIR=/run/vvp-recipe-credentials`，并在该路径只读挂载运维管理的目录。目录内以数字项目 ID 建子目录，权限设为 `0700`，测试凭据保存为 Worker 可读的 `0400` 或 `0600` 普通文件。Linux 部署的 Worker 用户可通过 `docker compose exec -T worker id` 查看。Windows Docker Desktop 可用 Linux 命名卷维护文件权限，再对 Worker 只读挂载。
+
+在离线配方步骤填写凭据文件名，命令以 `"$CREDENTIALS_DIRECTORY/文件名"` 读取。凭据仅供该步骤所需的受控测试，步骤的标准输出和标准错误不会写入部署日志。平台在步骤结束后清除 Guest 运行时暂存，Worker 意外退出时由 Guest 的定时单元兜底。轮换文件后新部署读取新值。[systemd 凭据机制](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials)
+
 ## 运行与追溯
 
 在验证任务页创建任务，选择已导入快照、版本、制品、发布契约及发布配方。可按快照编号或主机别名搜索，或翻页查找旧快照。执行预检时固定本次尝试的选择与版本。预检被阻断时先处理阻断。在计划中核对目标与镜像实测系统版本、内核及执行节点。确认计划后选择模板创建沙箱。已提交沙箱和部署任务可从任务中心或验证工作区恢复。上游选择调整后，下一次预检会固定新的尝试，历史版本保留。

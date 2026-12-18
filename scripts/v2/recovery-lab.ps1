@@ -71,12 +71,18 @@ services:
     networks: [vvp-net, recovery]
   worker:
     networks: [vvp-net, recovery]
+    environment:
+      VVP_RECIPE_CREDENTIALS_DIR: /run/vvp-recipe-credentials
+    volumes:
+      - test-recipe-credentials:/run/vvp-recipe-credentials
   gateway:
     networks: [vvp-net, recovery]
 networks:
   recovery:
     external: true
     name: $network
+volumes:
+  test-recipe-credentials:
 "@ | Set-Content -LiteralPath $override -Encoding utf8
     if (-not (Assert-Owner 'network' $network)) {
         Invoke-Docker network create --internal --label "vvp.owner=$owner" $network | Out-Null

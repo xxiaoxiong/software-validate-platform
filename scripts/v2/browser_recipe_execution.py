@@ -7,7 +7,7 @@ import uuid
 import httpx
 from playwright.sync_api import expect, sync_playwright
 
-from browser_workbench import BASE, EVIDENCE, PROJECT, login, no_overflow, screenshot
+from browser_workbench import BASE, EVIDENCE, login, no_overflow, screenshot
 from guest_profile import ROOT, wait_job
 from managed_deployment import LAUNCH, artifact, post
 
