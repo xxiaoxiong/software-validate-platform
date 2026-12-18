@@ -133,7 +133,8 @@ def main():
                      source="https://cloud-images.ubuntu.com/jammy/", license="Ubuntu cloud image", machine="q35")
         node = next(row for row in client.get("execution-nodes").raise_for_status().json() if row["name"] == "lab-node-1")
         probe = post(client, f"{scope}os-images/{image['id']}/probe", node_id=node["id"])
-        assert wait_job(client, probe["job_id"], timeout=180)["status"] == "SUCCEEDED"
+        image_job = wait_job(client, probe["job_id"], timeout=180)
+        assert image_job["status"] == "SUCCEEDED"
         archive = "https://archive.ubuntu.com/ubuntu/"
         deb = register_deb(client, scope, "tree-jammy-index.txt", archive, "GPL-2.0-or-later")
         arm = register_deb(client, scope, "tree-jammy-arm64-index.txt", "https://ports.ubuntu.com/ubuntu-ports/", "GPL-2.0-or-later")
@@ -156,10 +157,11 @@ def main():
             assert rejected.status_code == status and rejected.json()["error_code"] == code
             rejects[name] = code
         fail_template = profile_template("missing-library-sample", missing).raise_for_status().json()
-        original = EVIDENCE / "profile-source-guest-report.json"
-        with original.open("rb") as source:
-            snapshot = client.post(scope + "environment-reports/import", files={"file": (original.name, source, "application/json")},
-                                   data={"host_alias": "measured-jammy-target"}).raise_for_status().json()
+        measured = image_job["result"]["guest_snapshot_id"]
+        source = client.get(f"{scope}environment-snapshots/{measured}/raw").raise_for_status().content
+        snapshot = client.post(scope + "environment-reports/import",
+                               files={"file": ("measured-jammy.json", source, "application/json")},
+                               data={"host_alias": "measured-jammy-target"}).raise_for_status().json()
         product = post(client, scope + "products", name="使用离线 tree 依赖的原生样例")
         version = post(client, f"{scope}products/{product['id']}/versions", version="1.0")
         contract = post(client, f"{scope}product-versions/{version['id']}/contracts", rules=[
@@ -176,7 +178,8 @@ def main():
         deployment = {"artifact_id": app, "recipe_id": recipe["id"], "plan_id": plan["id"], "contract_version_id": contract["id"]}
         positive = verify_environment(client, scope, template["id"], plan["id"], deployment, "success")
         negative = verify_environment(client, scope, fail_template["id"], plan["id"], deployment, "missing-dependency")
-        evidence = {"project": project["id"], "image_probe": probe["job_id"], "plan": plan["id"], "negative_preflight": rejects,
+        evidence = {"project": project["id"], "image_probe": probe["job_id"], "target_source_snapshot": measured,
+                    "plan": plan["id"], "negative_preflight": rejects,
                     "template_screenshot": capture, "actual_install": positive, "actual_failure": negative}
         (EVIDENCE / "offline-deb-provisioning.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
     print("Signed Ubuntu DEBs: real isolated installation, restart, deployment, and negative authorization gates verified")

@@ -508,7 +508,7 @@ def _apply_guest_offline_packages(sandbox_id: int, config: dict | None) -> None:
             disk = ((sandbox.detail or {}).get("environment_request") or {}).get("data_disk") or {}
             connector = _ssh_connector(session, sandbox)
         try:
-            outcome = apply_offline_packages(connector, profile.ubuntu_release, packages)
+            outcome = apply_offline_packages(connector, profile, packages)
             if outcome["status"] == "APPLIED" and disk.get("fs_type") == "xfs" and any(package.package == "xfsprogs" for package in packages):
                 command = "sudo -n unshare --net -- /bin/bash /usr/local/sbin/vvp-provision.sh"
                 result = connector.exec(command, timeout=180)

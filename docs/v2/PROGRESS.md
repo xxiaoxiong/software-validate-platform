@@ -91,13 +91,13 @@
 |R4-02|IN_PROGRESS|版本化 SystemProfile 和实测三值。通用离线动作类型仍需拓展|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
 |R4-03|IN_PROGRESS|规划使用同节点且启动前重验，尚缺混合节点实际资源测试|—|
 |R4-04|IN_PROGRESS|镜像以节点、摘要和实际采集为证。Ubuntu 已覆盖内核一致、同发行版内核近似及缺匹配资产。Rocky 9.9 的签名镜像在修正 CPU 特性与 BIOS 设备后通过 KVM 启动、SSH、采集和清理。受控更换内核待实现|[复现计划](../../artifacts/v2/test-evidence/planned-profile.json) · [Rocky 实测](../../artifacts/v2/test-evidence/rocky-9.9-guest.json)|
-|R4-05|IN_PROGRESS|模板固定 Ubuntu 版本、项目 DEB 编号、来源、许可和 SHA-256。Ubuntu 22.04 与 24.04 均使用签名软件源校验过的真实制品，在隔离 KVM Guest 安装并复核固定版本。RPM、Docker 运行时和客户离线依赖待验证|[22.04](../../artifacts/v2/test-evidence/offline-deb-provisioning.json) · [24.04](../../artifacts/v2/test-evidence/offline-noble-deb.json) · [制品来源](TEST_EVIDENCE.md)|
-|R4-06|IN_PROGRESS|时区、vm.swappiness、固定 DEB 版本及 5 GiB XFS 都有 Guest 实测。XFS 和依赖经停止启动、重置及原生 HTTP 部署复核，SELinux 等适配器仍待扩展|[系统配置](../../artifacts/v2/test-evidence/guest-system-profile.json) · [XFS 与依赖](../../artifacts/v2/test-evidence/offline-deb-provisioning.json)|
+|R4-05|IN_PROGRESS|Ubuntu 22.04、24.04 通过固定版本 DEB。Rocky 9.9 的 KVM Guest 在断网事务中验证官方签名、依赖和精确包版本，错误架构、摘要和系统版本均在创建模板时拒绝。版本化 Docker 运行时和客户离线依赖待验证|[22.04](../../artifacts/v2/test-evidence/offline-deb-provisioning.json) · [24.04](../../artifacts/v2/test-evidence/offline-noble-deb.json) · [Rocky RPM](../../artifacts/v2/test-evidence/rocky-9.9-rpm.json)|
+|R4-06|IN_PROGRESS|时区、vm.swappiness、固定 DEB/RPM、5 GiB XFS 及 SELinux Enforcing 有 Guest 实测。XFS 与 DEB 经过停止启动和重置，Rocky 的 RPM 与 Enforcing 在重启后和原生 HTTP 部署时均复核，客户策略资产和权限组合待验证|[系统配置](../../artifacts/v2/test-evidence/guest-system-profile.json) · [XFS 与依赖](../../artifacts/v2/test-evidence/offline-deb-provisioning.json) · [SELinux 与 RPM](../../artifacts/v2/test-evidence/rocky-9.9-rpm.json)|
 |R4-07|IN_PROGRESS|实际样例的计划保存时区及 sysctl 配置前后测量，失败样例留有退出码。v2/v3 CPU 可见与执行分别采集。Rocky 的旧基线缺失能力导致启动失败，修正后 Guest 复采核对 LAHF/SAHF 和 LZCNT 能力标志|[复现计划](../../artifacts/v2/test-evidence/planned-profile.json) · [CPU 实测](../../artifacts/v2/test-evidence/cpu-baselines.json) · [Rocky 采集](../../artifacts/v2/test-evidence/rocky-9.9-guest.json)|
 |R4-08|IN_PROGRESS|仅允许两项版本化参数。自动有限修正与差异历史仍待拓展|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
 |R4-09|IN_PROGRESS|从真实快照创建计划并实测。受支持配置部署成功，无法应用的时区保留失败与实测值，复现阻断及部署 409。完整漂移矩阵待补|[planned-profile.json](../../artifacts/v2/test-evidence/planned-profile.json)|
-|R4-10|IN_PROGRESS|模板页选择项目内已分析的 DEB 并登记版本、来源和许可，验证工作区展示固定清单，沙箱详情记录安装及复采。不同架构与包管理器的界面分支待补|[模板截图](../../artifacts/v2/screenshots/after/1440x900/offline-ubuntu-dependency.jpg) · [Guest 实测](../../artifacts/v2/test-evidence/offline-deb-provisioning.json)|
-|R4-11|IN_PROGRESS|越界值拒绝、两个参数真实实测、重启通过，其余组合需节点与离线包|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
+|R4-10|IN_PROGRESS|Ubuntu 与 Rocky 验证镜像在模板页分别选择 DEB 与 RPM 并登记来源和许可，工作区展示固定清单，沙箱详情展示实际版本、签名结果及安装退出码。客户镜像、更多架构和运行时路径待实测|[Ubuntu 模板](../../artifacts/v2/screenshots/after/1440x900/offline-ubuntu-dependency.jpg) · [Rocky 模板](../../artifacts/v2/screenshots/rocky/1440x900/offline-rocky-dependency.jpg) · [Rocky 实测](../../artifacts/v2/screenshots/rocky/1440x900/offline-rocky-runtime.jpg)|
+|R4-11|IN_PROGRESS|实际测试涵盖参数越界、离线包架构与摘要、发行版不符、缺实际依赖、两种盘格式、SELinux 和 AppArmor 状态。异构授权节点及指定 Docker 版本等组合待补|[参数](../../artifacts/v2/test-evidence/guest-system-profile.json) · [Ubuntu](../../artifacts/v2/test-evidence/offline-deb-provisioning.json) · [Rocky](../../artifacts/v2/test-evidence/rocky-9.9-rpm.json)|
 
 ## R5
 
@@ -135,7 +135,7 @@
 |R6-17|PASS|独立项目连续运行 7233.44 秒，实际创建、复采、运行与删除 76 个 KVM Guest，无欠清理节点域、覆盖盘或活动项目预留。过程采样包含 readiness、磁盘及节点资源|[初轮](../../artifacts/v2/test-evidence/kvm-soak.log) · [复测](../../artifacts/v2/test-evidence/v2-soak-1797406867126.json)|
 |R6-18|IN_PROGRESS|数据库真实停止时存活 200、就绪 503，恢复后就绪 200。隔离 Worker 强制退出后的任务状态实测保留，Chrome 断网重连后按序显示实际事件。磁盘水位与指标采样待补|[恢复](../../artifacts/v2/test-evidence/recovery-faults.json) · [事件](../../artifacts/v2/test-evidence/browser-read-tickets.json)|
 |R6-19|PASS|b709a64fd812 升级回滚 14 项通过。锁定 wheel 的候选包于干净 Ubuntu 22.04 和 24.04 通过离线安装、恢复、重启及 Chrome 各 29 项。清洁 Linux 源码构建、许可证元数据、公知漏洞扫描和候选摘要均已归档|[升级](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-locked-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-locked-noble/result.json) · [许可证证据](../../artifacts/v2/test-evidence/offline-license-b709-locked.json)|
-|R6-20|IN_PROGRESS|本机 Ruff、96 项 pytest、Go、类型检查和前端构建通过。已锁定并审计 Python 和 JS 依赖，运行镜像移除有公告的旧 pip。GitHub Actions 的最新分支与正式分发材料仍待复核|[本地回归](../../artifacts/v2/test-evidence/environment-workspace-ci.log) · [Python 审计](../../artifacts/v2/test-evidence/python-supply-chain-locked.json) · [JS 审计](../../artifacts/v2/test-evidence/npm-supply-chain-baseline.json)|
+|R6-20|IN_PROGRESS|本机 Ruff、96 项 pytest、Go、类型检查和前端构建通过。已锁定并审计 Python 和 JS 依赖，运行镜像移除有公告的旧 pip。GitHub Actions 的最新分支与正式分发材料仍待复核|[本地回归](../../artifacts/v2/test-evidence/rocky-offline-current-ci.log) · [Python 审计](../../artifacts/v2/test-evidence/python-supply-chain-locked.json) · [JS 审计](../../artifacts/v2/test-evidence/npm-supply-chain-baseline.json)|
 
 ## R7
 

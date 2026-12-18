@@ -428,6 +428,7 @@ RPM_TAGS = {
     1000: "name",
     1001: "version",
     1002: "release",
+    1003: "epoch",
     1004: "summary",
     1014: "license",
     1022: "arch",

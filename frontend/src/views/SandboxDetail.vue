@@ -13,6 +13,10 @@ const route = useRoute()
 const router = useRouter()
 const canUseTerminal = computed(() => ['admin', 'engineer'].includes(props.user?.role) && ['admin', 'engineer'].includes(props.projectRole))
 const canManage = computed(() => ['admin', 'engineer', 'delivery'].includes(props.user?.role) && ['admin', 'engineer', 'delivery'].includes(props.projectRole))
+const packageStages = {
+  release_key_check: '核对发行密钥', signature_check: '校验签名与元数据', release_key_import: '导入发行密钥',
+  transaction_check: '检查离线包事务', install: '安装离线包',
+}
 const panels = [
   { id: 'overview', label: '概览' }, { id: 'diff', label: '环境差异' }, { id: 'files', label: '文件' },
   { id: 'terminal', label: '终端' }, { id: 'preview', label: '应用预览' },
@@ -470,25 +474,52 @@ onMounted(async () => {
       </dialog>
     </section>
 
-    <div v-if="panel === 'diff' && sandbox?.environment_config?.items?.length" class="card">
-      <h3>Guest 配置实测</h3>
-      <p class="muted">状态 {{ sandbox.environment_config.status }} · {{ sandbox.environment_config.measured_at }}</p>
-      <details v-if="sandbox.environment_config.offline_package_application?.status">
-        <summary>离线依赖安装记录</summary>
-        <p v-if="sandbox.environment_config.offline_package_application.error" class="inline-error">{{ sandbox.environment_config.offline_package_application.error }}</p>
-        <p v-for="(action, index) in sandbox.environment_config.offline_package_application.actions" :key="index">
-          退出码 {{ action.exit_code }} <code>{{ action.command }}</code>
-          <span v-if="action.stderr"> · {{ action.stderr }}</span>
-        </p>
-      </details>
-      <div class="data-table" role="region" aria-label="Guest 配置实测列表" tabindex="0">
+    <section v-if="panel === 'diff' && (sandbox?.environment_config?.items?.length ||
+      sandbox?.environment_config?.offline_package_application?.status)" class="surface guest-configuration">
+      <header class="section-heading">
+        <div><h2>Guest 配置实测</h2><p>{{ formatTime(sandbox.environment_config.measured_at) }}</p></div>
+        <StatusBadge :status="sandbox.environment_config.status === 'APPLIED' ? 'PASS' : sandbox.environment_config.status"
+          :label="sandbox.environment_config.status === 'APPLIED' ? '已应用并复测' : undefined" />
+      </header>
+      <div v-if="sandbox.environment_config.items?.length" class="data-table" role="region" aria-label="Guest 配置实测列表" tabindex="0">
         <table><thead><tr><th>事实</th><th>请求值</th><th>实际值</th><th>匹配状态</th></tr></thead>
           <tbody><tr v-for="item in sandbox.environment_config.items" :key="item.key">
-            <td><code>{{ item.key }}</code></td><td>{{ item.requested ?? '未知' }}</td>
-            <td>{{ item.measured ?? '未知' }}</td><td>{{ item.status }}</td>
+            <td><code>{{ item.key }}</code></td>
+            <td>
+              <template v-if="item.requested?.artifact_id">
+                <span>{{ item.requested.version }} · {{ item.requested.architecture }}</span>
+                <details>
+                  <summary>制品 #{{ item.requested.artifact_id }}</summary>
+                  <div class="dependency-digest"><code>{{ item.requested.sha256 }}</code></div>
+                  <span class="muted">{{ item.requested.license }}</span>
+                </details>
+              </template>
+              <template v-else>{{ item.requested ?? '未知' }}</template>
+            </td>
+            <td>{{ item.requested?.artifact_id ? (item.measured?.version || '未测到安装版本') : (item.measured ?? '未知') }}</td>
+            <td><StatusBadge :status="{ MATCH: 'PASS', MISMATCH: 'FAIL' }[item.status] || item.status"
+              :label="{ MATCH: '一致', MISMATCH: '不一致' }[item.status]" /></td>
           </tr></tbody></table>
       </div>
-    </div>
+      <details v-if="sandbox.environment_config.offline_package_application?.status" class="offline-log">
+        <summary>离线依赖安装记录</summary>
+        <p v-if="sandbox.environment_config.offline_package_application.error" class="inline-error">{{ sandbox.environment_config.offline_package_application.error }}</p>
+        <ol class="offline-actions">
+          <li v-for="(action, index) in sandbox.environment_config.offline_package_application.actions" :key="index">
+            <details :open="action.exit_code !== 0">
+              <summary>
+                <span>{{ packageStages[action.stage] || `执行步骤 ${index + 1}` }}</span>
+                <StatusBadge :status="action.exit_code === 0 ? 'SUCCEEDED' : 'FAILED'" />
+                <span class="muted">退出码 {{ action.exit_code }}</span>
+              </summary>
+              <pre v-if="action.stdout">{{ action.stdout }}</pre>
+              <pre v-if="action.stderr" class="inline-error">{{ action.stderr }}</pre>
+              <details><summary>执行命令</summary><code>{{ action.command }}</code></details>
+            </details>
+          </li>
+        </ol>
+      </details>
+    </section>
     <div v-if="panel === 'diff' && sandbox" class="card">
       <h3>目标与实测差异</h3>
       <template v-if="repro">
@@ -656,4 +687,11 @@ onMounted(async () => {
 .guest-path li { min-width: 0; overflow-wrap: anywhere; }
 .guest-path li + li::before { content: '/'; margin-inline: var(--space-1); color: var(--muted); }
 .guest-path [aria-current='location'] { font-weight: 600; }
+.guest-configuration { padding: var(--space-4); }
+.offline-log { margin-top: var(--space-3); }
+.offline-log summary { padding-block: var(--space-2); cursor: pointer; }
+.offline-actions { display: grid; gap: var(--space-3); padding-inline-start: var(--space-5); }
+.offline-actions summary > * + * { margin-inline-start: var(--space-2); }
+.offline-actions :is(code, pre) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dependency-digest { max-width: 28rem; overflow-wrap: anywhere; }
 </style>

@@ -115,7 +115,7 @@ class TemplateCreate(BaseModel):
             if config.get("packages"):
                 raise ValueError("离线依赖清单与旧版软件源包名不能同时配置")
             profile = OfflinePackageProfile.model_validate(config["offline_packages"])
-            config["offline_packages"] = profile.model_dump()
+            config["offline_packages"] = profile.model_dump(exclude_none=True)
         return config
 
 
