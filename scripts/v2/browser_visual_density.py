@@ -93,7 +93,9 @@ def long_queue(page, size):
 def main():
     result = {"viewports": {}, "page_errors": []}
     with sync_playwright() as _automation:
-        browser = _automation.chromium.launch(channel=os.environ.get("VVP_BROWSER", "chrome"))
+        channel = os.environ.get("VVP_BROWSER", "chrome")
+        browser = _automation.chromium.launch(channel=channel)
+        result["browser"] = {"channel": channel, "version": browser.version}
         for width, height in ((1280, 720), (1440, 900), (1920, 1080)):
             label = f"zoom125/{width}x{height}"
             viewport = {"width": round(width / 1.25), "height": round(height / 1.25)}

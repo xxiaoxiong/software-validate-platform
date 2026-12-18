@@ -40,3 +40,5 @@ Chrome 158 首批浏览器执行包含登录、十个功能入口、环境快照
 客户环境页在 1280×720 复核了两种架构的完整摘要、离线命令和弹窗焦点。历史快照经全库搜索后，从详情返回保留原条目。[采集器下载](../../artifacts/v2/screenshots/after/1280x720/environment-collector-release.jpg) · [历史快照](../../artifacts/v2/screenshots/after/1280x720/environment-historical-snapshot.jpg)
 
 快照差异页同屏对照基准值、目标值、状态和影响。实际 ARM64 与 AMD64 架构变化可展开来源，重复采集的双侧未测状态显示「无法判定」。[架构差异](../../artifacts/v2/screenshots/after/1280x720/environment-diff-architecture.jpg) · [双侧未测](../../artifacts/v2/screenshots/after/1280x720/environment-diff-unmeasured.jpg)
+
+Edge 159 复跑三个分辨率和 125% 等效布局。部署表在 1440×900 的等效宽度可读，筛选与列标题均保留。Chrome 已签验列表显示证据摘要和下载位置，归档的打印首页显示五阶段结论及目标环境。[Edge 部署](../../artifacts/v2/screenshots/edge/zoom125/1440x900/deployments.jpg) · [签验](../../artifacts/v2/screenshots/after/1440x900/acceptance-signed-evidence.jpg) · [打印首页](../../artifacts/v2/test-evidence/browser-acceptance-archive/print-page-1.png)

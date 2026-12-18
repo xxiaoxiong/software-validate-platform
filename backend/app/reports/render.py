@@ -42,12 +42,20 @@ TEMPLATE = """<!DOCTYPE html>
  h1{font-size:24px;border-bottom:2px solid #2563eb;padding-bottom:8px}
  h2{font-size:18px;margin-top:28px;color:#1e40af}
  table{border-collapse:collapse;width:100%;margin:8px 0 16px}
- th,td{border:1px solid #d6dae1;padding:6px 10px;text-align:left;font-size:13px;vertical-align:top}
+ th,td{border:1px solid #d6dae1;padding:6px 10px;text-align:left;font-size:13px;vertical-align:top;overflow-wrap:anywhere}
  th{background:#f1f5f9}
  .verdict{display:inline-block;padding:4px 12px;border-radius:4px;font-weight:600;color:#fff}
  .PASS_IN_SCOPE{background:#15803d}.CONDITIONAL{background:#b45309}.FAILED{background:#b91c1c}.INCOMPLETE{background:#475569}
  .muted{color:#64748b;font-size:12px}
  code{background:#f8fafc;padding:1px 4px;border-radius:3px}
+ @page{size:A4;margin:15mm}
+ @media print{
+  body{margin:0;color:#111;line-height:1.4}
+  h1,h2{break-after:avoid-page}
+  tr{break-inside:avoid-page}
+  th,td{padding:4px 6px}
+  .verdict{border:1px solid #475569;color:#111;background:none}
+ }
 </style></head><body>
 <h1>{{ title }}</h1>
 <p class="muted">报告版本 {{ version }} · 生成时间 {{ generated_at }} · 内容哈希 {{ content_hash }}</p>
@@ -102,8 +110,9 @@ TEMPLATE = """<!DOCTYPE html>
 签验时间 {{ report.acceptance_signed_at or '尚未签验' }}</p>
 {% else %}<p>历史部署未绑定固定验收清单。</p>{% endif %}
 {% if report.acceptance %}
-<table><tr><th>检查项</th><th>结果</th><th>验收人</th><th>备注</th></tr>
-{% for a in report.acceptance %}<tr><td>{{ a.item }}</td><td>{{ a.status }}</td><td>{{ a.reviewer }}</td><td>{{ a.note }} · {{ a.at }} · {{ a.attachment }}</td></tr>{% endfor %}
+<table><tr><th>检查项</th><th>结果</th><th>验收人</th><th>备注</th><th>证据</th></tr>
+{% for a in report.acceptance %}<tr><td>{{ a.item }}</td><td>{{ a.status }}</td><td>{{ a.reviewer }}</td><td>{{ a.note }} · {{ a.at }}</td>
+<td>{% if a.evidence_artifact_id %}制品 #{{ a.evidence_artifact_id }} · SHA-256 {{ a.evidence_sha256 }}{% endif %} {{ a.attachment }}</td></tr>{% endfor %}
 </table>
 {% else %}<p>尚未完成人工验收，最终结论不得为无条件通过。</p>{% endif %}
 
@@ -289,7 +298,9 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
             for c in (latest_checks.items if latest_checks else [])
         ],
         "acceptance": [
-            {"item": a.item, "status": a.status, "reviewer": a.reviewer_name or a.reviewer_id, "note": a.note, "at": a.updated_at.isoformat(), "attachment": a.attachment_ref}
+            {"item": a.item, "status": a.status, "reviewer": a.reviewer_name or a.reviewer_id, "note": a.note,
+             "at": a.updated_at.isoformat(), "attachment": a.attachment_ref, "evidence_artifact_id": a.evidence_artifact_id,
+             "evidence_sha256": a.evidence_sha256}
             for a in acceptance
         ],
         "drift": drift,

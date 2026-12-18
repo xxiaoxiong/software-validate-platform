@@ -211,11 +211,11 @@ export const api = {
     get(`/projects/${projectId}/products/${id}${includeArtifacts ? '' : '?include_artifacts=false'}`),
   createVersion: (projectId, productId, body) => post(`/projects/${projectId}/products/${productId}/versions`, body),
   uploadArtifact,
-  artifacts: (projectId, { versionId, page = 1, page_size = 20, q = '' } = {}) => {
+  artifacts: (projectId, { versionId, page = 1, page_size = 20, q = '' } = {}, signal) => {
     const query = new URLSearchParams({ page, page_size })
     if (versionId) query.set('version_id', versionId)
     if (q) query.set('q', q)
-    return get(`/projects/${projectId}/artifacts?${query}`)
+    return get(`/projects/${projectId}/artifacts?${query}`, signal)
   },
   artifact: (projectId, id) => get(`/projects/${projectId}/artifacts/${id}`),
   analyzeArtifact: (projectId, id) => post(`/projects/${projectId}/artifacts/${id}/analyze`),

@@ -109,7 +109,37 @@ def publish_optional_probe(client, scope, sample):
     return post(client, path, name=title, mode="native", spec=spec)["id"]
 
 
-def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=False, check_types=False):
+def publish_capture(workbench, name, image):
+    workbench.get_by_role("button", name="选择证据制品", exact=True).click()
+    picker = workbench.get_by_role("dialog", name="选择证据制品")
+    with workbench.expect_popup() as opened:
+        picker.get_by_role("link", name="打开制品库", exact=True).click()
+    page = opened.value
+    try:
+        page.wait_for_url(re.compile(r"/products\?tab=artifacts$"))
+        page.get_by_label("选择制品文件").set_input_files({"name": name, "mimeType": "image/png", "buffer": image})
+        with page.expect_response(re.compile(r"/artifacts/upload-sessions/[^/]+/complete$")) as completed:
+            page.get_by_role("button", name="上传", exact=True).click()
+        assert completed.value.status == 201
+        artifact = completed.value.json()
+        assert artifact["sha256"] == hashlib.sha256(image).hexdigest()
+        return artifact
+    finally:
+        page.close()
+        picker.get_by_role("button", name="取消", exact=True).click()
+
+
+def pick_evidence(page, artifact):
+    page.get_by_role("button", name="选择证据制品", exact=True).click()
+    dialog = page.get_by_role("dialog", name="选择证据制品")
+    dialog.get_by_label("查找制品", exact=True).fill(artifact["name"])
+    dialog.get_by_role("button", name="搜索", exact=True).click()
+    expect(dialog.get_by_text(artifact["sha256"], exact=True)).to_be_visible()
+    dialog.get_by_role("button", name=f"关联制品 #{artifact['id']}", exact=True).click()
+    expect(dialog).to_be_hidden()
+
+
+def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=False, check_types=False, acceptance_evidence=False):
     native = mode == "native"
     tests = [
         ("page-load", "样例页面加载", "打开受控预览", "Delivery check 页面显示"),
@@ -118,6 +148,8 @@ def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=Fa
         ("page-load", "样例站点加载", "打开受控预览", "显示 Welcome to nginx!"),
         ("reload", "样例站点刷新", "刷新页面并读取主标题", "刷新返回 HTTP 200 且页面标题保持"),
     ]
+    if acceptance_evidence:
+        tests.append(("optional-tour", "选测扩展界面", "访问另一个授权浏览器", "核对辅助操作入口"))
     sample_name = "native-after-fix-run.json" if native else "docker-ok-run.json"
     sample_path = sample_path or ROOT / "artifacts/test-evidence/p5-deployment" / sample_name
     sample = json.loads(sample_path.read_text("utf8"))
@@ -172,11 +204,14 @@ def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=Fa
             edit = page.get_by_role("dialog", name="编辑验收清单")
             while edit.locator("fieldset").count() > 1:
                 edit.get_by_role("button", name=re.compile("删除验收项")).last.click()
-            edit.get_by_role("button", name="添加验收项").click()
+            for _ in tests[1:]:
+                edit.get_by_role("button", name="添加验收项").click()
             for index, item in enumerate(tests):
                 group = edit.locator("fieldset").nth(index)
                 for label, value in zip(("检查项标识", "检查项名称", "操作步骤", "预期结果"), item):
                     group.get_by_label(label, exact=True).fill(value)
+                group.get_by_label("必测", exact=True).set_checked(item[0] != "optional-tour")
+                group.get_by_label("要求证据制品", exact=True).set_checked(acceptance_evidence and item[0] == "persistence")
             with page.expect_response(re.compile(r"/acceptance-checklists$")) as reply:
                 edit.get_by_role("button", name="发布清单", exact=True).click()
             assert reply.value.status == 201
@@ -265,10 +300,12 @@ def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=Fa
             assert rejected.status_code == 422 and rejected.json()["error_code"] == "ACCEPTANCE_INCOMPLETE"
             evidence["checks"]["required_items_reject_direct_signature"] = True
 
-            def record_result(key, result, note):
+            def record_result(key, result, note, artifact=None):
                 page.get_by_label("验收项", exact=True).select_option(key)
                 page.get_by_label("实测结论").select_option(result)
-                page.get_by_label("实测备注").fill(note)
+                page.get_by_label("跳过原因" if result == "NOT_TESTED" and key == "optional-tour" else "实测备注").fill(note)
+                if artifact:
+                    pick_evidence(page, artifact)
                 with page.expect_response(re.compile(r"/deployment-runs/\d+/acceptance$")) as reply:
                     page.get_by_role("button", name="保存记录").click()
                 assert reply.value.status == 201
@@ -318,21 +355,41 @@ def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=Fa
                 expect(heading).to_be_visible()
                 evidence["checks"]["real_guest_nginx_serves_after_reload"] = True
             preview_video = app.video
+            capture = app.screenshot() if acceptance_evidence else None
             app.close()
 
             page.goto(task_url)
             page.get_by_role("navigation", name="验证操作步骤").get_by_role("button", name="人工验收").click()
             for key, _, _, _ in tests:
+                if key == "optional-tour":
+                    continue
                 record_result(key, "PASS", "按清单在实际 Guest 应用完成操作并检查结果。")
                 if key == "page-load":
                     expect(page.get_by_role("button", name="提交签验")).to_be_disabled()
                     if native:
                         evidence["incomplete_revision"] = generate_report("INCOMPLETE")
                         page.get_by_role("navigation", name="验证操作步骤").get_by_role("button", name="人工验收").click()
+            if acceptance_evidence:
+                expect(page.get_by_role("button", name="提交签验")).to_be_disabled()
+                incomplete = client.post(acceptance_url, json={"sign": True})
+                assert incomplete.status_code == 422 and "persistence" in incomplete.json()["details"]["missing"]
+                empty_reason = client.post(acceptance_url, json={"items": [{"item": "optional-tour", "status": "NOT_TESTED"}]})
+                assert empty_reason.status_code == 422 and empty_reason.json()["error_code"] == "SKIP_REASON_REQUIRED"
+                attached = publish_capture(page, f"v2-acceptance-guest-{guest_id}.png", capture)
+                record_result("persistence", "PASS", "实际写入后刷新，计数仍为 1。已归档当时的应用页面。", attached)
+                record_result("optional-tour", "NOT_TESTED", "本次工程样例覆盖当前 Chrome 与持久化路径。扩展浏览器留待业务签验。")
+                evidence["manual_evidence"] = {"artifact": attached["id"], "sha256": attached["sha256"],
+                                               "missing_evidence_denied": 422, "skip_without_reason_denied": 422}
             expect(page.get_by_role("button", name="提交签验")).to_be_enabled()
             page.get_by_role("button", name="提交签验").click()
             page.get_by_role("dialog", name="确认签验").get_by_role("button", name="提交签验").click()
             expect(page.get_by_text("已签验", exact=True)).to_be_visible()
+            if acceptance_evidence:
+                with page.expect_download() as attachment:
+                    page.get_by_role("button", name=f"下载证据 #{attached['id']}", exact=True).click()
+                assert hashlib.sha256(attachment.value.path().read_bytes()).hexdigest() == attached["sha256"]
+                evidence["manual_evidence"]["download_matches_capture"] = True
+                evidence["manual_evidence"]["screenshot"] = screenshot(page, "1440x900", "acceptance-signed-evidence")
             evidence["checks"]["mandatory_checklist_and_sample_signature"] = True
             evidence["signature_scope"] = "Sample engineering browser exercise only"
             screenshot(page, "1440x900", f"{mode}-checklist-completed")
@@ -342,6 +399,14 @@ def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=Fa
             report_bytes = Path(download.value.path()).read_bytes()
             report_digest = hashlib.sha256(report_bytes).hexdigest()
             assert report_digest == evidence["report"]["sha256"]
+            if acceptance_evidence:
+                assert attached["sha256"].encode("ascii") in report_bytes
+                archived = client.get(f"{scope}reports/{evidence['report']['report_id']}").raise_for_status().json()["content"]["acceptance"]
+                recorded = next(item for item in archived if item["item"] == "persistence")
+                assert recorded["evidence_artifact_id"] == attached["id"] and recorded["evidence_sha256"] == attached["sha256"]
+                skipped = next(item for item in archived if item["item"] == "optional-tour")
+                assert skipped["status"] == "NOT_TESTED" and skipped["note"]
+                evidence["manual_evidence"]["archive_preserves_capture_and_skip_reason"] = True
             evidence["checks"]["browser_report_download_matches_digest"] = True
             if native:
                 for key in ("failed_revision", "incomplete_revision"):
@@ -416,7 +481,7 @@ def main(mode, record_video=False, sample_path=None, template_id=1, step_logs=Fa
                 evidence["persisted_chain"]["sandbox_state"] = box["state"]
                 evidence["persisted_chain"]["cleanup_status"] = box["cleanup_status"]
         client.close()
-        dest = "browser-deployment-check-types.json" if check_types else "browser-deployment-step-logs.json" if step_logs else (
+        dest = "browser-acceptance-evidence.json" if acceptance_evidence else "browser-deployment-check-types.json" if check_types else "browser-deployment-step-logs.json" if step_logs else (
             "browser-empty-native-delivery.json" if "project_id" in sample else ("browser-validation.json" if native else "browser-docker.json"))
         (EVIDENCE / dest).write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
     assert evidence.get("cleanup") == "SUCCEEDED"
@@ -433,7 +498,12 @@ if __name__ == "__main__":
     parser.add_argument("--template", type=int, default=1)
     parser.add_argument("--verify-step-logs", action="store_true", help="Read live and historical logs in the prepared local project")
     parser.add_argument("--verify-check-types", action="store_true", help="Verify required and optional checks in the local native sample")
+    parser.add_argument("--verify-acceptance-evidence", action="store_true", help="Attach an actual Guest browser capture and verify signing and archival")
     arguments = parser.parse_args()
-    if arguments.verify_check_types and (arguments.mode != "native" or arguments.sample or arguments.verify_step_logs):
-        parser.error("--verify-check-types expects the prepared local native sample")
-    main(arguments.mode, arguments.record_video, arguments.sample, arguments.template, arguments.verify_step_logs, arguments.verify_check_types)
+    if (arguments.verify_check_types or arguments.verify_acceptance_evidence) and (
+        arguments.mode != "native" or arguments.sample or arguments.verify_step_logs or
+        (arguments.verify_check_types and arguments.verify_acceptance_evidence)
+    ):
+        parser.error("Use one verification mode with the prepared local native sample")
+    main(arguments.mode, arguments.record_video, arguments.sample, arguments.template, arguments.verify_step_logs,
+         arguments.verify_check_types, arguments.verify_acceptance_evidence)

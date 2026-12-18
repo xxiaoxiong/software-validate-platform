@@ -10,8 +10,8 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = os.environ.get("VVP_V2_BASE", "http://127.0.0.1:8088")
-DEST = ROOT / "artifacts/v2/screenshots/after"
-EVIDENCE = ROOT / "artifacts/v2/test-evidence"
+DEST = Path(os.environ.get("VVP_V2_SCREENSHOTS", ROOT / "artifacts/v2/screenshots/after")).resolve()
+EVIDENCE = Path(os.environ.get("VVP_V2_EVIDENCE", ROOT / "artifacts/v2/test-evidence")).resolve()
 PROJECT = int(os.environ.get("VVP_V2_READ_PROJECT", "1"))
 VIEWS = [
     ("dashboard", "总览"), ("wizard", "验证任务"), ("environments", "客户环境"),
@@ -51,8 +51,9 @@ def run():
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     result = {"checks": {}, "images": [], "errors": []}
     with sync_playwright() as automation:
-        browser = automation.chromium.launch(channel=os.environ.get("VVP_BROWSER", "chrome"))
-        result["chrome"] = browser.version
+        channel = os.environ.get("VVP_BROWSER", "chrome")
+        browser = automation.chromium.launch(channel=channel)
+        result["browser"] = {"channel": channel, "version": browser.version}
         for width, height in [(1280, 720), (1440, 900), (1920, 1080)]:
             size = f"{width}x{height}"
             page = browser.new_page(viewport={"width": width, "height": height}, accept_downloads=True)

@@ -24,7 +24,7 @@
 |R1-05|IN_PROGRESS|真实详情、刷新与换项目已验证；深链接与权限覆盖未穷举|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
 |R1-06|IN_PROGRESS|安全 GET 重试、取消、响应规范化，部署 REST 事件追赶；旧 SSE 接口迁移未全验|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
 |R1-07|PASS|真实 Chrome 验证登录失败反馈、空项目准备和账号自助修改密码。当前密码服务端核对，确认不一致时保留表单，成功后返回登录且旧密码拒绝。校验响应去除输入值|[空库准备](../../artifacts/v2/test-evidence/browser-initial-setup.json) · [密码实测](../../artifacts/v2/test-evidence/browser-password-change.json)|
-|R1-08|IN_PROGRESS|vue-tsc、Ruff、Chrome 键盘、十组颜色及三分辨率 125% 等效布局已通过。逐表单可访问性和人工评审待补|[browser-visual-density.json](../../artifacts/v2/test-evidence/browser-visual-density.json)|
+|R1-08|IN_PROGRESS|vue-tsc、Ruff、Chrome 与 Edge 键盘、十组颜色及三分辨率 125% 等效布局已通过。逐表单可访问性和人工评审待补|[Chrome](../../artifacts/v2/test-evidence/browser-visual-density.json) · [Edge](../../artifacts/v2/test-evidence/edge/browser-visual-density.json)|
 
 ## R2
 
@@ -41,7 +41,7 @@
 |R2-09|IN_PROGRESS|保留制品分析，未知二进制只保留元数据；OCI 多架构页面需专项测试|[browser-transfer.json](../../artifacts/v2/test-evidence/browser-transfer.json)|
 |R2-10|IN_PROGRESS|可视化规则与高级 JSON，仍需全比较器、导出与版本差异复测|—|
 |R2-11|IN_PROGRESS|实际通过浏览器发布、修订与保留配方。执行身份、secret 引用和全离线配置待补|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
-|R2-12|IN_PROGRESS|已建立不可变清单与操作端，部署签验需完成实际闭环|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
+|R2-12|PASS|发布固定清单记载必测、选测、操作、预期和证据要求。实际部署使用该版本，直接接口拒绝缺必测证据和无理由跳过选测，完整清单通过签验|[浏览器签验](../../artifacts/v2/test-evidence/browser-acceptance-evidence.json)|
 |R2-13|PASS|Chrome 实测按客户或主机、产品、阶段、状态和日期组合筛选，历史失败版不覆盖当前报告状态。打开详情返回、刷新和真实分页均恢复条件；任务服务器端保存并支持重新登录继续|[筛选与分页](../../artifacts/v2/test-evidence/browser-validation-filters.json) · [任务恢复](../../artifacts/v2/test-evidence/browser-task-continuity.json)|
 |R2-14|IN_PROGRESS|快照入口与发布选择已实测，支持按项目搜索旧客户快照、按产品版本筛选与分页制品及历史任务恢复。所有阻断与候选提示仍需扩测|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json) · [browser-binding.json](../../artifacts/v2/test-evidence/browser-binding.json)|
 |R2-15|IN_PROGRESS|保留真实预检结果，视觉优先级与全部判定分支待复查|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
@@ -49,8 +49,8 @@
 |R2-17|IN_PROGRESS|实际创建、事务存 job ID、刷新恢复以及任务中心已测；多种异常和重试待补|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R2-18|IN_PROGRESS|真实 Docker 任务执行中已显示完成步骤和可复制的脱敏日志。历史失败退出码、跨项目读取拒绝及 15 个步骤事件实测通过。长单步命令的连续标准输出仍待扩展|[部署诊断](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json)|
 |R2-19|IN_PROGRESS|Chrome 在同一 Docker Guest 只重跑检查，保留原部署任务和步骤并切换两轮。原生 Guest 的 5 项必需、1 项可选均实际运行，工作区显示发布配方的检查要求。已清理 Guest 的按钮不可用，API 返回 409。跳过与采集错误的完整浏览器组合仍待扩测|[部署诊断](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json) · [检查要求](../../artifacts/v2/test-evidence/browser-deployment-check-types.json)|
-|R2-20|IN_PROGRESS|实测预览读写与刷新，签验流程接入固定清单；以最新原生脚本为准|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
-|R2-21|IN_PROGRESS|报告详情、阶段、差异、下载摘要。新任务报告生成与签验需完整复测|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
+|R2-20|PASS|由部署进入受控预览，真实写入刷新后保留。Chrome 截图上传至项目制品库，在当前任务按编号和摘要关联。必测门禁、选测原因和签验后凭证下载均通过|[签验证据](../../artifacts/v2/test-evidence/browser-acceptance-evidence.json)|
+|R2-21|PASS|五阶段、差异、未验证范围和任务绑定均可追溯。实际签验报告的四版 HTML 逐字节核对，新版 Chrome 离线生成四页 A4，旧版摘要保持|[报告页面](../../artifacts/v2/test-evidence/browser-evidence-views.json) · [归档与打印](../../artifacts/v2/test-evidence/browser-acceptance-archive/result.json)|
 |R2-22|IN_PROGRESS|Chrome 更换快照、制品、配方和契约后生成新尝试，保留原计划，直接 API 拒绝旧尝试和错误资产绑定。尚缺全并发回归|[browser-binding.json](../../artifacts/v2/test-evidence/browser-binding.json)|
 |R2-23|IN_PROGRESS|沙箱列表、搜索及真实创建经过浏览器验证，列表资源和任务信息未全|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
 |R2-24|PASS|沙箱独立路由、六个工作区、任务与操作记录；独立 KVM 由 Chrome 实际创建、连续停止/启动两次、重置和删除，刷新保留文件标签|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
@@ -79,7 +79,7 @@
 |R3-08|IN_PROGRESS|Chrome 实测四角色与全局角色上限。独立栈覆盖实际跨项目制品、票据、角色操作组合和成员撤销。旧 API 全量迁移待完成|[Chrome](../../artifacts/v2/test-evidence/browser-admin.json) · [对象权限](../../artifacts/v2/test-evidence/project-policy-matrix.json)|
 |R3-09|IN_PROGRESS|Chrome 已使用用途、用户、项目、对象及 Guest 文件路径绑定的单次下载和 SSE 票据。实际到期、撤销、重放和用途不符均拒绝，断网后按序补取事件。WebSocket 一次性票据与受控预览分别验证。完整生产 CSP 与凭据专项待复核|[下载与 SSE](../../artifacts/v2/test-evidence/browser-read-tickets.json) · [终端](../../artifacts/v2/test-evidence/browser-guest.json) · [预览](../../artifacts/v2/test-evidence/preview-expiry.json)|
 |R3-10|PASS|真实原生与 Docker 样例分别绑定不同的固定清单版本，集成测试核对未绑定的旧记录|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json) · [browser-docker.json](../../artifacts/v2/test-evidence/browser-docker.json) · [current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
-|R3-11|IN_PROGRESS|真实双样例分别完成两项必测并签验。证据要求、选测跳过及失败状态仍需扩大浏览器覆盖|[browser-docker.json](../../artifacts/v2/test-evidence/browser-docker.json)|
+|R3-11|PASS|实际原生运行 35 保留五项记录修订与独立签验审计。实测失败、证据缺失、补交截图、带理由跳过选测和通过签验，前后端门禁与四版归档均已核对|[浏览器](../../artifacts/v2/test-evidence/browser-acceptance-evidence.json) · [审计](../../artifacts/v2/test-evidence/browser-acceptance-audit.json)|
 |R3-12|IN_PROGRESS|报告需清单、签名、复核、摘要与检查一致。全状态覆盖待扩展|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 |R3-13|IN_PROGRESS|已覆盖漏测、伪造身份、诊断及旧绑定；镜像和跨项目专项待完善|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 

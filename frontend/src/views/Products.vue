@@ -14,7 +14,7 @@ import { formatTime } from '../app/presentation'
 const props = defineProps({ projectId: Number, projectRole: String, user: Object })
 const route = useRoute()
 const canEdit = computed(() => ['admin', 'engineer'].includes(props.user?.role) && ['admin', 'engineer'].includes(props.projectRole))
-const tab = ref('versions')
+const tab = ref(route.query.tab === 'artifacts' ? 'artifacts' : 'versions')
 const productFilter = ref('')
 const productDialog = ref(null)
 const versionDialog = ref(null)
