@@ -251,7 +251,8 @@ export const api = {
   duplicateTemplate: (projectId, id, name) =>
     post(`/projects/${projectId}/sandbox-templates/${id}/duplicate?name=${encodeURIComponent(name || '')}`, {}),
 
-  sandboxes: (projectId) => get(`/projects/${projectId}/sandboxes?page_size=50`),
+  sandboxes: (projectId, options = { page_size: 50 }, signal) =>
+    get(`/projects/${projectId}/sandboxes?${new URLSearchParams(options)}`, signal),
   sandbox: (projectId, id) => get(`/projects/${projectId}/sandboxes/${id}`),
   createSandbox: (projectId, body) => post(`/projects/${projectId}/sandboxes`, body),
   deleteSandbox: (projectId, id) => del(`/projects/${projectId}/sandboxes/${id}`),

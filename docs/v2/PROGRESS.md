@@ -52,7 +52,7 @@
 |R2-20|PASS|由部署进入受控预览，真实写入刷新后保留。Chrome 截图上传至项目制品库，在当前任务按编号和摘要关联。必测门禁、选测原因和签验后凭证下载均通过|[签验证据](../../artifacts/v2/test-evidence/browser-acceptance-evidence.json)|
 |R2-21|PASS|五阶段、差异、未验证范围和任务绑定均可追溯。实际签验报告的四版 HTML 逐字节核对，新版 Chrome 离线生成四页 A4，旧版摘要保持|[报告页面](../../artifacts/v2/test-evidence/browser-evidence-views.json) · [归档与打印](../../artifacts/v2/test-evidence/browser-acceptance-archive/result.json)|
 |R2-22|IN_PROGRESS|Chrome 更换快照、制品、配方和契约后生成新尝试，保留原计划，直接 API 拒绝旧尝试和错误资产绑定。尚缺全并发回归|[browser-binding.json](../../artifacts/v2/test-evidence/browser-binding.json)|
-|R2-23|IN_PROGRESS|沙箱列表、搜索及真实创建经过浏览器验证，列表资源和任务信息未全|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
+|R2-23|PASS|沙箱列表支持服务端搜索、运行状态和后端过滤及分页，显示系统、架构、资源、复现状态、有效期和绑定任务。Chrome 验证计划查找、无计划诊断创建、查看者菜单、真实启停和清理|[浏览器实测](../../artifacts/v2/test-evidence/browser-sandbox-inventory.json)|
 |R2-24|PASS|沙箱独立路由、六个工作区、任务与操作记录；独立 KVM 由 Chrome 实际创建、连续停止/启动两次、重置和删除，刷新保留文件标签|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
 |R2-25|IN_PROGRESS|xterm、PTY、Ctrl+C、切页关闭与真实 Guest 命令已测，全屏及跨浏览器交互未全覆盖|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
 |R2-26|IN_PROGRESS|Chrome 实测按目录路径导航，禁止访问时保留当前目录和传输目标。文件上传、活动复制及下载取消通过，5 GiB 重试摘要一致。大文件可以在制品页分片续传，Guest 直传续传仍待补|[目录导航](../../artifacts/v2/screenshots/after/1440x900/guest-directory-breadcrumbs.jpg) · [取消与重试](../../artifacts/v2/test-evidence/browser-transfer-cancellation.json)|

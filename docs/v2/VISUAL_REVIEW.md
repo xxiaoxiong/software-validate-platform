@@ -48,3 +48,5 @@ Rocky 实测模板中核对了单行 SELinux 控件和已选 RPM。沙箱页先�
 实测快照在 1280×720 可查看关键环境摘要和报告动作。事实页签显示各域数量，长 CPU 标志列表和采集时间可逐项展开。Chrome 与 Edge 的页面均核对了横向边界。[摘要](../../artifacts/v2/screenshots/snapshot-final/1280x720/snapshot-summary-chrome.jpg) · [来源](../../artifacts/v2/screenshots/snapshot-final/1440x900/snapshot-fact-source-msedge.jpg)
 
 真实契约的版本比较在 1280×720 同屏显示新增、移除和规则字段变更，新增和移除规则可展开完整内容。Escape 关闭比较窗并回到触发按钮。[版本差异](../../artifacts/v2/screenshots/after/1280x720/contract-version-differences.jpg)
+
+沙箱清单在 1280×720 同屏显示筛选、实际状态、资源、剩余时长及操作菜单。实际历史记录通过名称或编号查找，链接回到原验证尝试。[沙箱清单](../../artifacts/v2/screenshots/after/1280x720/sandbox-inventory-real.jpg)

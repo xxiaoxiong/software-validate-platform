@@ -6,6 +6,16 @@ export function formatTime(value, { includeSeconds = false } = {}) {
   return time && Number.isFinite(time.getTime()) ? (includeSeconds ? secondFormat : timeFormat).format(time) : '—'
 }
 
+export function remainingTime(value, now = Date.now()) {
+  if (!value) return '未设置'
+  const left = new Date(value).getTime() - now
+  if (!Number.isFinite(left)) return '未设置'
+  if (left <= 0) return '已过期'
+  const minutes = Math.ceil(left / 60000)
+  const hours = Math.floor(minutes / 60)
+  return hours ? `${hours} 小时 ${minutes % 60} 分` : `${minutes} 分钟`
+}
+
 const jobTypes = {
   'sandbox.create': '创建沙箱', 'sandbox.start': '启动沙箱', 'sandbox.stop': '停止沙箱',
   'sandbox.delete': '删除沙箱', 'sandbox.reset': '重置沙箱', 'sandbox.snapshot': '创建快照',

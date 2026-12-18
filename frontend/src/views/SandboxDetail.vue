@@ -2,7 +2,7 @@
 import { confirmAction } from "../app/confirm"
 import PageHeader from "../components/ui/PageHeader.vue"
 import StatusBadge from '../components/ui/StatusBadge.vue'
-import { errorMessage, formatTime, jobLabel, jobStage } from '../app/presentation'
+import { errorMessage, formatTime, jobLabel, jobStage, remainingTime } from '../app/presentation'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, downloadGuestFile, waitJob } from '../api'
 import { useRoute, useRouter } from 'vue-router'
@@ -158,15 +158,7 @@ const nodeName = computed(() => {
 const cpu = computed(() => (sandbox.value && sandbox.value.cpu_config) || {})
 const res = computed(() => (sandbox.value && sandbox.value.resources) || {})
 const repro = computed(() => (sandbox.value && sandbox.value.detail && sandbox.value.detail.reproduction) || null)
-const ttlLeft = computed(() => {
-  if (!sandbox.value || !sandbox.value.expires_at) return '未设置'
-  const left = new Date(sandbox.value.expires_at).getTime() - Date.now()
-  if (Number.isNaN(left)) return '未设置'
-  if (left <= 0) return '已过期'
-  const hours = Math.floor(left / 3600000)
-  const minutes = Math.floor((left % 3600000) / 60000)
-  return `${hours} 小时 ${minutes} 分`
-})
+const ttlLeft = computed(() => remainingTime(sandbox.value?.expires_at))
 const sandboxPreviews = computed(() => previews.value.filter((p) => p.sandbox_id === props.sandboxId))
 
 async function load() {

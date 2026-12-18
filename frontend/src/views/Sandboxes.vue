@@ -1,109 +1,273 @@
 <script setup>
-import PageHeader from "../components/ui/PageHeader.vue"
-import { computed, onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { Plus, RefreshCw } from '@lucide/vue'
+import PageHeader from '../components/ui/PageHeader.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import DataTable from '../components/ui/DataTable.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
-import { api } from '../api'
+import { api, waitJob } from '../api'
+import { confirmAction } from '../app/confirm'
+import { formatTime, jobLabel, remainingTime } from '../app/presentation'
 
 const props = defineProps({ projectId: Number, user: Object, projectRole: String })
-const mayManage = computed(() => ['admin', 'engineer'].includes(props.user?.role) && ['admin', 'engineer'].includes(props.projectRole))
-const search = ref('')
+const route = useRoute()
+const router = useRouter()
+const allow = roles => roles.includes(props.user?.role) && roles.includes(props.projectRole)
+const canCreate = computed(() => allow(['admin', 'engineer']))
+const canControl = computed(() => allow(['admin', 'engineer', 'delivery']))
+const query = computed(() => ({ q: String(route.query.q || ''), state: String(route.query.state || ''),
+  backend: String(route.query.backend || ''), page: Math.max(1, Number.parseInt(route.query.page, 10) || 1) }))
+const states = { CREATING: '创建中', RUNNING: '运行中', STOPPED: '已停止', ERROR: '错误', DELETING: '清理中', DELETED: '已删除' }
+const pageSize = 20
+
+const list = ref([])
+const total = ref(0)
+const loading = ref(false)
+const error = ref('')
+const filters = ref({ ...query.value })
+const clock = ref(Date.now())
 const createForm = ref(null)
+const createError = ref('')
+const optionsLoading = ref(false)
 const creating = ref(false)
-const lastJob = ref(null)
-const rows = ref([])
 const templates = ref([])
 const plans = ref([])
-const form = ref({ name: '', template_id: null, plan_id: '' })
-const error = ref('')
-const message = ref('')
-const shown = computed(() => {
-  const query = search.value.trim().toLowerCase()
-  return rows.value.filter(row => !query || [row.name, row.id, row.backend, row.state].some(value => String(value).toLowerCase().includes(query)))
+const planInput = ref('')
+const planLoading = ref(false)
+const form = ref({ name: '', template_id: null, plan_id: '', ttl_hours: 2, mode: 'diagnostic' })
+const task = ref(null)
+const operations = ref({})
+let listRequest
+let timer
+let disposed = false
+
+const activePlan = computed(() => plans.value.find(item => item.id === Number(form.value.plan_id)))
+const availableTemplates = computed(() => templates.value.filter(template =>
+  (template.backend !== 'tcg' || props.user?.role === 'admin') &&
+  (form.value.mode === 'diagnostic' || activePlan.value &&
+    (!activePlan.value.os_image_id || activePlan.value.os_image_id === template.os_image_id) &&
+    (!activePlan.value.plan?.backend || activePlan.value.plan.backend === template.backend))))
+const formReady = computed(() => availableTemplates.value.some(item => item.id === form.value.template_id) &&
+  Number.isInteger(form.value.ttl_hours) && form.value.ttl_hours >= 1 && form.value.ttl_hours <= 720 &&
+  (form.value.mode === 'diagnostic' || Boolean(activePlan.value)))
+watch(availableTemplates, choices => {
+  if (!choices.some(item => item.id === form.value.template_id)) form.value.template_id = choices[0]?.id || null
 })
 
 async function load() {
+  if (disposed) return
+  listRequest?.abort()
+  const request = new AbortController()
+  listRequest = request
+  loading.value = true
   error.value = ''
   try {
-    const data = await api.sandboxes(props.projectId)
-    rows.value = data.items || data
-    templates.value = await api.templates(props.projectId)
-    const planPage = await api.plans(props.projectId)
-    plans.value = Array.isArray(planPage) ? planPage : planPage.items
-    if (!form.value.template_id && templates.value.length) form.value.template_id = templates.value[0].id
-  } catch (e) {
-    error.value = e.message
+    const result = await api.sandboxes(props.projectId, { ...query.value, page_size: pageSize, summary: true }, request.signal)
+    if (listRequest === request) {
+      list.value = result.items
+      total.value = result.total
+      clock.value = Date.now()
+    }
+  } catch (failure) {
+    if (listRequest === request && !request.signal.aborted) error.value = failure.message
+  } finally {
+    if (listRequest === request) loading.value = false
+  }
+}
+
+function go(page = 1, values = filters.value) {
+  const q = values.q.trim()
+  return router.push({ query: { q: q || undefined, state: values.state || undefined, backend: values.backend || undefined,
+    page: page === 1 ? undefined : String(page) } })
+}
+
+async function openCreate() {
+  createError.value = ''
+  optionsLoading.value = true
+  createForm.value.showModal()
+  try {
+    const [loadedTemplates, loadedPlans] = await Promise.all([api.templates(props.projectId), api.plans(props.projectId)])
+    templates.value = loadedTemplates
+    const items = Array.isArray(loadedPlans) ? loadedPlans : loadedPlans.items
+    plans.value = items.filter(plan => plan.state === 'CONFIRMED')
+  } catch (failure) {
+    createError.value = failure.message
+  } finally {
+    optionsLoading.value = false
+  }
+}
+
+async function lookupPlan() {
+  if (!planInput.value || planLoading.value) return
+  planLoading.value = true
+  createError.value = ''
+  try {
+    const plan = await api.plan(props.projectId, Number(planInput.value))
+    if (plan.state !== 'CONFIRMED') throw new Error('该计划尚未确认。')
+    if (!plans.value.some(item => item.id === plan.id)) plans.value.unshift(plan)
+    form.value.plan_id = plan.id
+  } catch (failure) {
+    createError.value = failure.message
+  } finally {
+    planLoading.value = false
   }
 }
 
 async function create() {
-  if (creating.value || !form.value.template_id) return
-  error.value = ''
-  message.value = ''
+  if (creating.value || optionsLoading.value || !formReady.value) return
   creating.value = true
+  createError.value = ''
   try {
-    const body = { name: form.value.name || ('web-' + Date.now()), template_id: form.value.template_id, ttl_hours: 2 }
-    if (form.value.plan_id) body.plan_id = Number(form.value.plan_id)
-    const data = await api.createSandbox(props.projectId, body)
-    lastJob.value = data.job_id
-    message.value = '沙箱 #' + data.sandbox.id + ' 创建任务已提交。'
+    const fallback = form.value.mode === 'plan' ? '复现-' : '诊断-'
+    const body = { name: form.value.name || (fallback + Date.now()), template_id: form.value.template_id, ttl_hours: form.value.ttl_hours }
+    if (form.value.mode === 'plan') body.plan_id = activePlan.value.id
+    const result = await api.createSandbox(props.projectId, body)
+    task.value = { id: result.job_id, label: '创建沙箱', sandbox: result.sandbox.id }
     createForm.value.close()
+    form.value.name = ''
     await load()
   } catch (failure) {
-    error.value = failure.message
+    createError.value = failure.message
   } finally {
     creating.value = false
   }
 }
 
-onMounted(load)
+const actions = {
+  start: { allow: row => canControl.value && row.state === 'STOPPED', call: api.startSandbox },
+  stop: { allow: row => canControl.value && row.state === 'RUNNING', call: api.stopSandbox,
+    detail: '停止后沙箱内服务会中断，预览链接会失效。' },
+  reset: { allow: row => canCreate.value && ['RUNNING', 'STOPPED'].includes(row.state), call: api.resetSandbox,
+    detail: '重置会清除当前 Guest 的改动，并使用模板重新初始化。' },
+  delete: { allow: row => canCreate.value && ['RUNNING', 'STOPPED', 'ERROR'].includes(row.state), call: api.deleteSandbox,
+    detail: '删除会销毁该虚拟机及其磁盘和网络。' },
+}
+
+function availableActions(row) {
+  return row.cleanup_status === 'DONE' ? [] : Object.keys(actions).filter(key => actions[key].allow(row))
+}
+
+async function operate(row, key, menu) {
+  if (operations.value[row.id]) return
+  const action = actions[key]
+  const label = jobLabel('sandbox.' + key)
+  operations.value[row.id] = true
+  try {
+    if (action.detail && !await confirmAction(action.detail, { title: label, confirmLabel: label })) return
+    error.value = ''
+    const result = await action.call(props.projectId, row.id)
+    task.value = { id: result.job_id, label, sandbox: row.id }
+    menu.open = false
+    menu.querySelector('summary')?.focus()
+    const ended = await waitJob(result.job_id)
+    if (ended?.status !== 'SUCCEEDED') throw new Error(ended?.error?.message || '操作尚未成功结束，请查看任务详情。')
+  } catch (failure) {
+    if (failure.name !== 'AbortError') error.value = failure.message
+  } finally {
+    delete operations.value[row.id]
+    load()
+  }
+}
+
+watch(query, value => { filters.value = { ...value }; load() })
+onMounted(() => { load(); timer = setInterval(() => { clock.value = Date.now() }, 30000) })
+onBeforeUnmount(() => { disposed = true; listRequest?.abort(); clearInterval(timer) })
 </script>
 
 <template>
   <div>
-    <PageHeader title="沙箱与终端" description="管理验证虚拟机，进入独立沙箱工作区查看终端与预览。">
+    <PageHeader title="沙箱与终端" description="按项目查看验证沙箱、复现状态和任务。">
       <template #actions>
-        <button @click="load">刷新</button>
-        <button v-if="mayManage" class="primary" @click="createForm.showModal()">创建沙箱</button>
+        <button type="button" :disabled="loading" @click="load"><RefreshCw :size="15" />刷新</button>
+        <button v-if="canCreate" type="button" class="primary" @click="openCreate"><Plus :size="15" />创建沙箱</button>
       </template>
     </PageHeader>
-    <StatePanel v-if="error" kind="error" title="沙箱请求未完成" :detail="error" />
-    <div v-if="message" class="operation-summary" role="status">
-      <span>{{ message }}</span>
-      <RouterLink v-if="lastJob" :to="{ name: 'jobs', params: { projectId, jobId: lastJob } }">查看任务 #{{ lastJob }}</RouterLink>
+    <StatePanel v-if="error" kind="error" title="沙箱请求未完成" :detail="error"><button type="button" @click="load">重试</button></StatePanel>
+    <div v-if="task" class="operation-summary" role="status">
+      <span>{{ task.label }}已提交 · 沙箱 #{{ task.sandbox }}</span>
+      <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: task.id } }">查看任务 #{{ task.id }}</RouterLink>
     </div>
-    <section class="surface">
-      <div class="toolbar"><label for="sandbox-search">查找沙箱</label><input id="sandbox-search" v-model="search" placeholder="名称、ID、后端或状态" /></div>
-      <DataTable v-if="shown.length" label="沙箱列表">
-        <thead><tr><th scope="col">名称</th><th scope="col">运行态</th><th scope="col">复现态</th><th scope="col">后端</th><th scope="col">关联计划</th><th scope="col">有效期</th></tr></thead>
-        <tbody><tr v-for="row in shown" :key="row.id">
-          <td><RouterLink :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: row.id } }">{{ row.name }} <code>#{{ row.id }}</code></RouterLink></td>
-          <td><StatusBadge :status="row.state" /></td><td><StatusBadge :status="row.repro_status" /></td>
-          <td><code>{{ row.backend }}</code></td><td>{{ row.plan_id ? '#' + row.plan_id : '—' }}</td><td><time :datetime="row.expires_at">{{ row.expires_at ? new Date(row.expires_at).toLocaleString('zh-CN') : '—' }}</time></td>
+    <section class="surface" aria-label="沙箱管理">
+      <form class="toolbar" @submit.prevent="go()">
+        <label for="sandbox-search">查找沙箱</label><input id="sandbox-search" v-model="filters.q" maxlength="160" placeholder="名称或沙箱编号" />
+        <label for="sandbox-state">运行状态</label><select id="sandbox-state" v-model="filters.state">
+          <option value="">全部状态</option><option v-for="(label, state) in states" :key="state" :value="state">{{ label }}</option>
+        </select>
+        <label for="sandbox-backend">虚拟化后端</label><select id="sandbox-backend" v-model="filters.backend">
+          <option value="">全部后端</option><option value="kvm">KVM</option><option value="tcg">TCG</option>
+        </select>
+        <button type="submit">筛选</button><button type="button" class="text-button" @click="go(1, { q: '' })">清除筛选</button>
+      </form>
+      <StatePanel v-if="loading && !list.length" kind="loading" title="正在读取沙箱" />
+      <DataTable v-else-if="list.length" class="sandbox-table" label="沙箱列表" :aria-busy="loading">
+        <thead><tr><th scope="col">沙箱</th><th scope="col">环境</th><th scope="col">状态</th>
+          <th scope="col">绑定任务</th><th scope="col">配置资源</th><th scope="col">剩余有效期</th><th scope="col">操作</th></tr></thead>
+        <tbody><tr v-for="row in list" :key="row.id">
+          <th scope="row"><RouterLink :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: row.id } }">{{ row.name }} #{{ row.id }}</RouterLink></th>
+          <td>{{ row.os_description || row.image_name || '系统未实测' }}<small class="muted">{{ row.image_arch || '未知架构' }} · {{ row.backend.toUpperCase() }}</small></td>
+          <td><StatusBadge :status="row.state" /><small><StatusBadge :status="row.repro_status" /></small></td>
+          <td><RouterLink v-if="row.validation_task_id" :to="{ name: 'validation-task', params: { projectId, taskId: row.validation_task_id },
+            query: { attempt: row.validation_attempt_id } }">验证任务 #{{ row.validation_task_id }}</RouterLink>
+            <span v-else-if="row.plan_id">复现计划 #{{ row.plan_id }}</span>
+            <span v-else class="muted">未绑定计划</span>
+          </td>
+          <td v-if="row.resources?.vcpu">{{ row.resources.vcpu }} vCPU · {{ row.resources.memory_mb }} MiB <small class="muted">{{ row.resources.disk_gb }} GiB</small></td>
+          <td v-else>—</td>
+          <td><time :datetime="row.expires_at" :title="formatTime(row.expires_at)">{{ row.cleanup_status === 'DONE' ? '已回收' : remainingTime(row.expires_at, clock) }}</time></td>
+          <td>
+            <details v-if="availableActions(row).length" class="row-actions">
+              <summary>操作</summary>
+              <button v-for="key in availableActions(row)" :key="key" type="button" class="text-button"
+                :disabled="!!operations[row.id]" @click="operate(row, key, $event.currentTarget.closest('details'))">{{ jobLabel('sandbox.' + key) }}</button>
+            </details>
+            <span v-else class="muted">—</span>
+          </td>
         </tr></tbody>
       </DataTable>
-      <StatePanel v-else title="暂无匹配沙箱" detail="创建任务完成后，可进入沙箱详情。" />
+      <StatePanel v-else-if="!error" :title="query.q || query.state || query.backend ? '暂无匹配沙箱' : '暂无沙箱'" />
+      <nav v-if="total || query.page > 1" class="toolbar" aria-label="沙箱分页">
+        <span class="muted">共 {{ total }} 条 · 第 {{ query.page }} 页</span>
+        <button type="button" :disabled="loading || query.page <= 1" @click="go(query.page - 1, query)">上一页</button>
+        <button type="button" :disabled="loading || query.page * pageSize >= total" @click="go(query.page + 1, query)">下一页</button>
+      </nav>
     </section>
-    <dialog v-if="mayManage" ref="createForm" class="confirm-dialog" aria-labelledby="sandbox-create-title">
+    <dialog v-if="canCreate" ref="createForm" class="confirm-dialog" aria-labelledby="sandbox-create-title" @cancel.prevent="!creating && createForm.close()">
       <form class="dialog-form" @submit.prevent="create">
         <h2 id="sandbox-create-title">创建沙箱</h2>
-        <label for="sandbox-name">名称（可选）</label>
-        <input id="sandbox-name" v-model.trim="form.name" maxlength="160" autofocus />
+        <label for="sandbox-mode">创建用途</label>
+        <select id="sandbox-mode" v-model="form.mode" :disabled="optionsLoading"><option value="diagnostic">无计划诊断</option><option value="plan">按已确认计划复现</option></select>
+        <p v-if="form.mode === 'diagnostic'" class="muted">无计划沙箱用于诊断，复现结论保持未验证。</p>
+        <template v-else>
+          <label for="sandbox-plan">复现计划</label>
+          <select id="sandbox-plan" v-model="form.plan_id" required>
+            <option value="">选择已确认计划</option>
+            <option v-for="item in plans" :key="item.id" :value="item.id">已确认计划 #{{ item.id }}</option>
+          </select>
+          <div class="row"><input v-model.number="planInput" type="number" min="1" aria-label="计划编号" placeholder="查找已确认计划" />
+            <button type="button" :disabled="!planInput || planLoading" @click="lookupPlan">查找计划</button></div>
+        </template>
+        <label for="sandbox-name">名称（可选）</label><input id="sandbox-name" v-model.trim="form.name" maxlength="160" autofocus />
         <label for="sandbox-template">环境模板</label>
-        <select id="sandbox-template" v-model="form.template_id" required>
-          <option :value="null" disabled>选择模板</option>
-          <option v-for="item in templates" :key="item.id" :value="item.id">{{ item.name }} · {{ item.backend }} · {{ item.vcpu }}c / {{ item.memory_mb }} MiB</option>
+        <select id="sandbox-template" v-model="form.template_id" required :disabled="optionsLoading">
+          <option :value="null" disabled>{{ optionsLoading ? '正在加载模板' : '暂无匹配模板' }}</option>
+          <option v-for="item in availableTemplates" :key="item.id" :value="item.id">{{ item.name }} · {{ item.backend.toUpperCase() }} · {{ item.vcpu }} vCPU / {{ item.memory_mb }} MiB</option>
         </select>
-        <label for="sandbox-plan">复现计划</label>
-        <select id="sandbox-plan" v-model="form.plan_id">
-          <option value="">不绑定计划，仅用于诊断</option>
-          <option v-for="item in plans.filter(p => p.state === 'CONFIRMED')" :key="item.id" :value="item.id">已确认计划 #{{ item.id }}</option>
-        </select>
-        <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
-        <div class="dialog-actions"><button type="button" @click="createForm.close()">取消</button><button class="primary" :disabled="creating || !form.template_id">创建沙箱</button></div>
+        <label for="sandbox-ttl">有效期（小时）</label>
+        <input id="sandbox-ttl" v-model.number="form.ttl_hours" type="number" min="1" max="720" required />
+        <p v-if="createError" class="inline-error" role="alert">{{ createError }}</p>
+        <div class="dialog-actions"><button type="button" :disabled="creating" @click="createForm.close()">取消</button>
+          <button class="primary" :disabled="creating || optionsLoading || !formReady">创建沙箱</button></div>
       </form>
     </dialog>
   </div>
 </template>
+
+<style scoped>
+.sandbox-table :is(td, th) { overflow-wrap: anywhere; vertical-align: top; }
+.sandbox-table th[scope='row'] { min-width: 10rem; }
+.sandbox-table small { display: block; margin-top: var(--space-1); }
+.sandbox-table summary { cursor: pointer; }
+.row-actions { min-width: 5.75rem; }
+.row-actions button { display: block; margin-top: var(--space-1); }
+</style>

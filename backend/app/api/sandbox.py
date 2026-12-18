@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, or_, select
 from anyio import CancelScope
 from starlette.concurrency import run_in_threadpool
 
@@ -41,6 +41,8 @@ from app.models import (
     SandboxTemplate,
     TerminalSession,
     User,
+    ValidationAttempt,
+    ValidationTask,
     utcnow,
 )
 from app.sandbox.guest import check_guest_path, guest_directory_breadcrumbs
@@ -404,17 +406,44 @@ def list_sandboxes(
     session: DbSession,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    q: str = Query(default="", max_length=160),
+    state: str = Query(default="", max_length=32),
+    backend: str = Query(default="", pattern=r"^(kvm|tcg)?$"),
+    summary: bool = False,
 ) -> dict:
     ensure_project_access(session, user, project_id)
-    total = session.scalar(select(func.count(Sandbox.id)).where(Sandbox.project_id == project_id)) or 0
-    rows = session.scalars(
-        select(Sandbox)
-        .where(Sandbox.project_id == project_id)
-        .order_by(Sandbox.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    ).all()
-    return {"items": [sandbox_to_dict(s) for s in rows], "total": total, "page": page, "page_size": page_size}
+    filters = [Sandbox.project_id == project_id]
+    if state:
+        filters.append(Sandbox.state == state.upper())
+    if backend:
+        filters.append(Sandbox.backend == backend)
+    query = q.strip()
+    if query:
+        matches = [Sandbox.name.icontains(query, autoescape=True)]
+        number = query.removeprefix("#")
+        if re.fullmatch(r"[0-9]{1,10}", number) and 0 < int(number) <= 2**31 - 1:
+            matches.append(Sandbox.id == int(number))
+        filters.append(or_(*matches))
+    total = session.scalar(select(func.count(Sandbox.id)).where(*filters)) or 0
+    offset = (page - 1) * page_size
+    if summary:
+        stmt = (
+            select(Sandbox.id, Sandbox.name, Sandbox.state, Sandbox.repro_status, Sandbox.backend, Sandbox.plan_id,
+                   Sandbox.os_description, Sandbox.resources, Sandbox.cleanup_status, Sandbox.expires_at,
+                   OSImage.arch.label("image_arch"), OSImage.name.label("image_name"),
+                   ValidationTask.id.label("validation_task_id"),
+                   case((ValidationTask.id.is_not(None), ValidationAttempt.id)).label("validation_attempt_id"))
+            .select_from(Sandbox)
+            .outerjoin(SandboxTemplate, SandboxTemplate.id == Sandbox.template_id)
+            .outerjoin(OSImage, OSImage.id == SandboxTemplate.os_image_id)
+            .outerjoin(ValidationAttempt, ValidationAttempt.sandbox_id == Sandbox.id)
+            .outerjoin(ValidationTask, and_(ValidationTask.id == ValidationAttempt.task_id, ValidationTask.project_id == project_id))
+        )
+        items = [dict(row) for row in session.execute(stmt.where(*filters).order_by(Sandbox.id.desc()).offset(offset).limit(page_size)).mappings()]
+    else:
+        rows = session.scalars(select(Sandbox).where(*filters).order_by(Sandbox.id.desc()).offset(offset).limit(page_size))
+        items = [sandbox_to_dict(sandbox) for sandbox in rows]
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 @router.post("/projects/{project_id}/sandboxes", status_code=202)
