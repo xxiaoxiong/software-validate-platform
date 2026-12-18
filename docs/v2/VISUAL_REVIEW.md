@@ -50,3 +50,5 @@ Rocky 实测模板中核对了单行 SELinux 控件和已选 RPM。沙箱页先�
 真实契约的版本比较在 1280×720 同屏显示新增、移除和规则字段变更，新增和移除规则可展开完整内容。Escape 关闭比较窗并回到触发按钮。[版本差异](../../artifacts/v2/screenshots/after/1280x720/contract-version-differences.jpg)
 
 沙箱清单在 1280×720 同屏显示筛选、实际状态、资源、剩余时长及操作菜单。实际历史记录通过名称或编号查找，链接回到原验证尝试。[沙箱清单](../../artifacts/v2/screenshots/after/1280x720/sandbox-inventory-real.jpg)
+
+全屏终端保留会话、剪贴板和退出全屏操作，正文按 PTY 尺寸重新绘制。[Chrome](../../artifacts/v2/screenshots/after/1280x720/terminal-fullscreen-chrome.jpg) · [Edge](../../artifacts/v2/screenshots/after/1280x720/terminal-fullscreen-msedge.jpg)

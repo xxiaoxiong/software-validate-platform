@@ -86,8 +86,9 @@ a.readiness-item:hover { background: var(--panel-muted); }
 .guest-terminal { min-width: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); }
 .guest-terminal .state-panel { border: 0; margin-bottom: 0; }
 .xterm-host { background: var(--code-bg); min-width: 0; height: clamp(300px, 46vh, 630px); padding: 10px; }
-.guest-terminal:fullscreen { display: grid; grid-template-rows: auto minmax(0, 1fr); }
-.guest-terminal:fullscreen .xterm-host { height: 100%; }
+.guest-terminal:fullscreen { display: flex; flex-direction: column; }
+.guest-terminal:fullscreen .xterm-host { flex: 1; min-height: 0; height: auto; }
+.terminal-notice { margin: var(--space-2) var(--space-4); }
 @media (max-width: 1199px) {
   .validation-workspace { grid-template-columns: minmax(0, 1fr); }
   .task-context dl { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 12px; }

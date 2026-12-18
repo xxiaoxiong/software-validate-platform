@@ -20,6 +20,7 @@
 - PostgreSQL 验证任务和历史尝试、资产与摘要绑定、任务 ID 联合事务保存。报告按版本归档，验收人来自登录身份，必测项与签名固定。
 - 实际 Guest PTY、一次性终端票据、分块浏览器 SHA-256、分片续传、Guest 配置与多节点的同节点能力匹配。Chrome 完成文件上传与下载、独立源预览、连续两次停止与启动、重置和删除。[沙箱工作区实测](../../artifacts/v2/test-evidence/browser-guest.json)
 - 沙箱清单支持按名称、编号、运行状态和后端从服务端筛查。Chrome 验证历史沙箱回溯原任务、诊断创建、查看者菜单和真实 KVM 启停清理。[清单实测](../../artifacts/v2/test-evidence/browser-sandbox-inventory.json)
+- Chrome 和 Edge 在实际 Guest 核对了全屏后的 PTY 尺寸、中文粘贴、选区复制、ANSI 与 Ctrl+C。终端断开后可建立新会话，切页关闭会话。[终端实测](../../artifacts/v2/test-evidence/browser-terminal-controls.json)
 - 预览网关实测站内重定向、相对静态资源、真实上传与 WebSocket，页面刷新后读取到同一文件摘要。浏览器与 Guest 的 Cookie 隔离，撤销链接返回 403。依赖 Cookie 登录或固定根路径的应用需要独立授权的访问地址。[预览代理实测](../../artifacts/v2/test-evidence/browser-preview-routes.json)
 - Chrome 在不同 KVM Guest 对原生和 Docker 离线样例完成实机部署、应用验证、固定清单签验和报告下载。两份报告为 `PASS_IN_SCOPE`。同一原生部署的三个版次依次保留实际预览失败、只完成一项必测、完整签验，历史摘要逐一核对。另一原生样例失败后用相同制品的新配方重新部署，保留先前失败版本。[测试证据](TEST_EVIDENCE.md)
 - 验收可关联同项目制品。Chrome 从实际 Guest 取证，上传并关联截图，签验后重新下载核对摘要。报告和审计保留证据引用、操作者与选测跳过原因。第四版归档通过 Chrome A4 打印检查，前三版摘要保持。[签验实测](../../artifacts/v2/test-evidence/browser-acceptance-evidence.json) · [四版归档与打印](../../artifacts/v2/test-evidence/browser-acceptance-archive/result.json)

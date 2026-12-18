@@ -1,8 +1,8 @@
 <script setup>
-import { nextTick, onBeforeUnmount, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { Expand, TerminalSquare, X } from '@lucide/vue'
+import { Clipboard, Copy, Expand, Minimize, TerminalSquare, X } from '@lucide/vue'
 import '@xterm/xterm/css/xterm.css'
 import { api } from '../../api'
 import StatePanel from '../ui/StatePanel.vue'
@@ -12,6 +12,10 @@ const host = ref(null)
 const workspace = ref(null)
 const state = ref('closed')
 const error = ref('')
+const notice = ref('')
+const selected = ref(false)
+const fullscreen = ref(false)
+const clipboardAvailable = Boolean(navigator.clipboard)
 let terminal
 let socket
 let observer
@@ -29,15 +33,18 @@ function releaseUi() {
   }
   terminal?.dispose()
   terminal = null
+  selected.value = false
 }
 
 function close() {
   requestId++
   releaseUi()
+  if (workspace.value && document.fullscreenElement === workspace.value) document.exitFullscreen().catch(() => {})
   const id = sessionId
   sessionId = undefined
   if (id) api.closeTerminal(props.projectId, id).catch(() => {})
   state.value = 'closed'
+  notice.value = ''
 }
 
 async function open() {
@@ -62,6 +69,7 @@ async function open() {
     const fit = new FitAddon()
     terminal.loadAddon(fit)
     terminal.open(host.value)
+    terminal.onSelectionChange(() => { selected.value = Boolean(terminal?.hasSelection()) })
     const wsScheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const url = wsScheme + '//' + location.host + '/api/v1/ws/terminal/' + encodeURIComponent(session.id)
     const connection = new WebSocket(url, [session.protocol, 'ticket.' + session.ticket])
@@ -102,7 +110,7 @@ async function open() {
       if (current !== requestId) return
       if (state.value === 'connecting') error.value = '无法连接 Guest 终端，请检查沙箱状态和权限。'
       state.value = 'disconnected'
-      terminal?.write('\r\n[连接已关闭，可重新连接]\r\n')
+      terminal?.write('\r\n[连接已关闭，重新连接会建立新的会话]\r\n')
       observer?.disconnect()
     }
     observer = new ResizeObserver(resize)
@@ -116,14 +124,52 @@ async function open() {
 
 async function toggleFullscreen() {
   try {
-    if (document.fullscreenElement) await document.exitFullscreen()
+    error.value = ''
+    if (document.fullscreenElement === workspace.value) await document.exitFullscreen()
     else await workspace.value.requestFullscreen()
+    terminal?.focus()
   } catch {
     error.value = '浏览器未授予全屏权限。'
   }
 }
 
-onBeforeUnmount(close)
+function updateFullscreen() {
+  fullscreen.value = Boolean(workspace.value && document.fullscreenElement === workspace.value)
+}
+
+async function copySelection() {
+  const value = terminal?.getSelection()
+  if (!value) return
+  error.value = ''
+  try {
+    await navigator.clipboard.writeText(value)
+    notice.value = '已复制选区。'
+  } catch {
+    error.value = '浏览器未授予剪贴板写入权限。'
+  }
+}
+
+async function pasteFromClipboard() {
+  const active = terminal
+  if (!active || state.value !== 'open') return
+  error.value = ''
+  notice.value = ''
+  try {
+    const text = await navigator.clipboard.readText()
+    if (terminal !== active || state.value !== 'open') return
+    active.focus()
+    active.paste(text)
+  } catch {
+    error.value = '浏览器未授予剪贴板读取权限。'
+  }
+}
+
+watch(() => props.enabled, enabled => { if (!enabled) close() })
+onMounted(() => document.addEventListener('fullscreenchange', updateFullscreen))
+onBeforeUnmount(() => {
+  document.removeEventListener('fullscreenchange', updateFullscreen)
+  close()
+})
 </script>
 
 <template>
@@ -136,9 +182,15 @@ onBeforeUnmount(close)
         {{ state === 'disconnected' ? '重新连接' : '连接终端' }}
       </button>
       <button v-else type="button" @click="close"><X :size="15" />关闭会话</button>
-      <button v-if="state === 'open'" type="button" @click="toggleFullscreen"><Expand :size="15" />全屏</button>
+      <button v-if="state === 'open' || state === 'disconnected'" type="button"
+        :disabled="!selected || !clipboardAvailable" @click="copySelection"><Copy :size="15" />复制选区</button>
+      <button v-if="state === 'open'" type="button" :disabled="!clipboardAvailable" @click="pasteFromClipboard"><Clipboard :size="15" />粘贴</button>
+      <button v-if="state === 'open' || fullscreen" type="button" @click="toggleFullscreen">
+        <component :is="fullscreen ? Minimize : Expand" :size="15" />{{ fullscreen ? '退出全屏' : '全屏' }}
+      </button>
     </div>
     <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+    <p v-if="notice" class="terminal-notice muted" role="status">{{ notice }}</p>
     <div v-if="state !== 'closed'" ref="host" class="xterm-host" aria-label="交互式 Guest 终端"></div>
     <StatePanel v-else title="等待连接" :detail="enabled ? '连接后可交互执行 Guest 命令。' : '需具备研发权限且沙箱处于运行状态。'" />
   </section>

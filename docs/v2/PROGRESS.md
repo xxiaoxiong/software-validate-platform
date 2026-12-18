@@ -54,7 +54,7 @@
 |R2-22|IN_PROGRESS|Chrome 更换快照、制品、配方和契约后生成新尝试，保留原计划，直接 API 拒绝旧尝试和错误资产绑定。尚缺全并发回归|[browser-binding.json](../../artifacts/v2/test-evidence/browser-binding.json)|
 |R2-23|PASS|沙箱列表支持服务端搜索、运行状态和后端过滤及分页，显示系统、架构、资源、复现状态、有效期和绑定任务。Chrome 验证计划查找、无计划诊断创建、查看者菜单、真实启停和清理|[浏览器实测](../../artifacts/v2/test-evidence/browser-sandbox-inventory.json)|
 |R2-24|PASS|沙箱独立路由、六个工作区、任务与操作记录；独立 KVM 由 Chrome 实际创建、连续停止/启动两次、重置和删除，刷新保留文件标签|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
-|R2-25|IN_PROGRESS|xterm、PTY、Ctrl+C、切页关闭与真实 Guest 命令已测，全屏及跨浏览器交互未全覆盖|[browser-guest.json](../../artifacts/v2/test-evidence/browser-guest.json)|
+|R2-25|PASS|Chrome 与 Edge 真实测试 UTF-8 粘贴、选区复制、ANSI、Ctrl+C、全屏 PTY 尺寸变化、断线后新会话和切页释放。既有 xterm 及服务器票据真实回归保持|[双浏览器实测](../../artifacts/v2/test-evidence/browser-terminal-controls.json) · [原有 Guest 流程](../../artifacts/v2/test-evidence/browser-guest.json)|
 |R2-26|IN_PROGRESS|Chrome 实测按目录路径导航，禁止访问时保留当前目录和传输目标。文件上传、活动复制及下载取消通过，5 GiB 重试摘要一致。大文件可以在制品页分片续传，Guest 直传续传仍待补|[目录导航](../../artifacts/v2/screenshots/after/1440x900/guest-directory-breadcrumbs.jpg) · [取消与重试](../../artifacts/v2/test-evidence/browser-transfer-cancellation.json)|
 |R2-27|IN_PROGRESS|Chrome 实测独立源的站内重定向、相对 CSS/JS、真实上传、WebSocket 摘要通知与刷新持久化。双向 Cookie 剥离边界已在工作台可见。独立授权源的 Cookie 登录待正式应用验证|[路由、上传与 WebSocket](../../artifacts/v2/test-evidence/browser-preview-routes.json) · [业务样例](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R2-28|PASS|真实部署列表筛选、历史分页和刷新通过。部署详情分为步骤与日志、检查、漂移、验收与事件，并与向导共用操作组件。Chrome 复核失败定位、任务和沙箱关联、事件及签验、页面返回与筛选恢复|[部署详情实测](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json) · [分页与签验](../../artifacts/v2/test-evidence/browser-dashboard-states.json)|
