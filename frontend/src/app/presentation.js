@@ -8,6 +8,9 @@ export function artifactArchitectures(artifact) {
   return architecture ? [architecture] : []
 }
 
+export const validationPhaseLabel = { assets: '准备资产', precheck: '预检', plan: '复现计划', sandbox: '沙箱',
+  deployment: '部署', acceptance: '验收', report: '报告' }
+
 export function formatTime(value, { includeSeconds = false } = {}) {
   const time = value ? new Date(value) : null
   return time && Number.isFinite(time.getTime()) ? (includeSeconds ? secondFormat : timeFormat).format(time) : '—'

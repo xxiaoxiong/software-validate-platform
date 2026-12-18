@@ -36,7 +36,7 @@
 |R2-04|PASS|客户、主机和全部快照可搜索，真实后端分页及返回条件保持。Chrome 下载并核对两种架构的本地发行版，在断网 Linux 容器执行下载的 AMD64 文件，实际采集结果经界面入库。缺发行文件返回不可用|[采集器与真实搜索](../../artifacts/v2/test-evidence/browser-collector-release.json) · [空文件回归](../../artifacts/v2/test-evidence/environment-workspace-ci.log)|
 |R2-05|PASS|快照及主机档案共用七类关键环境摘要、九域事实、采集状态、来源和时间。敏感标记值在事实表中隐藏。Chrome 与 Edge 核对下载原始 JSON 的摘要、一次性票据、跨项目拒绝及审计|[浏览器实测](../../artifacts/v2/test-evidence/browser-snapshot-detail.json)|
 |R2-06|PASS|Chrome 在真实跨架构与重复采集中核对架构变化、已实测的一致值和两侧无实测值的未知项。默认展示变化、未知与关键事实，可按领域、影响和采集状态筛选并展开两侧证据|[差异复测](../../artifacts/v2/test-evidence/browser-snapshot-diff.json)|
-|R2-07|IN_PROGRESS|产品可搜索，独立详情、版本切换和用途栏目；历史、架构与状态覆盖未全|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
+|R2-07|PASS|产品清单展示真实版本数、最近版本、已识别架构、部署方式和验证阶段。Chrome 编辑产品、切换版本及刷新后回查历史。旧版本关联真实独立部署与报告，固定尝试详情保留原始资产绑定，错误任务访问返回 404|[产品工作区](../../artifacts/v2/test-evidence/browser-product-history.json)|
 |R2-08|IN_PROGRESS|暂停、选择文件、SHA-256 校验与分片续传实测。尚缺完整拖放和失效分支|[browser-transfer.json](../../artifacts/v2/test-evidence/browser-transfer.json)|
 |R2-09|PASS|制品详情区分架构、格式、依赖、风险与详细证据。Chrome 上传真实双架构采集器 OCI 归档，内置架构项基于实采 AMD64 和 ARM64 均通过。损坏 OCI 配置摘要使分析与架构预检保持 UNVERIFIED。未知二进制只保留元数据|[多架构实测](../../artifacts/v2/test-evidence/browser-oci-analysis.json) · [未知二进制](../../artifacts/v2/test-evidence/browser-transfer.json)|
 |R2-10|PASS|可视化编辑按事实域提供字典字段、单位和比较方式；Chrome 完成发布、JSON 下载和导入、三类版本差异核对。实采快照验证全部 21 个比较器及布尔类型错误、未测版本和条件行为，历史发布摘要保持|[完整实测](../../artifacts/v2/test-evidence/browser-contract-versions.json)|

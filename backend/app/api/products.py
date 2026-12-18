@@ -18,6 +18,7 @@ from app.execution.checks import CHECK_TYPES
 from app.execution.recipe_inputs import recipe_asset_entries, recipe_step_credentials
 from app.models import Artifact, DeploymentRecipe, Product, ProductVersion, UploadSession
 from app.product.analysis import analyze_file, normalize_arch
+from app.product.history import product_version_summaries, version_history
 from app.storage.local import safe_filename, storage
 from app.storage.uploads import remove_staging
 
@@ -93,8 +94,11 @@ def _infer_kind(filename: str) -> str:
 def list_products(project_id: int, user: CurrentUser, session: DbSession) -> list[dict]:
     ensure_project_access(session, user, project_id)
     rows = session.scalars(select(Product).where(Product.project_id == project_id).order_by(Product.id)).all()
+    summaries = product_version_summaries(session, project_id, [product.id for product in rows])
     return [
-        {"id": p.id, "name": p.name, "description": p.description, "created_at": p.created_at.isoformat()}
+        {"id": p.id, "name": p.name, "description": p.description, "created_at": p.created_at.isoformat(),
+         **summaries.get(p.id, {"version_count": 0, "latest_version": None, "architectures": [],
+                                "deployment_modes": [], "validation_status": "UNVERIFIED", "validation_phase": None})}
         for p in rows
     ]
 
@@ -106,6 +110,22 @@ def create_product(project_id: int, payload: ProductCreate, user: CurrentUser, s
     session.add(product)
     session.flush()
     record_audit(session, action="product.create", user=user, project_id=project_id, object_type="product", object_id=product.id)
+    session.commit()
+    return {"id": product.id, "name": product.name, "description": product.description}
+
+
+@router.put("/projects/{project_id}/products/{product_id}")
+def edit_product(project_id: int, product_id: int, payload: ProductCreate, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    product = session.get(Product, product_id)
+    if product is None or product.project_id != project_id:
+        raise ApiError("NOT_FOUND", "产品不存在", status_code=404)
+    name = payload.name.strip()
+    if not name:
+        raise ApiError("INVALID_PRODUCT", "请输入产品名称", status_code=422)
+    product.name = name
+    product.description = payload.description.strip()
+    record_audit(session, action="product.update", user=user, project_id=project_id, object_type="product", object_id=product.id)
     session.commit()
     return {"id": product.id, "name": product.name, "description": product.description}
 
@@ -149,6 +169,24 @@ def create_version(project_id: int, product_id: int, payload: VersionCreate, use
     record_audit(session, action="product.version_create", user=user, project_id=project_id, object_type="product_version", object_id=version.id)
     session.commit()
     return {"id": version.id, "product_id": product_id, "version": version.version}
+
+
+@router.get("/projects/{project_id}/products/{product_id}/versions/{version_id}/validation-history")
+def product_validation_history(project_id: int, product_id: int, version_id: int, user: CurrentUser, session: DbSession,
+                               page: int = Query(1, ge=1)) -> dict:
+    ensure_project_access(session, user, project_id)
+    version = session.scalar(select(ProductVersion.id).join(Product).where(
+        ProductVersion.id == version_id, Product.id == product_id, Product.project_id == project_id,
+    ))
+    if version is None:
+        raise ApiError("NOT_FOUND", "产品版本不存在", status_code=404)
+    history = version_history(project_id, [version_id])
+    size = 20
+    total = session.scalar(select(func.count()).select_from(history)) or 0
+    records = session.execute(select(history).order_by(history.c.created_at.desc(), history.c.record_id.desc(), history.c.source)
+                              .offset((page - 1) * size).limit(size)).mappings().all()
+    return {"items": [{**row, "created_at": row["created_at"].isoformat()} for row in records],
+            "total": total, "page": page, "page_size": size}
 
 
 # --- 上传会话 --------------------------------------------------------------

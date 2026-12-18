@@ -163,6 +163,7 @@ export const api = {
   validationTasks: (projectId, filters = {}) =>
     get(`/projects/${projectId}/validation-tasks?${new URLSearchParams(filters)}`),
   validationTask: (projectId, id) => get(`/projects/${projectId}/validation-tasks/${id}`),
+  validationAttempt: (projectId, taskId, attemptId, signal) => get(`/projects/${projectId}/validation-tasks/${taskId}/attempts/${attemptId}`, signal),
   createValidationTask: (projectId, body) => post(`/projects/${projectId}/validation-tasks`, body),
   createValidationAttempt: (projectId, id, body) => post(`/projects/${projectId}/validation-tasks/${id}/attempts`, body),
   members: (projectId) => get(`/projects/${projectId}/members`),
@@ -207,9 +208,12 @@ export const api = {
 
   products: (projectId) => get(`/projects/${projectId}/products`),
   createProduct: (projectId, body) => post(`/projects/${projectId}/products`, body),
+  editProduct: (projectId, id, body) => request(`/projects/${projectId}/products/${id}`, { method: 'PUT', body }),
   product: (projectId, id, { includeArtifacts = true } = {}) =>
     get(`/projects/${projectId}/products/${id}${includeArtifacts ? '' : '?include_artifacts=false'}`),
   createVersion: (projectId, productId, body) => post(`/projects/${projectId}/products/${productId}/versions`, body),
+  productValidationHistory: (projectId, productId, versionId, page, signal) =>
+    get(`/projects/${projectId}/products/${productId}/versions/${versionId}/validation-history?page=${page}`, signal),
   uploadArtifact,
   artifacts: (projectId, { versionId, page = 1, page_size = 20, q = '' } = {}, signal) => {
     const query = new URLSearchParams({ page, page_size })

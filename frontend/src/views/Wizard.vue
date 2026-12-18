@@ -1114,7 +1114,7 @@ onMounted(async () => {
         <details v-if="task?.attempts.length" class="validation-history" :open="Boolean(route.query.attempt)">
           <summary>尝试历史（{{ task.attempts.length }}）</summary>
           <ul><li v-for="row in task.attempts" :key="row.id" :aria-current="Number(route.query.attempt) === row.id ? 'true' : undefined">
-            <span>v{{ row.revision }} · {{ row.binding.version_name }}</span>
+            <RouterLink :to="{ name: 'validation-attempt-detail', params: { projectId, taskId, attemptId: row.id } }">v{{ row.revision }} · {{ row.binding.version_name }}</RouterLink>
             <RouterLink v-if="row.deployment_run_id" :to="{ name: 'deployment-detail', params: { projectId, runId: row.deployment_run_id } }">部署 #{{ row.deployment_run_id }}</RouterLink>
             <RouterLink v-if="row.report_id" :to="{ name: 'reports', params: { projectId }, query: { report: row.report_id } }">报告 #{{ row.report_id }}</RouterLink>
           </li></ul>

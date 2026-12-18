@@ -54,7 +54,7 @@ def _attempt_out(session: DbSession, attempt: ValidationAttempt) -> dict:
     deployment = session.get(DeploymentRun, attempt.deployment_run_id) if attempt.deployment_run_id else None
     jobs = [session.get(Job, key) for key in [attempt.sandbox_job_id, attempt.deployment_job_id] if key]
     report = session.scalar(select(Report).where(
-        Report.deployment_run_id == deployment.id
+        Report.deployment_run_id == deployment.id, Report.project_id == deployment.project_id,
     ).order_by(Report.version.desc()).limit(1)) if deployment else None
     return {
         "id": attempt.id, "revision": attempt.revision, "binding": attempt.binding,
@@ -163,6 +163,16 @@ def get_task(project_id: int, task_id: int, user: CurrentUser, session: DbSessio
     ).order_by(ValidationAttempt.revision.desc()).limit(50))]
     current = next((attempt for attempt in history if attempt["revision"] == task.revision), None)
     return {**_task_out(task), "current_attempt": current, "attempts": history}
+
+
+@router.get("/projects/{project_id}/validation-tasks/{task_id}/attempts/{attempt_id}")
+def get_attempt(project_id: int, task_id: int, attempt_id: int, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id)
+    task = _task(session, project_id, task_id)
+    attempt = session.scalar(select(ValidationAttempt).where(ValidationAttempt.id == attempt_id, ValidationAttempt.task_id == task.id))
+    if attempt is None:
+        raise ApiError("NOT_FOUND", "验证尝试不存在", status_code=404)
+    return {"task": _task_out(task), "attempt": _attempt_out(session, attempt)}
 
 
 @router.post("/projects/{project_id}/validation-tasks/{task_id}/attempts", status_code=201)

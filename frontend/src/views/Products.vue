@@ -1,8 +1,8 @@
 <script setup>
 import PageHeader from "../components/ui/PageHeader.vue"
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, downloadArtifact, downloadContractRules } from '../api'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Plus, RefreshCw } from '@lucide/vue'
 import ContractEditor from '../components/domain/ContractEditor.vue'
 import ContractVersionDiff from '../components/domain/ContractVersionDiff.vue'
@@ -10,13 +10,19 @@ import { confirmAction } from '../app/confirm'
 import ChecklistEditor from '../components/domain/ChecklistEditor.vue'
 import RecipeEditor from '../components/domain/RecipeEditor.vue'
 import ArtifactAnalysis from '../components/domain/ArtifactAnalysis.vue'
+import ProductValidationHistory from '../components/domain/ProductValidationHistory.vue'
+import DataTable from '../components/ui/DataTable.vue'
+import StatePanel from '../components/ui/StatePanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
-import { artifactArchitectures, formatTime } from '../app/presentation'
+import { artifactArchitectures, formatTime, validationPhaseLabel } from '../app/presentation'
 
 const props = defineProps({ projectId: Number, projectRole: String, user: Object })
 const route = useRoute()
+const router = useRouter()
+const tabs = [{ id: 'versions', label: '产品版本' }, { id: 'artifacts', label: '制品' }, { id: 'contracts', label: '部署契约' }, { id: 'recipes', label: '部署配方' },
+  { id: 'acceptance', label: '人工验收清单' }, { id: 'history', label: '历史验证' }]
 const canEdit = computed(() => ['admin', 'engineer'].includes(props.user?.role) && ['admin', 'engineer'].includes(props.projectRole))
-const tab = ref(route.query.tab === 'artifacts' ? 'artifacts' : 'versions')
+const tab = ref(tabFromRoute())
 const productFilter = ref('')
 const productDialog = ref(null)
 const versionDialog = ref(null)
@@ -31,7 +37,6 @@ async function onRecipeSaved(recipe) {
   message.value = '已发布配方 #' + recipe.id + ' · v' + recipe.version
   await loadRecipes()
 }
-const tabs = [{ id: 'versions', label: '产品版本' }, { id: 'artifacts', label: '制品' }, { id: 'contracts', label: '部署契约' }, { id: 'recipes', label: '部署配方' }, { id: 'acceptance', label: '人工验收清单' }]
 
 const KINDS = [
   'docker-archive',
@@ -48,7 +53,7 @@ const KINDS = [
 
 const products = ref([])
 const productsLoading = ref(false)
-const selectedProductId = ref('')
+const selectedProductId = computed(() => Number(route.params.productId) || 0)
 const filteredProducts = computed(() => {
   const query = productFilter.value.trim().toLowerCase()
   return products.value.filter(product => !query || [product.name, product.description, product.id]
@@ -63,7 +68,7 @@ const displayedArtifacts = computed(() => route.params.productId
   ? (versionArtifacts.value[activeVersionId.value] || [])
   : artifacts.value)
 
-const activeVersionId = ref('')
+const activeVersionId = ref(String(route.query.version || ''))
 const contracts = ref([])
 const contractsLoading = ref(false)
 let contractRequest = 0
@@ -71,6 +76,8 @@ const recipes = ref([])
 const recipesLoading = ref(false)
 
 const productForm = ref({ name: '', description: '' })
+const editingProduct = ref(false)
+const savingProduct = ref(false)
 const versionForm = ref({ version: '', notes: '' })
 
 const upload = ref({ file: null, kind: '', deploymentMode: '', productVersionId: '' })
@@ -83,6 +90,7 @@ const uploadResult = ref(null)
 
 const analyzingId = ref(null)
 const analysisArtifact = ref(null)
+let analysisTrigger
 
 const contractBusy = ref(false)
 const contractError = ref('')
@@ -111,13 +119,33 @@ function fmtSize(bytes) {
   return `${(value / 1024 / 1024 / 1024).toFixed(2)} GiB`
 }
 
+function tabFromRoute() {
+  return tabs.some(item => item.id === route.query.tab && (route.params.productId || item.id === 'artifacts')) ? route.query.tab : 'versions'
+}
+
+function chooseTab(id) {
+  tab.value = id
+  return router.replace({ query: { ...route.query, tab: id === 'versions' ? undefined : id } })
+}
+
+function showAnalysis(artifact, trigger) {
+  analysisTrigger = trigger
+  analysisArtifact.value = artifact
+}
+
+function closeAnalysis() {
+  analysisArtifact.value = null
+  analysisTrigger?.focus()
+  analysisTrigger = null
+}
+
 function versionOptions() {
   return productDetail.value ? productDetail.value.versions || [] : []
 }
 
 const versionArtifacts = computed(() => {
   const map = {}
-  for (const artifact of artifacts.value) {
+  for (const artifact of productDetail.value?.artifacts || artifacts.value) {
     const key = artifact.product_version_id
     if (!key) continue
     if (!map[key]) map[key] = []
@@ -140,7 +168,7 @@ function versionModes(versionId) {
 
 function versionName(versionId) {
   for (const product of products.value) {
-    if (String(product.id) === String(selectedProductId.value) && productDetail.value) {
+    if (product.id === selectedProductId.value && productDetail.value) {
       const hit = (productDetail.value.versions || []).find((v) => String(v.id) === String(versionId))
       if (hit) return hit.version
     }
@@ -152,17 +180,6 @@ async function loadProducts() {
   productsLoading.value = true
   try {
     products.value = await api.products(props.projectId)
-    if (!selectedProductId.value && products.value.length) {
-      selectedProductId.value = String(products.value[0].id)
-    }
-    const exists = products.value.some((p) => String(p.id) === String(selectedProductId.value))
-    if (!exists) {
-      selectedProductId.value = products.value.length ? String(products.value[0].id) : ''
-      productDetail.value = null
-      activeVersionId.value = ''
-      contracts.value = []
-      recipes.value = []
-    }
   } catch (e) {
     handleError(e)
   } finally {
@@ -177,10 +194,13 @@ async function loadProductDetail() {
   }
   productLoading.value = true
   try {
-    productDetail.value = await api.product(props.projectId, Number(selectedProductId.value))
+    const selected = selectedProductId.value
+    const detail = await api.product(props.projectId, selected)
+    if (selected !== selectedProductId.value) return
+    productDetail.value = detail
     const versions = productDetail.value.versions || []
     const hasVersion = versions.some((v) => String(v.id) === String(activeVersionId.value))
-    if (!hasVersion) activeVersionId.value = versions.length ? String(versions[0].id) : ''
+    if (!hasVersion) activeVersionId.value = versions.length ? String(versions.at(-1).id) : ''
     await Promise.all([loadContracts(), loadRecipes()])
   } catch (e) {
     handleError(e)
@@ -240,17 +260,18 @@ async function loadAll() {
   error.value = ''
   message.value = ''
   permissionDenied.value = false
-  await loadProducts()
-  await Promise.all([loadProductDetail(), loadArtifacts()])
+  await Promise.all([loadProducts(), selectedProductId.value ? loadProductDetail() : loadArtifacts()])
 }
 
-async function selectProduct(product) {
-  selectedProductId.value = String(product.id)
-  activeVersionId.value = ''
-  await loadProductDetail()
+function openProductForm(product = null) {
+  error.value = ''
+  editingProduct.value = Boolean(product)
+  productForm.value = { name: product?.name || '', description: product?.description || '' }
+  productDialog.value.showModal()
 }
 
-async function createProduct() {
+async function saveProduct() {
+  if (savingProduct.value) return
   error.value = ''
   message.value = ''
   permissionDenied.value = false
@@ -258,18 +279,22 @@ async function createProduct() {
     error.value = '请填写产品名称'
     return
   }
+  savingProduct.value = true
   try {
-    const data = await api.createProduct(props.projectId, {
+    const payload = {
       name: productForm.value.name.trim(),
       description: productForm.value.description.trim()
-    })
-    message.value = `已创建产品 #${data.id} ${data.name}`
-    productForm.value = { name: '', description: '' }
-    selectedProductId.value = String(data.id)
-    await loadProducts()
-    await Promise.all([loadProductDetail(), loadArtifacts()])
+    }
+    const data = editingProduct.value
+      ? await api.editProduct(props.projectId, selectedProductId.value, payload)
+      : await api.createProduct(props.projectId, payload)
+    message.value = `${editingProduct.value ? '已更新' : '已创建'}产品 #${data.id} ${data.name}`
+    productDialog.value.close()
+    await Promise.all([loadProducts(), selectedProductId.value ? loadProductDetail() : Promise.resolve()])
   } catch (e) {
     handleError(e)
+  } finally {
+    savingProduct.value = false
   }
 }
 
@@ -301,6 +326,9 @@ async function createVersion() {
 
 async function chooseVersion(versionId) {
   activeVersionId.value = String(versionId)
+  analysisArtifact.value = null
+  analysisTrigger = null
+  await router.replace({ query: { ...route.query, version: versionId } })
   await Promise.all([loadContracts(), loadRecipes()])
 }
 
@@ -360,6 +388,7 @@ async function analyze(artifact) {
     analysisArtifact.value = result
     const index = artifacts.value.findIndex((a) => a.id === result.id)
     if (index >= 0) artifacts.value[index] = result
+    if (productDetail.value) productDetail.value.artifacts = productDetail.value.artifacts.map(item => item.id === result.id ? result : item)
     message.value = `制品 #${result.id} 分析完成：${result.state}`
   } catch (e) {
     handleError(e)
@@ -412,37 +441,45 @@ function checkExpectation(check) {
   return Object.keys(rest).length ? JSON.stringify(rest) : '（无附加参数）'
 }
 
-onMounted(async () => {
-  await loadAll()
-  const productId = Number(route.params.productId)
-  if (productId) await selectProduct({ id: productId })
+watch(() => route.query.tab, () => { tab.value = tabFromRoute() })
+watch(selectedProductId, () => {
+  activeVersionId.value = String(route.query.version || '')
+  productDetail.value = null
+  analysisArtifact.value = null
+  analysisTrigger = null
+  loadAll()
 })
+onMounted(loadAll)
 </script>
 
 <template>
   <div>
     <PageHeader :title="route.params.productId ? (productDetail?.name || '产品详情') : '产品与制品'"
-      description="为产品版本维护制品、部署契约、配方与分析证据。">
+      :description="route.params.productId ? (productDetail?.description || '') : '为产品版本维护制品、部署契约、配方与验证记录。'">
       <template #actions>
         <RouterLink v-if="route.params.productId" class="button" :to="{ name: 'products', params: { projectId } }">返回产品列表</RouterLink>
         <button type="button" @click="loadAll"><RefreshCw :size="15" />刷新</button>
-        <button v-if="!route.params.productId && canEdit" class="primary" @click="productDialog.showModal()"><Plus :size="16" />新建产品</button>
+        <button v-if="!route.params.productId && canEdit" class="primary" @click="openProductForm()"><Plus :size="16" />新建产品</button>
+        <button v-if="route.params.productId && productDetail && canEdit" type="button" @click="openProductForm(productDetail)">编辑产品</button>
         <button v-if="route.params.productId && productDetail && canEdit" class="primary" @click="versionDialog.showModal()"><Plus :size="16" />新增版本</button>
       </template>
     </PageHeader>
-    <dialog v-if="canEdit" ref="productDialog" class="confirm-dialog" aria-labelledby="product-dialog-title">
-      <form class="dialog-form" @submit.prevent="async () => { await createProduct(); if (!error) productDialog.close() }">
-        <h2 id="product-dialog-title">新建产品</h2>
+    <dialog v-if="canEdit" ref="productDialog" class="confirm-dialog" aria-labelledby="product-dialog-title" @cancel.prevent="!savingProduct && productDialog.close()">
+      <form class="dialog-form" @submit.prevent="saveProduct">
+        <h2 id="product-dialog-title">{{ editingProduct ? '编辑产品' : '新建产品' }}</h2>
         <label for="product-name">产品名称</label><input id="product-name" v-model.trim="productForm.name" required maxlength="160" autofocus />
         <label for="product-description">描述（可选）</label><textarea id="product-description" v-model.trim="productForm.description" rows="3" />
         <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
-        <div class="dialog-actions"><button type="button" @click="productDialog.close()">取消</button><button class="primary">新建产品</button></div>
+        <div class="dialog-actions">
+          <button type="button" :disabled="savingProduct" @click="productDialog.close()">取消</button>
+          <button class="primary" :disabled="savingProduct">{{ savingProduct ? '保存中…' : editingProduct ? '保存产品' : '新建产品' }}</button>
+        </div>
       </form>
     </dialog>
     <dialog v-if="canEdit" ref="versionDialog" class="confirm-dialog" aria-labelledby="version-dialog-title">
       <form class="dialog-form" @submit.prevent="async () => { await createVersion(); if (!error) versionDialog.close() }">
         <h2 id="version-dialog-title">新增版本</h2>
-        <label for="version-name">版本号</label><input id="version-name" v-model.trim="versionForm.version" required maxlength="100" autofocus />
+        <label for="version-name">版本号</label><input id="version-name" v-model.trim="versionForm.version" required maxlength="64" autofocus />
         <label for="version-note">备注（可选）</label><textarea id="version-note" v-model.trim="versionForm.notes" rows="3" />
         <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
         <div class="dialog-actions"><button type="button" @click="versionDialog.close()">取消</button><button class="primary">新增版本</button></div>
@@ -455,32 +492,36 @@ onMounted(async () => {
     </p>
 
     <nav v-if="!route.params.productId" class="section-nav" aria-label="产品资产分类">
-      <button :aria-pressed="tab === 'versions'" @click="tab = 'versions'">产品列表</button>
-      <button :aria-pressed="tab === 'artifacts'" @click="tab = 'artifacts'">项目制品</button>
+      <button :aria-pressed="tab === 'versions'" @click="chooseTab('versions')">产品列表</button>
+      <button :aria-pressed="tab === 'artifacts'" @click="chooseTab('artifacts')">项目制品</button>
     </nav>
-    <div v-if="!route.params.productId && tab === 'versions'" class="card">
+    <section v-if="!route.params.productId && tab === 'versions'" class="card" aria-label="产品清单">
       <div class="toolbar"><label for="product-filter">查找产品</label><input id="product-filter" v-model="productFilter" placeholder="名称、描述或 ID" /></div>
-      <div style="overflow-x: auto">
-        <table>
-          <tr><th>ID</th><th>名称</th><th>描述</th><th>创建时间</th><th>操作</th></tr>
+      <StatePanel v-if="productsLoading" kind="loading" title="正在读取产品" />
+      <StatePanel v-else-if="!filteredProducts.length" :title="products.length ? '没有匹配的产品' : '暂无产品'" />
+      <DataTable v-else label="产品及最近版本">
+        <thead><tr><th scope="col">产品</th><th scope="col">版本数</th><th scope="col">最近版本</th><th scope="col">架构</th><th scope="col">部署方式</th><th scope="col">验证状态</th><th scope="col">操作</th></tr></thead>
+        <tbody>
           <tr v-for="p in filteredProducts" :key="p.id">
-            <td>{{ p.id }}</td>
-            <td>{{ p.name }}</td>
-            <td class="muted">{{ p.description || '—' }}</td>
-            <td class="muted"><time :datetime="p.created_at">{{ formatTime(p.created_at) }}</time></td>
+            <th scope="row">{{ p.name }}<div v-if="p.description" class="muted product-description">{{ p.description }}</div></th>
+            <td>{{ p.version_count }}</td>
+            <td>{{ p.latest_version?.version || '暂无版本' }}
+              <div v-if="p.latest_version" class="muted"><time :datetime="p.latest_version.created_at">{{ formatTime(p.latest_version.created_at) }}</time></div>
+            </td>
+            <td>{{ p.architectures?.join('、') || '未识别' }}</td>
+            <td>{{ p.deployment_modes?.map(mode => ({ docker: 'Docker', native: '原生' })[mode] || mode).join('、') || '—' }}</td>
+            <td><StatusBadge :status="p.validation_status || 'UNVERIFIED'" /><div v-if="p.validation_phase" class="muted">{{ validationPhaseLabel[p.validation_phase] }}</div></td>
             <td>
-              <RouterLink :to="{ name: 'product-detail', params: { projectId, productId: p.id } }">管理产品</RouterLink>
+              <RouterLink :to="{ name: 'product-detail', params: { projectId, productId: p.id }, query: { version: p.latest_version?.id } }">管理产品</RouterLink>
             </td>
           </tr>
-        </table>
-      </div>
-      <p v-if="productsLoading" class="muted">加载中…</p>
-      <p v-else-if="!products.length" class="muted">暂无产品</p>
-    </div>
+        </tbody>
+      </DataTable>
+    </section>
 
     <div v-if="route.params.productId && productLoading" class="card"><p class="muted">产品详情加载中…</p></div>
     <nav v-if="route.params.productId && productDetail" class="section-nav" aria-label="产品版本资产">
-      <button v-for="item in tabs" :key="item.id" :aria-pressed="tab === item.id" :disabled="item.id !== 'versions' && !activeVersionId" @click="tab = item.id">{{ item.label }}</button>
+      <button v-for="item in tabs" :key="item.id" :aria-pressed="tab === item.id" :disabled="item.id !== 'versions' && !activeVersionId" @click="chooseTab(item.id)">{{ item.label }}</button>
       <label for="active-version" class="muted">当前版本</label>
       <select id="active-version" :value="activeVersionId" @change="chooseVersion(Number($event.target.value))">
         <option v-if="!productDetail.versions.length" value="">暂无版本</option>
@@ -556,7 +597,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <ArtifactAnalysis v-if="tab === 'artifacts' && analysisArtifact" :artifact="analysisArtifact" @close="analysisArtifact = null" />
+    <ArtifactAnalysis v-if="tab === 'artifacts' && analysisArtifact" :artifact="analysisArtifact" @close="closeAnalysis" />
     <div v-if="tab === 'artifacts'" class="card">
       <h3>制品列表</h3>
       <div style="overflow-x: auto">
@@ -580,7 +621,7 @@ onMounted(async () => {
               <button v-if="canEdit" :disabled="analyzingId === a.id" @click="analyze(a)">
                 {{ analyzingId === a.id ? '分析中…' : '重新分析' }}
               </button>
-              <button style="margin-left: 6px" @click="analysisArtifact = a">查看分析</button>
+              <button style="margin-left: 6px" @click="showAnalysis(a, $event.currentTarget)">查看分析</button>
               <button style="margin-left: 6px" @click="download(a)">下载</button>
             </td>
           </tr>
@@ -634,6 +675,8 @@ onMounted(async () => {
     </section>
 
     <ChecklistEditor v-if="route.params.productId && tab === 'acceptance'" :project-id="projectId" :version-id="Number(activeVersionId)" :editable="canEdit" />
+    <ProductValidationHistory v-if="route.params.productId && activeVersionId && tab === 'history'"
+      :project-id="projectId" :product-id="selectedProductId" :version-id="Number(activeVersionId)" />
     <RecipeEditor v-if="canEdit" ref="recipeEditor" :project-id="projectId" :version-id="Number(activeVersionId)" @saved="onRecipeSaved" />
     <div v-if="route.params.productId && tab === 'recipes'" class="card">
       <div class="row"><h3>部署配方与自动检查</h3>
@@ -669,3 +712,7 @@ onMounted(async () => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.product-description { margin-block-start: var(--space-1); font-weight: normal; max-width: 28ch; overflow-wrap: anywhere; }
+</style>

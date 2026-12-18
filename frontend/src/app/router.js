@@ -28,6 +28,12 @@ routes.push(
     meta: { title: '验证工作区', group: '工作台', parent: 'wizard' },
   },
   {
+    path: '/projects/:projectId(\\d+)/wizard/:taskId(\\d+)/attempts/:attemptId(\\d+)',
+    name: 'validation-attempt-detail',
+    component: () => import('../views/ValidationAttemptDetail.vue'),
+    meta: { title: '验证尝试', group: '工作台', parent: 'wizard' },
+  },
+  {
     path: '/projects/:projectId(\\d+)/sandboxes/:sandboxId(\\d+)',
     name: 'sandbox-detail',
     component: () => import('../views/SandboxDetail.vue'),

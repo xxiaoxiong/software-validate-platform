@@ -8,22 +8,30 @@ from app.errors import ApiError
 from app.models import Artifact, CompatibilityRun, DeploymentRun, Report, ReproductionPlan, Sandbox, ValidationAttempt, ValidationTask
 
 
-def current_task_state():
-    """Build the same current-attempt projection for filtering and overview counts."""
-    report = (select(Report.id, Report.verdict).where(Report.deployment_run_id == ValidationAttempt.deployment_run_id,
-                                                     Report.project_id == ValidationTask.project_id)
-              .order_by(Report.version.desc(), Report.id.desc()).limit(1).lateral("task_latest_report"))
+def latest_deployment_report(run_id, project_id):
+    return (select(Report.id, Report.version, Report.verdict).where(Report.deployment_run_id == run_id, Report.project_id == project_id)
+            .order_by(Report.version.desc(), Report.id.desc()).limit(1).lateral())
+
+
+def deployment_outcome(report):
+    return case(
+        (report.c.id.is_not(None), report.c.verdict),
+        (DeploymentRun.acceptance_signed_at.is_not(None), "SIGNED"),
+        (DeploymentRun.state == "SUCCEEDED", "WAITING_USER"),
+        else_=DeploymentRun.state,
+    )
+
+
+def current_task_state(*, include_attempt_history: bool = False):
+    """Share the attempt outcome projection across current tasks and product history."""
+    report = latest_deployment_report(ValidationAttempt.deployment_run_id, ValidationTask.project_id)
     phase = case(
         (report.c.id.is_not(None), "report"), (DeploymentRun.state == "SUCCEEDED", "acceptance"),
         (DeploymentRun.id.is_not(None), "deployment"), (Sandbox.id.is_not(None), "sandbox"),
         (ReproductionPlan.id.is_not(None), "plan"), (CompatibilityRun.id.is_not(None), "precheck"),
         (ValidationAttempt.id.is_not(None), "assets"), else_="prepare",
     )
-    outcome = func.coalesce(case(
-        (report.c.id.is_not(None), report.c.verdict),
-        (DeploymentRun.acceptance_signed_at.is_not(None), "SIGNED"),
-        (DeploymentRun.state == "SUCCEEDED", "WAITING_USER"),
-        (DeploymentRun.id.is_not(None), DeploymentRun.state),
+    outcome = func.coalesce(deployment_outcome(report), case(
         (Sandbox.repro_status == "BLOCKED", "BLOCKED"),
         (Sandbox.state.in_(("CREATING", "ERROR", "STOPPED", "DELETED")), Sandbox.state),
         (Sandbox.id.is_not(None), Sandbox.repro_status), (ReproductionPlan.id.is_not(None), ReproductionPlan.state),
@@ -33,9 +41,13 @@ def current_task_state():
         DeploymentRun.state == "SUCCEEDED", DeploymentRun.acceptance_signed_at.is_(None),
         DeploymentRun.checklist_id.is_not(None), ~func.coalesce(DeploymentRun.result["diagnostic_mode"].as_boolean(), False),
     ), False)
-    return (select(ValidationTask, phase.label("phase"), outcome.label("status"), pending.label("pending_acceptance"))
-            .outerjoin(ValidationAttempt, and_(ValidationAttempt.task_id == ValidationTask.id,
-                                              ValidationAttempt.revision == ValidationTask.revision))
+    selection = select(ValidationTask, phase.label("phase"), outcome.label("status"), pending.label("pending_acceptance")).select_from(ValidationTask)
+    binding = ValidationAttempt.task_id == ValidationTask.id
+    if include_attempt_history:
+        selection = selection.add_columns(report.c.id.label("report_id"), report.c.version.label("report_version"))
+    else:
+        binding = and_(binding, ValidationAttempt.revision == ValidationTask.revision)
+    return (selection.outerjoin(ValidationAttempt, binding)
             .outerjoin(CompatibilityRun, and_(CompatibilityRun.id == ValidationAttempt.compatibility_run_id,
                                               CompatibilityRun.project_id == ValidationTask.project_id))
             .outerjoin(ReproductionPlan, and_(ReproductionPlan.id == ValidationAttempt.plan_id,
