@@ -17,37 +17,37 @@ import (
 // 因此分别维护 hostFlagBaselines（宿主能力判定）与 qemuFeatureBaselines（XML 生成）。
 var hostFlagBaselines = map[string][]string{
 	"x86-64-v2": {
-		"sse2", "pni", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16",
+		"sse2", "pni", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16", "lahf_lm",
 	},
 	"x86-64-v3": {
-		"sse2", "pni", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16",
-		"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave",
+		"sse2", "pni", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16", "lahf_lm",
+		"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave", "abm",
 	},
 	"x86-64-v4": {
-		"sse2", "pni", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16",
-		"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave",
+		"sse2", "pni", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16", "lahf_lm",
+		"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave", "abm",
 		"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl",
 	},
 }
 
 var qemuFeatureBaselines = map[string][]string{
 	"x86-64-v2": {
-		"sse2", "pni", "ssse3", "sse4.1", "sse4.2", "popcnt", "cx16",
+		"sse2", "pni", "ssse3", "sse4.1", "sse4.2", "popcnt", "cx16", "lahf_lm",
 	},
 	"x86-64-v3": {
-		"sse2", "pni", "ssse3", "sse4.1", "sse4.2", "popcnt", "cx16",
-		"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave",
+		"sse2", "pni", "ssse3", "sse4.1", "sse4.2", "popcnt", "cx16", "lahf_lm",
+		"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave", "abm",
 	},
 	"x86-64-v4": {
-		"sse2", "pni", "ssse3", "sse4.1", "sse4.2", "popcnt", "cx16",
-		"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave",
+		"sse2", "pni", "ssse3", "sse4.1", "sse4.2", "popcnt", "cx16", "lahf_lm",
+		"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave", "abm",
 		"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl",
 	},
 }
 
 // 基线之间需要显式关闭的高阶特性，保证“v2 的 Guest 确实没有 AVX2”。
 var higherFeatures = []string{
-	"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave",
+	"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave", "abm",
 	"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl",
 }
 

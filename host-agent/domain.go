@@ -99,6 +99,8 @@ func buildDomainXML(rec *domainRecord, cpu CPUConfig, node *nodeState) string {
 		b.WriteString(fmt.Sprintf("    <emulator>%s</emulator>\n", qemuARM64))
 	} else {
 		b.WriteString(fmt.Sprintf("    <emulator>%s</emulator>\n", qemuX86))
+		// Some x86 BIOS images require a firmware video device before switching to serial.
+		b.WriteString("    <video><model type='vga'/></video>\n")
 	}
 	b.WriteString("    <disk type='file' device='disk'>\n")
 	b.WriteString("      <driver name='qemu' type='qcow2' discard='unmap'/>\n")

@@ -1,9 +1,9 @@
 {
-  "version": "1.1",
+  "version": "1.2",
   "notes": "CPU 能力字典：可见 flags 与后端 CPU model 的映射仅作为配置生成依据；指令是否真正被禁止必须由 Guest 内实测探针确认。已实测：QEMU 6.2 / libvirt 8.0 不提供 x86-64-vN 具名 model，基线通过 custom 模式 + 显式 require/disable feature 生成；QEMU 的 feature 命名与 /proc/cpuinfo 不同（sse4_1 -> sse4.1，sse3 -> pni）。",
   "feature_naming": {
-    "host_cpuinfo": {"sse3": "pni", "sse4_1": "sse4_1", "sse4_2": "sse4_2"},
-    "qemu_libvirt": {"sse3": "pni", "sse4_1": "sse4.1", "sse4_2": "sse4.2"},
+    "host_cpuinfo": {"sse3": "pni", "sse4_1": "sse4_1", "sse4_2": "sse4_2", "lzcnt": "abm"},
+    "qemu_libvirt": {"sse3": "pni", "sse4_1": "sse4.1", "sse4_2": "sse4.2", "lzcnt": "abm"},
     "notes": "生成 libvirt XML 时必须使用 qemu 侧命名，否则报 unknown CPU feature。"
   },
   "isa": {
@@ -16,17 +16,17 @@
           "notes": "x86-64 基础基线，几乎全部现代 x86_64 CPU 满足"
         },
         "x86-64-v2": {
-          "required_flags": ["sse2", "sse3", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16"],
+          "required_flags": ["sse2", "sse3", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16", "lahf_lm"],
           "qemu_model": "x86-64-v2",
-          "notes": "RHEL9/Ubuntu22.04 等发行版的常见最低要求基线"
+          "notes": "RHEL 9 系列所需的最低基线"
         },
         "x86-64-v3": {
-          "required_flags": ["sse2", "sse3", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16", "avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave"],
+          "required_flags": ["sse2", "sse3", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16", "lahf_lm", "avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave", "lzcnt"],
           "qemu_model": "x86-64-v3",
           "notes": "v2 + AVX2 系列；并非所有服务器 CPU 满足，需实测"
         },
         "x86-64-v4": {
-          "required_flags": ["sse2", "sse3", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16", "avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave", "avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"],
+          "required_flags": ["sse2", "sse3", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16", "lahf_lm", "avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave", "lzcnt", "avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"],
           "qemu_model": "x86-64-v4",
           "notes": "AVX-512 基线；依赖该基线的制品在缺少 AVX-512 的宿主机上不可原生运行"
         }

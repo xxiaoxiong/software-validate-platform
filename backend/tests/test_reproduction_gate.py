@@ -138,10 +138,12 @@ def test_cpu_flag_aliases_use_host_names():
     from app.compatibility.cpu import detect_baseline
 
     host_flags = [
-        "sse2", "pni", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16",
-        "avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave",
+        "sse2", "pni", "ssse3", "sse4_1", "sse4_2", "popcnt", "cx16", "lahf_lm",
+        "avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave", "abm",
     ]
     assert detect_baseline("x86_64", host_flags) == "x86-64-v3"
+    assert detect_baseline("x86_64", host_flags[:-1]) == "x86-64-v2"
+    assert detect_baseline("x86_64", [flag for flag in host_flags if flag != "lahf_lm"]) == "x86-64-v1"
     assert detect_baseline("x86_64", ["sse2", "pni"]) == "x86-64-v1"
 
 

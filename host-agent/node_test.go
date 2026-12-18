@@ -2,8 +2,34 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestX86BaselineIncludesRequiredExtendedFeatures(t *testing.T) {
+	for _, baseline := range []string{"x86-64-v2", "x86-64-v3", "x86-64-v4"} {
+		xml := cpuXML(CPUConfig{Mode: "baseline", Baseline: baseline}, "x86_64", "kvm", nil)
+		if !strings.Contains(xml, "policy='require' name='lahf_lm'") {
+			t.Fatalf("%s does not expose long-mode LAHF/SAHF", baseline)
+		}
+		policy := "require"
+		if baseline == "x86-64-v2" {
+			policy = "disable"
+		}
+		if !strings.Contains(xml, "policy='"+policy+"' name='abm'") {
+			t.Fatalf("%s has incorrect LZCNT exposure", baseline)
+		}
+	}
+}
+
+func TestX86BootVideoDoesNotExposeGraphics(t *testing.T) {
+	node := &nodeState{}
+	rec := &domainRecord{Arch: "amd64", Virt: "kvm"}
+	xml := buildDomainXML(rec, CPUConfig{Mode: "baseline", Baseline: "x86-64-v2"}, node)
+	if !strings.Contains(xml, "<video><model type='vga'/></video>") || strings.Contains(xml, "<graphics") {
+		t.Fatal("x86 firmware needs local emulated video without a graphics endpoint")
+	}
+}
 
 func TestIsolationRequiredForTCG(t *testing.T) {
 	node := &nodeState{HostArch: "amd64", ARM64Emulator: true, ARM64Firmware: "AAVMF"}
