@@ -59,7 +59,7 @@
 |R2-27|IN_PROGRESS|Chrome 实测独立源的站内重定向、相对 CSS/JS、真实上传、WebSocket 摘要通知与刷新持久化。双向 Cookie 剥离边界已在工作台可见。独立授权源的 Cookie 登录待正式应用验证|[路由、上传与 WebSocket](../../artifacts/v2/test-evidence/browser-preview-routes.json) · [业务样例](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R2-28|PASS|真实部署列表筛选、历史分页和刷新通过。部署详情分为步骤与日志、检查、漂移、验收与事件，并与向导共用操作组件。Chrome 复核失败定位、任务和沙箱关联、事件及签验、页面返回与筛选恢复|[部署详情实测](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json) · [分页与签验](../../artifacts/v2/test-evidence/browser-dashboard-states.json)|
 |R2-29|PASS|Chrome 对同一次真实 KVM 部署的 22 版归档执行客户、产品、版本、结论组合筛选和分页。刷新、切换归档版本及返回列表后保持条件和第二页。从浏览器下载首版核对原摘要。覆盖率及缺项回跳已有实测|[22 版报告](../../artifacts/v2/test-evidence/browser-product-history.json) · [验收入口](../../artifacts/v2/test-evidence/browser-evidence-views.json)|
-|R2-30|IN_PROGRESS|分页矩阵与五阶段证据详情已接入实际快照、制品和运行。Chrome 验证了版本、后端过滤与缺失组合；完整筛选和长矩阵组合待测|[browser-evidence-views.json](../../artifacts/v2/test-evidence/browser-evidence-views.json)|
+|R2-30|PASS|Chrome 在含 15 份实际快照与 11 份登记制品的矩阵上实测两轴分页及系统、架构、后端、版本组合筛选。真实 KVM 单元格显示五阶段和报告入口，切为无对应记录的 TCG 后显示尚未验证。412 CSS 像素宽的工作台只在矩阵内滚动|[组合筛选实测](../../artifacts/v2/test-evidence/browser-matrix-filters.json)|
 |R2-31|PASS|Chrome 实测列表、标签搜索、详情、编辑、复制、删除及真实报告和部署链接。知识条目还能通过报告直达其固定验证尝试。验证任务已有新尝试时，旧条目的链接仍打开原尝试和原报告|[历史尝试](../../artifacts/v2/test-evidence/browser-product-history.json) · [编辑与复制](../../artifacts/v2/test-evidence/browser-evidence-views.json)|
 |R2-32|IN_PROGRESS|管理员从界面创建账号、配置成员与配额，Worker 实际拒绝超额。独立空库已用 Chrome 登记节点、同步、运行镜像验证并创建模板。节点下线和审计操作仍待扩测|[配额与成员](../../artifacts/v2/test-evidence/browser-admin.json) · [初始准备](../../artifacts/v2/test-evidence/browser-initial-setup.json)|
 |R2-33|IN_PROGRESS|空态、确认、反馈与部分分页迁移，尚余多处历史表格与错误分支|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
