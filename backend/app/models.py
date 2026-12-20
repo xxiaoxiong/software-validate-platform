@@ -215,6 +215,8 @@ class UploadSession(Base, TimestampMixin):
     state: Mapped[str] = mapped_column(String(16), default="INIT", nullable=False)
     temp_path: Mapped[str] = mapped_column(String(512), default="")
     artifact_id: Mapped[int | None] = mapped_column(ForeignKey("artifacts.id"))
+    guest_target: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    guest_receipt: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
 
 

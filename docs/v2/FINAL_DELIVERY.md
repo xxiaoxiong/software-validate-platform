@@ -31,6 +31,7 @@
 - 验收可关联同项目制品。Chrome 从实际 Guest 取证，上传并关联截图，签验后重新下载核对摘要。报告和审计保留证据引用、操作者与选测跳过原因。第四版归档通过 Chrome A4 打印检查，前三版摘要保持。[签验实测](../../artifacts/v2/test-evidence/browser-acceptance-evidence.json) · [四版归档与打印](../../artifacts/v2/test-evidence/browser-acceptance-archive/result.json)
 - 独立空项目在正常界面完成节点、镜像、模板、环境快照、产品资产、原生部署和报告。服务端核对最终任务仍引用了界面创建的同组资产。工程样例三版报告、操作录像和摘要保存在项目目录。[完整记录](../../artifacts/v2/test-evidence/browser-empty-native-delivery.json) · [样例报告](../../artifacts/v2/test-evidence/browser-empty-delivery-reports/report-3-v3.html)
 - 1 GiB、5 GiB 实测浏览器断点续传、流式下载和 Guest SFTP 往返。SHA-256 一致，四阶段记录内存、缓存和磁盘峰值，浏览器取消和重试通过。并发 1、2、4 的 KVM 沙箱均实际启动并清理，节点按 8 vCPU 配额拒绝超额请求。[测试证据](TEST_EVIDENCE.md)
+- Guest 文件页实测 Chrome 直传 1 GiB，刷新后按已获确认分片续传，不产生项目制品。实际 Guest 收据与分段下载摘要一致。下载在同一页面以 206 续接，源文件发生变化时返回 412。Guest 已清理。[直传与续接实测](../../artifacts/v2/test-evidence/browser-guest-download-resume.json)
 - 真实 Agent 重启、Worker 强制退出、数据库断开、SSH 断连及测试盘空间耗尽均在独立栈复测。实际安装取消与超时均确认 Guest 进程已停止，并标记剩余副作用待人工恢复。覆盖盘清理失败时保留配额，成功重试再释放。连续两小时完成 76 次 KVM 创建、运行与清理循环。[故障与稳定性](TEST_EVIDENCE.md)
 - 当前 96 项后端测试通过，Go 检查和前端构建通过。报告等项目对象使用一次性读取票据，任务事件断网重连后保持序号连续。[本轮检查](../../artifacts/v2/test-evidence/environment-workspace-ci.log) · [浏览器实测](../../artifacts/v2/test-evidence/browser-read-tickets.json) · [验收索引](../../artifacts/v2/acceptance-index.json)
 - 独立 KVM 补跑 V1 的原生和离线 Docker、实际故障及恢复。两台新 Guest 的资源已清理。同一模板的历史重建及实际报告链接可复核，发现的已清理 Guest 终态被覆盖问题已修复。[部署回归](../../artifacts/v2/test-evidence/v1-deployment-regression/result.json) · [模板与完整报告](../../artifacts/v2/test-evidence/template-report-regression.json) · [历史状态修复](../../artifacts/v2/test-evidence/historical-sandbox-state.json)
@@ -48,8 +49,10 @@
 
 ## 启动及回退
 
-当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`，前端由现有网关提供。迁移在控制面启动时执行，最新迁移头为 `b709a64fd812`，增加一次性读取票据存储。[本机工作台](http://127.0.0.1:8088/)
+当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`，前端由现有网关提供。升级前已校验 PostgreSQL 自定义格式备份，升级后控制面和 Worker 健康，网关已提供新前端。当前迁移头为 `e1b72af937c4`。[本机工作台](http://127.0.0.1:8088/) · [本机迁移](../../artifacts/v2/test-evidence/guest-transfers-local-head.log)
 
 回退须保留数据库和制品一致备份。原前端入口副本保存在 artifacts/v2/frontend-v1-index.html，本机旧镜像标签为 vvp/platform-backend:v1-local-restore。独立 Compose 栈已验证从 V1 迁移头 `d4e6f8a1b2c3` 升级到 V2 `b709a64fd812`，恢复升级前数据库快照并回退旧镜像。先在隔离库验证数据和制品恢复，再安排目标环境回退。[演练结果](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json)
+
+Guest 直传迁移在独立 Compose 栈从 `b709a64fd812` 升级至 `e1b72af937c4`，再恢复快照和原镜像。演练 16 项通过，升级前的实体制品在升级和恢复后均可下载并匹配原摘要。[升级和回滚结果](../../artifacts/v2/test-evidence/upgrade-e1b72af937c4/result.json)
 
 原任务书和 V1 记录保留。`docs/history` 的移动在开工前已存在。新增改造内容仅作本地阶段提交，未操作远端。

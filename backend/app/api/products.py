@@ -11,16 +11,15 @@ from sqlalchemy import func, select
 
 from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
-from app.config import get_settings
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
 from app.execution.checks import CHECK_TYPES
 from app.execution.recipe_inputs import recipe_asset_entries, recipe_step_credentials
-from app.models import Artifact, DeploymentRecipe, Product, ProductVersion, UploadSession
+from app.models import Artifact, DeploymentRecipe, Product, ProductVersion
 from app.product.analysis import analyze_file, normalize_arch
 from app.product.history import product_version_summaries, version_history
-from app.storage.local import safe_filename, storage
-from app.storage.uploads import remove_staging
+from app.storage.local import storage
+from app.storage.uploads import find_upload, prepare_upload, remove_staging, upload_status
 
 router = APIRouter(tags=["products"])
 logger = logging.getLogger(__name__)
@@ -193,26 +192,9 @@ def product_validation_history(project_id: int, product_id: int, version_id: int
 @router.post("/projects/{project_id}/artifacts/upload-sessions", status_code=201)
 def create_upload_session(project_id: int, payload: UploadInit, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    settings = get_settings()
-    if payload.size_bytes > settings.max_upload_bytes:
-        raise ApiError("FILE_TOO_LARGE", "超过单文件上传上限", status_code=413)
     if payload.sha256 and not re_full_sha256(payload.sha256):
         raise ApiError("INVALID_FIELD", "sha256 格式错误", status_code=400)
-    session_obj = UploadSession(
-        project_id=project_id,
-        filename=safe_filename(payload.filename),
-        size_bytes=payload.size_bytes,
-        sha256_declared=payload.sha256,
-        chunk_size=settings.chunk_size,
-        state="INIT",
-        received_chunks=[],
-        created_by=user.id,
-    )
-    session.add(session_obj)
-    session.flush()
-    _, rel = storage.new_upload_temp(session_obj.id)
-    session_obj.temp_path = rel
-    session_obj.state = "UPLOADING"
+    session_obj = prepare_upload(session, project_id, user.id, payload.filename, payload.size_bytes, payload.sha256)
     record_audit(
         session,
         action="artifact.upload_init",
@@ -249,9 +231,7 @@ async def upload_chunk(
     session: DbSession,
 ) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    upload = session.get(UploadSession, session_id, with_for_update=True)
-    if upload is None or upload.project_id != project_id:
-        raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
+    upload = find_upload(session, project_id, user.id, session_id, lock=True)
     if upload.state != "UPLOADING":
         raise ApiError("INVALID_STATE", f"上传会话状态 {upload.state} 不允许写入", status_code=409)
     max_index = (upload.size_bytes + upload.chunk_size - 1) // upload.chunk_size - 1
@@ -269,7 +249,10 @@ async def upload_chunk(
             f"分片长度不符：期望 {expected} 字节，实际 {len(data)}",
             status_code=400,
         )
-    storage.append_chunk(upload.temp_path, index * upload.chunk_size, data)
+    try:
+        storage.append_chunk(upload.temp_path, index * upload.chunk_size, data)
+    except FileNotFoundError as failure:
+        raise ApiError("UPLOAD_DATA_LOST", "上传暂存文件缺失，请重新上传", status_code=409) from failure
     chunks = sorted(set(list(upload.received_chunks or []) + [index]))
     upload.received_chunks = chunks
     upload.received_bytes = sum(
@@ -282,30 +265,15 @@ async def upload_chunk(
 @router.get("/projects/{project_id}/artifacts/upload-sessions/{session_id}")
 def get_upload_session(project_id: int, session_id: str, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    upload = session.get(UploadSession, session_id)
-    if upload is None or upload.project_id != project_id:
-        raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
-    return {
-        "id": upload.id,
-        "filename": upload.filename,
-        "size_bytes": upload.size_bytes,
-        "chunk_size": upload.chunk_size,
-        "sha256": upload.sha256_declared,
-        "received_chunks": upload.received_chunks or [],
-        "received_bytes": upload.received_bytes,
-        "state": "MISSING" if upload.state in {"INIT", "UPLOADING"} and not storage.object_path(upload.temp_path).is_file() else upload.state,
-        "artifact_id": upload.artifact_id,
-    }
+    return upload_status(find_upload(session, project_id, user.id, session_id))
 
 
 @router.delete("/projects/{project_id}/artifacts/upload-sessions/{session_id}", status_code=204)
 def abort_upload_session(project_id: int, session_id: str, user: CurrentUser, session: DbSession) -> Response:
     ensure_project_access(session, user, project_id, "engineer")
-    upload = session.get(UploadSession, session_id, with_for_update=True)
-    if upload is None or upload.project_id != project_id:
-        raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
+    upload = find_upload(session, project_id, user.id, session_id, lock=True)
     if upload.state == "COMPLETED":
-        raise ApiError("INVALID_STATE", "制品已归档，无法取消已完成的上传", status_code=409)
+        raise ApiError("INVALID_STATE", "上传已完成，无法取消", status_code=409)
     if upload.state not in {"ABORTED", "EXPIRED"}:
         upload.state = "ABORTED"
         session.commit()
@@ -321,9 +289,9 @@ def complete_upload(
     project_id: int, session_id: str, payload: UploadComplete, user: CurrentUser, session: DbSession
 ) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    upload = session.get(UploadSession, session_id, with_for_update=True)
-    if upload is None or upload.project_id != project_id:
-        raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
+    upload = find_upload(session, project_id, user.id, session_id, lock=True)
+    if upload.guest_target is not None:
+        raise ApiError("INVALID_STATE", "请从目标沙箱完成 Guest 文件上传", status_code=409)
     if upload.state == "COMPLETED" and upload.artifact_id:
         artifact = session.get(Artifact, upload.artifact_id)
         return artifact_to_dict(artifact) if artifact else {}

@@ -1,7 +1,10 @@
 import { hashFile } from './app/hash-file'
 import { combineSignals, delay, requestScope } from './app/request-scope'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex } from '@noble/hashes/utils.js'
 
 const BASE = '/api/v1'
+const BUFFERED_DOWNLOAD_LIMIT = 64 * 1024 * 1024
 
 export function getToken() {
   return localStorage.getItem('vvp_token') || ''
@@ -78,13 +81,13 @@ const post = (path, body) => request(path, { method: 'POST', body })
 const put = (path, body) => request(path, { method: 'PUT', body })
 const del = (path) => request(path, { method: 'DELETE' })
 
-async function scopedRead(projectId, purpose, objectId, path, { signal, guestPath } = {}) {
+async function scopedRead(projectId, purpose, objectId, path, { signal, guestPath, headers } = {}) {
   const controllerSignal = combineSignals(signal, requestScope())
   const grant = await request(`/projects/${projectId}/read-tickets`, {
     method: 'POST', body: { purpose, object_id: objectId, ...(guestPath ? { path: guestPath } : {}) }, signal: controllerSignal,
   })
   const response = await fetch(BASE + path, {
-    headers: { Authorization: `Bearer ${getToken()}`, 'X-VVP-Read-Ticket': grant.ticket },
+    headers: { ...headers, Authorization: `Bearer ${getToken()}`, 'X-VVP-Read-Ticket': grant.ticket },
     signal: controllerSignal, cache: 'no-store',
   })
   if (!response.ok) {
@@ -95,21 +98,24 @@ async function scopedRead(projectId, purpose, objectId, path, { signal, guestPat
 }
 
 // A resume key only holds an opaque session ID. The server's received-chunk list is authoritative.
-async function uploadArtifact(projectId, file, { kind, productVersionId, deploymentMode, userId, onProgress, onSession, signal }) {
+async function uploadWithSession(projectId, file, { kind, productVersionId, deploymentMode, userId, onProgress, onSession, signal, guest }) {
   if (!file.size) throw new Error('请选择非空制品文件。')
   const report = (phase, bytes, extra = {}) => onProgress?.({ phase, bytes, total: file.size, ...extra })
   report('hash', 0)
   const digest = await hashFile(file, { signal, onProgress: bytes => report('hash', bytes) })
   const root = '/projects/' + projectId + '/artifacts/upload-sessions'
-  const key = ['vvp-upload-v2', userId, projectId, productVersionId, kind, deploymentMode, digest].join(':')
+  const endpoint = guest ? `/projects/${projectId}/sandboxes/${guest.id}/files/upload-sessions` : root
+  const key = guest
+    ? JSON.stringify(['vvp-guest-upload-v1', userId, projectId, guest.id, guest.path, guest.overwrite, digest])
+    : ['vvp-upload-v2', userId, projectId, productVersionId, kind, deploymentMode, digest].join(':')
   const remembered = localStorage.getItem(key)
   let session
   let replacement
   if (remembered) {
     try {
-      const current = await get(root + '/' + remembered, signal)
-      if (current.state === 'COMPLETED' && current.artifact_id) {
-        const result = await get('/projects/' + projectId + '/artifacts/' + current.artifact_id, signal)
+      const current = await get(endpoint + '/' + remembered, signal)
+      if (current.state === 'COMPLETED' && (guest ? current.guest_receipt : current.artifact_id)) {
+        const result = guest ? current.guest_receipt : await get('/projects/' + projectId + '/artifacts/' + current.artifact_id, signal)
         if (localStorage.getItem(key) === remembered) localStorage.removeItem(key)
         report('done', file.size, { digest, resumed: true })
         return result
@@ -117,13 +123,14 @@ async function uploadArtifact(projectId, file, { kind, productVersionId, deploym
       if (['INIT', 'UPLOADING'].includes(current.state) && current.size_bytes === file.size && current.sha256 === digest) session = current
       else replacement = current.state
     } catch (failure) {
-      if (failure.status !== 404) throw failure
-      replacement = 'MISSING'
+      if (failure.status !== 404 && failure.code !== 'GUEST_UPLOAD_TARGET_CHANGED') throw failure
+      replacement = failure.code === 'GUEST_UPLOAD_TARGET_CHANGED' ? 'TARGET_CHANGED' : 'MISSING'
     }
   }
   const resumed = Boolean(session)
   if (!session) {
-    session = await request(root, { method: 'POST', body: { filename: file.name, size_bytes: file.size, sha256: digest } })
+    const target = guest ? { path: guest.path, overwrite: guest.overwrite } : { filename: file.name }
+    session = await request(endpoint, { method: 'POST', body: { ...target, size_bytes: file.size, sha256: digest } })
     localStorage.setItem(key, session.id)
   }
   onSession?.({ id: session.id, key })
@@ -146,9 +153,9 @@ async function uploadArtifact(projectId, file, { kind, productVersionId, deploym
   signal?.throwIfAborted()
   report('verify', file.size, metadata)
   // Completing a session is idempotent. An interrupted response is recovered by reading session status first.
-  const complete = await request(root + '/' + session.id + '/complete', {
-    method: 'POST', body: { kind, product_version_id: productVersionId, deployment_mode: deploymentMode },
-    timeoutMs: 900000,
+  const complete = await request(endpoint + '/' + session.id + '/complete', {
+    method: 'POST', body: guest ? undefined : { kind, product_version_id: productVersionId, deployment_mode: deploymentMode },
+    signal: guest ? signal : undefined, timeoutMs: guest ? 1800000 : 900000,
   })
   if (localStorage.getItem(key) === session.id) localStorage.removeItem(key)
   report('done', file.size, metadata)
@@ -231,7 +238,7 @@ export const api = {
   createVersion: (projectId, productId, body) => post(`/projects/${projectId}/products/${productId}/versions`, body),
   productValidationHistory: (projectId, productId, versionId, page, signal) =>
     get(`/projects/${projectId}/products/${productId}/versions/${versionId}/validation-history?page=${page}`, signal),
-  uploadArtifact,
+  uploadArtifact: uploadWithSession,
   abandonArtifactUpload,
   artifacts: (projectId, { versionId, page = 1, page_size = 20, q = '' } = {}, signal) => {
     const query = new URLSearchParams({ page, page_size })
@@ -291,6 +298,8 @@ export const api = {
     form.append('path', path)
     return request(`/projects/${projectId}/sandboxes/${id}/files/upload`, { method: 'POST', body: form, signal, timeoutMs: 120000 })
   },
+  uploadGuestFileInChunks: (projectId, id, file, path, overwrite, options) =>
+    uploadWithSession(projectId, file, { ...options, guest: { id, path, overwrite } }),
   copyGuestArtifact: (projectId, id, body, signal) => request(`/projects/${projectId}/sandboxes/${id}/files/from-artifact`, {
     method: 'POST', body, signal, timeoutMs: 1800000,
   }),
@@ -362,9 +371,85 @@ export function downloadContractRules(contract) {
   saveBlob(data, `contract-${contract.id}-v${contract.version}.json`)
 }
 
-export async function downloadGuestFile(projectId, sandboxId, row, signal) {
+export async function openGuestDownload(projectId, sandboxId, row) {
   const path = `/projects/${projectId}/sandboxes/${sandboxId}/files/download?path=${encodeURIComponent(row.path)}`
-  await downloadFile(projectId, 'guest.download', sandboxId, path, row, { signal, guestPath: row.path })
+  let writable
+  if (row.size > BUFFERED_DOWNLOAD_LIMIT) {
+    if (!window.showSaveFilePicker) throw new Error('此浏览器无法流式保存大文件，请用 Chromium 的本机或 HTTPS 工作台。')
+    const destination = await window.showSaveFilePicker({ suggestedName: row.name })
+    writable = await destination.createWritable()
+  }
+  const pieces = []
+  const checksum = sha256.create()
+  let written = 0
+  let total = null
+  let expected = ''
+
+  async function finish(signal) {
+    signal.throwIfAborted()
+    if (bytesToHex(checksum.digest()) !== expected) throw new ApiError('Guest 文件摘要校验失败，请重新下载。', { code: 'DOWNLOAD_HASH_MISMATCH' })
+    if (writable) await writable.close()
+    else saveBlob(new Blob(pieces), row.name)
+    pieces.length = 0
+  }
+
+  return {
+    async transfer(signal, progress) {
+      if (total !== null && written === total) return finish(signal)
+      const headers = { 'X-VVP-Checksum': 'sha256' }
+      if (written) {
+        headers.Range = `bytes=${written}-`
+        headers['If-Match'] = `"sha256-${expected}"`
+      }
+      let response
+      try {
+        response = await scopedRead(projectId, 'guest.download', sandboxId, path, { headers, signal, guestPath: row.path })
+      } catch (failure) {
+        if (failure.name === 'TypeError' || failure.status >= 500) throw new ApiError('下载连接中断，可以继续。', { code: 'DOWNLOAD_INTERRUPTED' })
+        throw failure
+      }
+      const digest = response.headers.get('X-VVP-SHA256') || ''
+      const length = response.headers.get('Content-Length') || ''
+      const valid = /^[a-f0-9]{64}$/.test(digest) && /^\d+$/.test(length) && Number.isSafeInteger(Number(length))
+      const partial = response.status === 206 && digest === expected &&
+        response.headers.get('Content-Range') === `bytes ${written}-${total - 1}/${total}` && Number(length) === total - written
+      if (!valid || (written ? !partial : response.status !== 200) || (!writable && Number(length) + written > BUFFERED_DOWNLOAD_LIMIT)) {
+        await response.body.cancel().catch(() => {})
+        throw new ApiError('Guest 下载范围或摘要无法确认。', { code: 'DOWNLOAD_IDENTITY_MISMATCH' })
+      }
+      if (!written) {
+        expected = digest
+        total = Number(length)
+      }
+      progress({ bytes: written, total })
+      const reader = response.body.getReader()
+      try {
+        for (;;) {
+          signal.throwIfAborted()
+          const { value, done } = await reader.read().catch(failure => {
+            if (failure.name === 'TypeError') throw new ApiError('下载连接中断，可以继续。', { code: 'DOWNLOAD_INTERRUPTED' })
+            throw failure
+          })
+          if (done) break
+          if (written + value.byteLength > total) throw new ApiError('Guest 下载长度不符。', { code: 'DOWNLOAD_IDENTITY_MISMATCH' })
+          if (writable) await writable.write(value)
+          else pieces.push(value)
+          checksum.update(value)
+          written += value.byteLength
+          progress({ bytes: written, total })
+        }
+      } finally {
+        await reader.cancel().catch(() => {})
+        reader.releaseLock()
+      }
+      if (written !== total) throw new ApiError('下载中断，可以继续接收剩余内容。', { code: 'DOWNLOAD_INTERRUPTED' })
+      await finish(signal)
+    },
+    async discard() {
+      pieces.length = 0
+      if (writable) await writable.abort().catch(() => {})
+    },
+  }
 }
 
 export async function downloadArtifact(projectId, artifact, signal) {
@@ -384,7 +469,7 @@ export async function downloadCollector(projectId, collector, signal) {
 
 async function downloadFile(projectId, purpose, objectId, path, { name, size = 0, sha256 }, options) {
   let destination
-  const limit = 64 * 1024 * 1024
+  const limit = BUFFERED_DOWNLOAD_LIMIT
   if (size > limit) {
     if (!window.showSaveFilePicker) throw new Error('此浏览器无法流式保存大文件，请用 Chromium 的本机或 HTTPS 工作台。')
     destination = await window.showSaveFilePicker({ suggestedName: name })

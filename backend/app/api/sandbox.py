@@ -7,6 +7,7 @@ import hmac
 import json
 import posixpath
 import re
+import shlex
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
@@ -604,17 +605,21 @@ def delete_sandbox_endpoint(project_id: int, sandbox_id: int, user: CurrentUser,
     return _queue_lifecycle_action(session, project_id, sandbox_id, user, "sandbox.delete", 600)
 
 
-def _queue_lifecycle_action(session, project_id: int, sandbox_id: int, user: User, action: str, timeout: int) -> dict:
-    # Serialize admission for this sandbox. A completed cycle may legitimately return to the same state.
-    sandbox = session.scalar(select(Sandbox).where(Sandbox.project_id == project_id, Sandbox.id == sandbox_id).with_for_update())
-    if sandbox is None:
-        raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
-    active = session.scalar(select(Job).where(
+def _active_lifecycle_job(session, project_id: int, sandbox_id: int) -> Job | None:
+    return session.scalar(select(Job).where(
         Job.project_id == project_id,
         Job.type.in_(("sandbox.create", "sandbox.start", "sandbox.stop", "sandbox.reset", "sandbox.delete")),
         Job.status.in_(("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED")),
         Job.payload["sandbox_id"].as_integer() == sandbox_id,
     ).order_by(Job.id).limit(1))
+
+
+def _queue_lifecycle_action(session, project_id: int, sandbox_id: int, user: User, action: str, timeout: int) -> dict:
+    # Serialize admission for this sandbox. A completed cycle may legitimately return to the same state.
+    sandbox = session.scalar(select(Sandbox).where(Sandbox.project_id == project_id, Sandbox.id == sandbox_id).with_for_update())
+    if sandbox is None:
+        raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+    active = _active_lifecycle_job(session, project_id, sandbox_id)
     if active:
         if active.type == action:
             return {"job_id": active.id, "duplicate": True}
@@ -818,29 +823,64 @@ def download_file(
         finally:
             connector.close()
 
-    def stream():
+    def stream(start, stop):
         # Keep both memory and outstanding SFTP requests bounded for large files.
         block_size = 512 * 1024
-        for offset in range(0, size, block_size):
-            length = min(block_size, size - offset)
+        for offset in range(start, stop, block_size):
+            length = min(block_size, stop - offset)
             data = next(handle.readv([(offset, length)], max_concurrent_prefetch_requests=16))
             if len(data) != length:
                 raise OSError("Guest file changed during download")
             yield data
 
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(posixpath.basename(path))}",
+               "Cache-Control": "private, no-store", "Accept-Ranges": "bytes"}
+    status = 200
+    start, stop = 0, size
+    byte_range = request.headers.get("range")
+    precondition = request.headers.get("if-match")
     try:
+        if precondition or byte_range or request.headers.get("x-vvp-checksum") == "sha256":
+            result = connector.exec(f"sha256sum -- {shlex.quote(path)}", timeout=600)
+            digest = result.stdout.split(maxsplit=1)[0] if result.stdout.strip() else ""
+            if result.exit_code or not re.fullmatch(r"[a-f0-9]{64}", digest):
+                raise ApiError("GUEST_DOWNLOAD_HASH_UNAVAILABLE", "Guest 文件摘要无法确认", status_code=409)
+            etag = f'"sha256-{digest}"'
+            if precondition and precondition.strip() != "*" and etag not in {value.strip() for value in precondition.split(",")}:
+                raise ApiError("GUEST_DOWNLOAD_CHANGED", "Guest 文件已变化，请重新下载", status_code=412)
+            headers.update({"ETag": etag, "X-VVP-SHA256": digest})
+        if byte_range:
+            interval = _download_interval(byte_range, size)
+            if interval is None:
+                cleanup()
+                return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+            start, stop = interval
+            status = 206
+            headers["Content-Range"] = f"bytes {start}-{stop - 1}/{size}"
         record_audit(session, action="sandbox.file_download", user=user, project_id=project_id, object_type="sandbox",
-                     object_id=sandbox_id, detail={"path": path, "size": size})
+                     object_id=sandbox_id, detail={"path": path, "size": size, "offset": start, "bytes": stop - start})
         session.commit()
     except Exception:
         cleanup()
         raise
     return GuestFileResponse(
-        stream(), cleanup=cleanup,
+        stream(start, stop), cleanup=cleanup, status_code=status,
         media_type="application/octet-stream",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(posixpath.basename(path))}",
-                 "Content-Length": str(size), "Cache-Control": "private, no-store"},
+        headers={**headers, "Content-Length": str(stop - start)},
     )
+
+
+def _download_interval(value: str, size: int) -> tuple[int, int] | None:
+    match = re.fullmatch(r"bytes=(\d{0,19})-(\d{0,19})", value.strip())
+    if not match or not size:
+        return None
+    first, last = match.groups()
+    if not first:
+        length = int(last or "0")
+        return (max(0, size - length), size) if length else None
+    start = int(first)
+    stop = min(size, int(last) + 1) if last else size
+    return (start, stop) if start < stop else None
 
 
 # --- 终端 ------------------------------------------------------------------

@@ -66,3 +66,5 @@ Docker 配方弹窗并列展示离线依赖名称与摘要，凭据配置下沉�
 产品清单同时展示多架构、最近版本和预检阶段。旧版本历史保留独立部署与未签验报告。尝试详情把固定资产和实际执行证据分别排列。[产品清单](../../artifacts/v2/screenshots/product-history/1440x900/products-version-summary.jpg) · [版本历史](../../artifacts/v2/screenshots/product-history/1440x900/products-version-history.jpg) · [固定尝试](../../artifacts/v2/screenshots/product-history/1440x900/products-attempt-detail.jpg)
 
 制品上传区展示文件名、大小和绑定字段。Chrome 过期恢复实测显示新会话的完成进度、摘要及旧会话过期说明。[拖放后](../../artifacts/v2/screenshots/upload-recovery/1440x900/artifact-upload-drop.jpg) · [会话过期后恢复](../../artifacts/v2/screenshots/upload-recovery/1440x900/artifact-upload-expired-recovered.jpg)
+
+Guest 传输对话框显示当前文件、实际已传输字节和目标目录。下载暂停时，当前位置与继续、取消操作保留在文件页顶部，完成后显示摘要核对结果。[上传暂停](../../artifacts/v2/screenshots/guest-download-resume/1440x900/guest-direct-upload-paused.jpg) · [下载暂停](../../artifacts/v2/screenshots/guest-download-resume/1440x900/guest-download-paused.jpg) · [下载完成](../../artifacts/v2/screenshots/guest-download-resume/1440x900/guest-download-verified.jpg)

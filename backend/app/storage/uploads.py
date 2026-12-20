@@ -6,12 +6,43 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.errors import ApiError
 from app.models import UploadSession, utcnow
-from app.storage.local import storage
+from app.storage.local import safe_filename, storage
 
 logger = logging.getLogger(__name__)
 _ACTIVE = ("INIT", "UPLOADING")
 _FINAL = ("ABORTED", "EXPIRED", "COMPLETED")
+
+
+def prepare_upload(session: Session, project_id: int, owner_id: int, filename: str, size: int, sha256: str,
+                   guest_target: dict | None = None) -> UploadSession:
+    settings = get_settings()
+    if size > settings.max_upload_bytes:
+        raise ApiError("FILE_TOO_LARGE", "超过单文件上传上限", status_code=413)
+    upload = UploadSession(project_id=project_id, filename=safe_filename(filename), size_bytes=size, sha256_declared=sha256,
+                           chunk_size=settings.chunk_size, state="INIT", received_chunks=[], created_by=owner_id,
+                           guest_target=guest_target)
+    session.add(upload)
+    session.flush()
+    _, upload.temp_path = storage.new_upload_temp(upload.id)
+    upload.state = "UPLOADING"
+    return upload
+
+
+def find_upload(session: Session, project_id: int, owner_id: int, session_id: str, *, lock: bool = False) -> UploadSession:
+    upload = session.get(UploadSession, session_id, with_for_update=lock)
+    if (upload is None or upload.project_id != project_id or
+            (upload.guest_target is not None and upload.created_by != owner_id)):
+        raise ApiError("NOT_FOUND", "上传会话不存在", status_code=404)
+    return upload
+
+
+def upload_status(upload: UploadSession) -> dict:
+    missing = upload.state in _ACTIVE and not storage.object_path(upload.temp_path).is_file()
+    return {"id": upload.id, "filename": upload.filename, "size_bytes": upload.size_bytes, "chunk_size": upload.chunk_size,
+            "sha256": upload.sha256_declared, "received_chunks": upload.received_chunks or [], "received_bytes": upload.received_bytes,
+            "state": "MISSING" if missing else upload.state, "artifact_id": upload.artifact_id, "guest_receipt": upload.guest_receipt}
 
 
 def remove_staging(upload: UploadSession) -> bool:

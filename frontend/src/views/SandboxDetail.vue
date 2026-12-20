@@ -4,7 +4,7 @@ import PageHeader from "../components/ui/PageHeader.vue"
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import { errorMessage, formatTime, jobLabel, jobStage, remainingTime } from '../app/presentation'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { api, downloadGuestFile, waitJob } from '../api'
+import { api, openGuestDownload, waitJob } from '../api'
 import { useRoute, useRouter } from 'vue-router'
 import GuestTerminal from '../components/domain/GuestTerminal.vue'
 
@@ -55,10 +55,24 @@ const transferArtifact = ref('')
 const transferList = ref([])
 const selectedFiles = ref([])
 const transferRunning = ref(false)
+const transferCancelling = ref(false)
 const transferError = ref('')
+const transferNotice = ref('')
+const transferProgress = ref(null)
+const transferSession = ref(null)
+const localUploadInput = ref(null)
+const completedLocal = new Map()
+const transferPhases = { hash: '计算文件 SHA-256', upload: '发送缺失分片', verify: '写入 Guest 并核对 SHA-256', done: '已核对 Guest 文件' }
 const downloadName = ref('')
+const downloadProgress = ref(null)
+const downloadPaused = ref(false)
+const downloading = ref(false)
 let transferController
+let transferRequest
 let downloadController
+let downloadSession
+let downloadIntent = ''
+let mounted = true
 let listingRevision = 0
 let readingRevision = 0
 const canTransfer = computed(() => canUseTerminal.value && sandbox.value?.state === 'RUNNING')
@@ -69,9 +83,9 @@ function guestTarget(name) {
 
 async function openTransfer() {
   transferMode.value = 'local'
-  selectedFiles.value = []
+  resetLocalSelection([])
+  if (localUploadInput.value) localUploadInput.value.value = ''
   transferArtifact.value = ''
-  transferError.value = ''
   transferPanel.value.showModal()
   try {
     const artifacts = await api.artifacts(props.projectId)
@@ -81,25 +95,62 @@ async function openTransfer() {
   }
 }
 
+function resetLocalSelection(files) {
+  selectedFiles.value = Array.from(files)
+  completedLocal.clear()
+  transferError.value = ''
+  transferNotice.value = ''
+  transferProgress.value = null
+  transferSession.value = null
+}
+
+function appendReceipt(receipts, result) {
+  receipts.push(result.path + ' · SHA-256 ' + result.sha256)
+}
+
+function transferByteLabel(bytes) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${(bytes / 1024 ** 2).toFixed(1)} MiB`
+}
+
+async function transferLocalFiles(receipts) {
+  const selected = selectedFiles.value
+  if (!selected.length) throw new Error('请选择要上传的文件。')
+  if (new Set(selected.map(file => file.name)).size !== selected.length) throw new Error('请移除同名文件后再上传。')
+  const existing = new Set(files.value.map(row => row.name))
+  if (selected.some(file => !completedLocal.has(file) && existing.has(file.name))) {
+    if (!await confirmAction('目标目录中已有同名文件，上传会覆盖相应文件。', { title: '覆盖 Guest 文件' })) return false
+  }
+  for (const [index, file] of selected.entries()) {
+    const stored = completedLocal.get(file)
+    if (stored) {
+      appendReceipt(receipts, stored)
+      continue
+    }
+    transferRequest = api.uploadGuestFileInChunks(props.projectId, props.sandboxId, file, guestTarget(file.name), existing.has(file.name), {
+      userId: props.user?.id, signal: transferController.signal,
+      onSession: session => { transferSession.value = session },
+      onProgress: progress => { transferProgress.value = { name: file.name, index: index + 1, count: selected.length, ...progress } },
+    })
+    const result = await transferRequest
+    completedLocal.set(file, result)
+    transferSession.value = null
+    appendReceipt(receipts, result)
+  }
+  return true
+}
+
 async function transfer() {
-  if (transferRunning.value || !canTransfer.value) return
+  if (transferRunning.value || transferCancelling.value || !canTransfer.value) return
   transferRunning.value = true
   transferError.value = ''
+  transferNotice.value = ''
   transferController = new AbortController()
   const receipts = []
   try {
     if (transferMode.value === 'local') {
-      if (!selectedFiles.value.length) throw new Error('请选择要上传的文件。')
-      for (const file of selectedFiles.value) {
-        if (file.size > 64 * 1024 * 1024) throw new Error('请先在制品页分片上传大文件，再从项目制品复制。')
-      }
-      if (selectedFiles.value.some(file => files.value.some(row => row.name === file.name))) {
-        if (!await confirmAction('目标目录中已有同名文件，上传会覆盖相应文件。', { title: '覆盖 Guest 文件' })) return
-      }
-      for (const file of selectedFiles.value) {
-        const result = await api.uploadGuestFile(props.projectId, props.sandboxId, file, guestTarget(file.name), transferController.signal)
-        receipts.push(result.path + ' · SHA-256 ' + result.sha256)
-      }
+      if (!await transferLocalFiles(receipts)) return
     } else {
       const selected = transferList.value.find(item => String(item.id) === String(transferArtifact.value))
       if (!selected) throw new Error('请先选择项目制品。')
@@ -108,38 +159,115 @@ async function transfer() {
       if (overwrite && !await confirmAction('Guest 中已有相同名称的文件。', { title: '覆盖 Guest 文件' })) return
       const result = await api.copyGuestArtifact(props.projectId, props.sandboxId,
         { artifact_id: selected.id, path: target, overwrite }, transferController.signal)
-      receipts.push(result.path + ' · SHA-256 ' + result.sha256)
+      appendReceipt(receipts, result)
     }
     transferPanel.value.close()
     await loadFiles(filePath.value)
     fileMessage.value = receipts.length === 1 ? receipts[0] : `已完成 ${receipts.length} 个文件的 Guest 摘要核对。`
   } catch (failure) {
-    transferError.value = transferController.signal.aborted ? '已请求取消传输。文件列表会显示此前已完成的文件。' : failure.message
+    if (transferController.signal.aborted && transferMode.value === 'local') {
+      transferNotice.value = '传输已暂停。使用同一文件与目标路径可继续。'
+    } else {
+      transferError.value = transferController.signal.aborted ? '已请求取消传输。文件列表会显示此前已完成的文件。' : failure.message
+    }
     await loadFiles(filePath.value)
   } finally {
+    transferRequest = null
     transferRunning.value = false
   }
 }
 
-async function downloadRow(row) {
-  if (downloadController) return
-  error.value = ''
-  downloadName.value = row.name
-  downloadController = new AbortController()
+async function cancelGuestUpload() {
+  if (!transferSession.value || transferCancelling.value || !await confirmAction('服务端将清理当前文件已收到的分片。', {
+    title: '取消 Guest 上传', confirmLabel: '确认取消',
+  })) return
+  transferCancelling.value = true
   try {
-    await downloadGuestFile(props.projectId, props.sandboxId, row, downloadController.signal)
+    transferController?.abort()
+    await transferRequest?.catch(() => {})
+    if (!transferSession.value) return
+    const result = await api.abandonArtifactUpload(props.projectId, transferSession.value)
+    transferSession.value = null
+    transferProgress.value = null
+    transferError.value = ''
+    transferNotice.value = result.cleanupPending ? '上传已取消，服务端仍在清理暂存。' : '当前文件上传已取消。'
   } catch (failure) {
-    if (failure.name !== 'AbortError') error.value = failure.message
-    else if (downloadController.signal.aborted) fileMessage.value = '已取消下载。'
+    transferError.value = failure.message
   } finally {
-    downloadName.value = ''
-    downloadController = undefined
+    transferCancelling.value = false
   }
 }
 
-onBeforeUnmount(() => {
-  transferController?.abort()
+async function downloadRow(row) {
+  if (downloadName.value) return
+  error.value = ''
+  downloadName.value = row.name
+  downloadProgress.value = null
+  try {
+    const destination = await openGuestDownload(props.projectId, props.sandboxId, row)
+    if (!mounted) return await destination.discard()
+    downloadSession = destination
+    await continueDownload()
+  } catch (failure) {
+    if (failure.name !== 'AbortError') error.value = failure.message
+    downloadName.value = ''
+  }
+}
+
+async function continueDownload() {
+  if (!downloadSession || downloadController) return
+  downloadPaused.value = false
+  downloadIntent = ''
+  downloadController = new AbortController()
+  downloading.value = true
+  try {
+    await downloadSession.transfer(downloadController.signal, progress => { downloadProgress.value = progress })
+    fileMessage.value = '下载完成，已核对文件 SHA-256。'
+    downloadSession = null
+  } catch (failure) {
+    if (downloadIntent === 'pause' || (!downloadIntent && failure.code === 'DOWNLOAD_INTERRUPTED')) {
+      downloadPaused.value = true
+      fileMessage.value = '下载已暂停，可以接收剩余内容。'
+    } else {
+      await downloadSession.discard()
+      downloadSession = null
+      if (downloadIntent === 'cancel') fileMessage.value = '已取消下载。'
+      else if (failure.name !== 'AbortError') error.value = failure.message
+    }
+  } finally {
+    if (!downloadPaused.value) {
+      downloadName.value = ''
+      downloadProgress.value = null
+    }
+    downloadController = null
+    downloading.value = false
+  }
+}
+
+function pauseDownload() {
+  downloadIntent = 'pause'
   downloadController?.abort()
+}
+
+async function cancelDownload() {
+  if (!downloadSession && !downloadController) return
+  downloadIntent = 'cancel'
+  if (downloadController) {
+    downloadController.abort()
+    return
+  }
+  await downloadSession?.discard()
+  downloadSession = null
+  downloadPaused.value = false
+  downloadName.value = ''
+  downloadProgress.value = null
+  fileMessage.value = '已取消下载。'
+}
+
+onBeforeUnmount(() => {
+  mounted = false
+  transferController?.abort()
+  cancelDownload()
 })
 
 
@@ -566,18 +694,24 @@ onMounted(async () => {
     <div v-if="panel === 'files' && sandbox" class="card">
       <div class="row"><h3>文件浏览</h3>
         <button v-if="canTransfer" type="button" class="primary" :disabled="filesLoading || !fileCrumbs.length" @click="openTransfer">传输文件</button>
-        <span v-if="downloadName" class="muted" role="status">正在下载 {{ downloadName }}</span>
-        <button v-if="downloadName" type="button" @click="downloadController.abort()">取消下载</button>
+        <span v-if="downloadName" class="muted" role="status">{{ downloadPaused ? '下载已暂停' : '正在下载' }} · {{ downloadName }}</span>
+        <button v-if="downloading && !downloadPaused" type="button" @click="pauseDownload">暂停下载</button>
+        <button v-if="downloadPaused" type="button" @click="continueDownload">继续下载</button>
+        <button v-if="downloading || downloadPaused" type="button" @click="cancelDownload">取消下载</button>
       </div>
-      <dialog ref="transferPanel" class="confirm-dialog" aria-labelledby="guest-transfer-title" @cancel.prevent="!transferRunning && transferPanel.close()">
+      <div v-if="downloadProgress" class="step-download-progress">
+        <progress :value="downloadProgress.bytes" :max="downloadProgress.total || 1" aria-label="Guest 下载进度" />
+        <span>{{ transferByteLabel(downloadProgress.bytes) }} / {{ transferByteLabel(downloadProgress.total) }}</span>
+      </div>
+      <dialog ref="transferPanel" class="confirm-dialog" aria-labelledby="guest-transfer-title" @cancel.prevent="!transferRunning && !transferCancelling && transferPanel.close()">
         <form class="dialog-form" @submit.prevent="transfer">
           <h2 id="guest-transfer-title">传输到 Guest</h2>
           <p class="muted">目标目录 {{ filePath }}</p>
           <label for="guest-transfer-mode">来源</label>
-          <select id="guest-transfer-mode" v-model="transferMode" :disabled="transferRunning"><option value="local">本地文件</option><option value="artifact">项目制品（支持大文件）</option></select>
+          <select id="guest-transfer-mode" v-model="transferMode" :disabled="transferRunning || transferCancelling"><option value="local">本地文件</option><option value="artifact">项目制品</option></select>
           <template v-if="transferMode === 'local'">
             <label for="guest-local-files">本地文件</label>
-            <input id="guest-local-files" type="file" multiple required :disabled="transferRunning" @change="selectedFiles = Array.from($event.target.files || [])" />
+            <input id="guest-local-files" ref="localUploadInput" type="file" multiple required :disabled="transferRunning || transferCancelling" @change="resetLocalSelection($event.target.files || [])" />
           </template>
           <template v-else>
             <label for="guest-transfer-artifact">制品</label>
@@ -587,11 +721,25 @@ onMounted(async () => {
             </select>
           </template>
           <p v-if="transferError" class="inline-error" role="alert">{{ transferError }}</p>
-          <p v-if="transferRunning" role="status">正在传输并核对 Guest SHA-256。</p>
+          <p v-if="transferNotice" class="muted" role="status">{{ transferNotice }}</p>
+          <div v-if="transferMode === 'local' && transferProgress" class="guest-upload-progress" role="status">
+            <strong>{{ transferProgress.index }} / {{ transferProgress.count }} · {{ transferProgress.name }}</strong>
+            <span>{{ transferPhases[transferProgress.phase] }}</span>
+            <progress v-if="transferProgress.phase === 'verify'" aria-label="等待 Guest 文件校验"></progress>
+            <template v-else>
+              <progress :value="transferProgress.bytes" :max="transferProgress.total" aria-label="当前文件上传进度"></progress>
+              <span class="muted">{{ transferByteLabel(transferProgress.bytes) }} / {{ transferByteLabel(transferProgress.total) }}</span>
+            </template>
+            <span v-if="transferProgress.resumed" class="muted">从已确认的分片继续。</span>
+            <span v-if="transferProgress.replacement" class="muted">旧会话已失效，已开启新的上传。</span>
+          </div>
+          <p v-else-if="transferRunning" role="status">正在传输并核对 Guest SHA-256。</p>
           <div class="dialog-actions">
-            <button type="button" :disabled="transferRunning" @click="transferPanel.close()">返回</button>
-            <button v-if="transferRunning" type="button" @click="transferController.abort()">取消传输</button>
-            <button class="primary" :disabled="transferRunning">开始传输</button>
+            <button type="button" :disabled="transferRunning || transferCancelling" @click="transferPanel.close()">返回</button>
+            <button v-if="transferRunning && transferMode === 'artifact'" type="button" @click="transferController.abort()">取消传输</button>
+            <button v-if="transferRunning && transferMode === 'local' && !transferCancelling" type="button" @click="transferController.abort()">暂停传输</button>
+            <button v-if="transferMode === 'local' && transferSession" type="button" :disabled="transferCancelling" @click="cancelGuestUpload">取消当前上传</button>
+            <button class="primary" :disabled="transferRunning || transferCancelling">{{ transferMode === 'local' && transferSession ? '继续传输' : '开始传输' }}</button>
           </div>
         </form>
       </dialog>
@@ -686,4 +834,8 @@ onMounted(async () => {
 .offline-actions summary > * + * { margin-inline-start: var(--space-2); }
 .offline-actions :is(code, pre) { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dependency-digest { max-width: 28rem; overflow-wrap: anywhere; }
+.guest-upload-progress { display: grid; gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
+.guest-upload-progress progress { width: 100%; accent-color: var(--brand); }
+.step-download-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); }
+.step-download-progress progress { width: 100%; accent-color: var(--brand); }
 </style>

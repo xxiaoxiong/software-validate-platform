@@ -43,6 +43,7 @@ NEW_IMAGE = os.environ.get("VVP_DRILL_NEW_IMAGE", "vvp/platform-backend:1.0.1")
 ADMIN_USER = "admin"
 ADMIN_PASS = secrets.token_urlsafe(24)
 EXPECTED_HEAD = os.environ.get("VVP_DRILL_EXPECTED_HEAD")
+VERIFY_UPLOAD = os.environ.get("VVP_DRILL_VERIFY_UPLOAD") == "1"
 
 CHECKS: dict[str, bool] = {}
 NOTES: dict[str, str] = {}
@@ -164,11 +165,38 @@ def project_keys(token: str) -> set[str]:
     return {item["key"] for item in response.json()}
 
 
-def create_project(token: str, key: str, name: str) -> None:
+def create_project(token: str, key: str, name: str) -> int:
     response = httpx.post(
         API + "/projects", headers=auth_headers(token), json={"key": key, "name": name}, timeout=30
     )
     response.raise_for_status()
+    return response.json()["id"]
+
+
+def upload_marker(token: str, project_id: int) -> tuple[int, str]:
+    fixture = ROOT / "fixtures/smoke/app.py"
+    data = fixture.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    headers = auth_headers(token)
+    root = f"{API}/projects/{project_id}/artifacts/upload-sessions"
+    staged = httpx.post(root, headers=headers, json={"filename": fixture.name, "size_bytes": len(data), "sha256": digest},
+                        timeout=30).raise_for_status().json()
+    session = f"{root}/{staged['id']}"
+    httpx.put(session + "/chunks/0", headers={**headers, "Content-Type": "application/octet-stream"}, content=data,
+              timeout=30).raise_for_status()
+    artifact = httpx.post(session + "/complete", headers=headers, json={"kind": "script"}, timeout=30).raise_for_status().json()
+    assert artifact["sha256"] == digest
+    return artifact["id"], digest
+
+
+def marker_digest(token: str, project_id: int, artifact_id: int) -> str:
+    headers = auth_headers(token)
+    root = f"{API}/projects/{project_id}"
+    ticket = httpx.post(root + "/read-tickets", headers=headers, json={"purpose": "artifact.download", "object_id": artifact_id},
+                        timeout=30).raise_for_status().json()
+    response = httpx.get(f"{root}/artifacts/{artifact_id}/download", headers={**headers, "X-VVP-Read-Ticket": ticket["ticket"]},
+                         timeout=30).raise_for_status()
+    return hashlib.sha256(response.content).hexdigest()
 
 
 def alembic_current() -> str:
@@ -234,7 +262,8 @@ def main() -> int:
                 "--username", ADMIN_USER, "--password-stdin", input_bytes=(ADMIN_PASS + "\n").encode())
         token = login()
         before_key = f"upgrade-before-{time.strftime('%H%M%S')}"
-        create_project(token, before_key, "升级前项目")
+        before_project = create_project(token, before_key, "升级前项目")
+        before_artifact = upload_marker(token, before_project) if VERIFY_UPLOAD else None
         base_alembic = alembic_current()
         base_image = backend_image()
         save("baseline.json", {
@@ -310,6 +339,10 @@ def main() -> int:
             before_key in upgraded_keys and head_ok,
             f"marker={before_key in upgraded_keys} alembic={upgraded_alembic}",
         )
+        if before_artifact:
+            artifact_id, digest = before_artifact
+            check("upgrade_preserves_uploaded_artifact", marker_digest(token, before_project, artifact_id) == digest,
+                  f"artifact={artifact_id} sha256={digest}")
         after_key = f"upgrade-after-{time.strftime('%H%M%S')}"
         create_project(token, after_key, "升级后项目")
         check("post_upgrade_write_ok", after_key in project_keys(token), after_key)
@@ -350,6 +383,10 @@ def main() -> int:
             rolled_alembic == base_alembic,
             f"{rolled_alembic} vs {base_alembic}",
         )
+        if before_artifact:
+            artifact_id, digest = before_artifact
+            check("rollback_preserves_uploaded_artifact", marker_digest(token, before_project, artifact_id) == digest,
+                  f"artifact={artifact_id} sha256={digest}")
         check("worker_running_after_rollback", worker_running(), "")
 
         save("post_upgrade.json", {

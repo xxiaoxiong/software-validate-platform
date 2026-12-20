@@ -59,8 +59,12 @@ def product_version_summaries(session: Session, project_id: int, product_ids: li
             summary["deployment_modes"].add(mode)
 
     history = version_history(project_id, list(summaries)).c
-    records = session.execute(select(history.product_version_id, history.status, history.phase).distinct(history.product_version_id)
-                              .order_by(history.product_version_id, history.created_at.desc(), history.record_id.desc())).all()
+    latest_history = (select(history.product_version_id, history.status, history.phase,
+                             func.row_number().over(partition_by=history.product_version_id,
+                                                    order_by=(history.created_at.desc(), history.record_id.desc(), history.source)).label("position"))
+                      .subquery())
+    records = session.execute(select(latest_history.c.product_version_id, latest_history.c.status, latest_history.c.phase)
+                              .where(latest_history.c.position == 1)).all()
     for version, status, phase in records:
         summaries[version]["validation_status"] = status
         summaries[version]["validation_phase"] = phase

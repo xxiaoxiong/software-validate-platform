@@ -105,9 +105,9 @@ def main():
 
                 page.get_by_role("button", name="传输文件").click()
                 dialog.get_by_label("本地文件", exact=True).set_input_files(sample)
-                with page.expect_response(re.compile(r"/files/upload$"), timeout=30000) as uploaded:
+                with page.expect_response(re.compile(r"/files/upload-sessions/[^/]+/complete$"), timeout=30000) as uploaded:
                     dialog.get_by_role("button", name="开始传输").click()
-                assert uploaded.value.status == 200
+                assert uploaded.value.status == 201
                 expect(dialog).not_to_be_visible()
                 row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=sample.name, exact=True))
                 chrome = context.new_cdp_session(page)
