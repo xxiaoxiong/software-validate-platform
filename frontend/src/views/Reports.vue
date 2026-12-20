@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ArrowLeft, Download, RefreshCw } from '@lucide/vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, downloadReport } from '../api'
 import { formatTime } from '../app/presentation'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -11,22 +11,39 @@ import StatusBadge from '../components/ui/StatusBadge.vue'
 
 const props = defineProps({ projectId: Number })
 const route = useRoute()
-const selection = computed(() => Number(route.query.report) || null)
+const router = useRouter()
+const verdicts = ['PASS_IN_SCOPE', 'CONDITIONAL', 'FAILED', 'BLOCKED', 'INCOMPLETE', 'UNVERIFIED']
+function idQuery(key) {
+  const value = route.query[key]
+  return typeof value === 'string' && /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647 ? value : ''
+}
+const selection = computed(() => Number(idQuery('report')) || null)
+const page = computed(() => Number(idQuery('page')) || 1)
+const filters = computed(() => ({
+  customer_id: idQuery('customer_id'),
+  product_id: idQuery('product_id'),
+  version_id: idQuery('product_id') ? idQuery('version_id') : '',
+  verdict: verdicts.includes(route.query.verdict) ? route.query.verdict : '',
+}))
+const listQuery = computed(() => ({
+  ...Object.fromEntries(Object.entries(filters.value).filter(([, value]) => value)),
+  ...(page.value > 1 ? { page: String(page.value) } : {}),
+}))
 const rows = ref([])
 const total = ref(0)
-const page = ref(1)
 const current = ref(null)
 const error = ref('')
 const busy = ref(false)
 const downloading = ref(false)
-const filters = reactive({ customer_id: '', product_id: '', version_id: '', verdict: '' })
 const customers = ref([])
 const products = ref([])
 const versions = ref([])
 const optionsError = ref('')
-const hasFilters = computed(() => Object.values(filters).some(Boolean))
+const versionsError = ref('')
+const hasFilters = computed(() => Object.values(filters.value).some(Boolean))
 let requestNumber = 0
 let productRequest = 0
+let optionsRequest = 0
 
 async function load() {
   const request = ++requestNumber
@@ -39,7 +56,7 @@ async function load() {
       const result = await api.report(props.projectId, id)
       if (request === requestNumber) current.value = result
     } else {
-      const data = await api.reports(props.projectId, page.value, filters)
+      const data = await api.reports(props.projectId, page.value, filters.value)
       if (request !== requestNumber) return
       rows.value = data.items
       total.value = data.total
@@ -65,37 +82,47 @@ async function download() {
 }
 
 function go(next) {
-  page.value = next
-  load()
+  router.push({ query: { ...listQuery.value, page: next > 1 ? String(next) : undefined } })
 }
 
-async function loadOptions() {
+function selectFilter(name, value) {
+  const query = { ...listQuery.value, page: undefined, [name]: value || undefined }
+  if (name === 'product_id') query.version_id = undefined
+  router.replace({ query })
+}
+
+async function loadOptions(projectId) {
+  const request = ++optionsRequest
+  customers.value = []
+  products.value = []
+  optionsError.value = ''
   try {
-    const [customerRows, productRows] = await Promise.all([api.customers(props.projectId), api.products(props.projectId)])
-    customers.value = customerRows
-    products.value = productRows
+    const [customerRows, productRows] = await Promise.all([api.customers(projectId), api.products(projectId)])
+    if (request === optionsRequest) {
+      customers.value = customerRows
+      products.value = productRows
+    }
   } catch (failure) {
-    optionsError.value = failure.message
+    if (request === optionsRequest) optionsError.value = failure.message
   }
 }
 
-async function selectProduct() {
+async function loadVersions(projectId, productId) {
   const capture = ++productRequest
-  filters.version_id = ''
   versions.value = []
-  optionsError.value = ''
-  go(1)
-  if (!filters.product_id) return
+  versionsError.value = ''
+  if (!productId) return
   try {
-    const product = await api.product(props.projectId, Number(filters.product_id))
+    const product = await api.product(projectId, Number(productId), { includeArtifacts: false })
     if (capture === productRequest) versions.value = product.versions || []
   } catch (failure) {
-    if (capture === productRequest) optionsError.value = failure.message
+    if (capture === productRequest) versionsError.value = failure.message
   }
 }
 
-onMounted(() => { load(); loadOptions() })
-watch(selection, load)
+watch(() => props.projectId, loadOptions, { immediate: true })
+watch(() => [props.projectId, filters.value.product_id], ([project, product]) => loadVersions(project, product), { immediate: true })
+watch(() => [props.projectId, selection.value, page.value, filters.value], load, { immediate: true })
 </script>
 
 <template>
@@ -103,7 +130,7 @@ watch(selection, load)
     <PageHeader :title="selection ? '报告 #' + selection : '报告与验收'"
       :description="selection ? current?.title : '查看已归档报告的结论、版本及生成时间。'">
       <template #actions>
-        <RouterLink v-if="selection" class="button" :to="{ name: 'reports', params: { projectId } }"><ArrowLeft :size="16" />返回报告</RouterLink>
+        <RouterLink v-if="selection" class="button" :to="{ name: 'reports', params: { projectId }, query: listQuery }"><ArrowLeft :size="16" />返回报告</RouterLink>
         <button v-if="current" class="primary" type="button" :disabled="downloading" @click="download"><Download :size="16" />{{ downloading ? '正在校验归档…' : '下载 HTML' }}</button>
         <button v-else type="button" :disabled="busy" @click="load"><RefreshCw :size="15" />刷新</button>
       </template>
@@ -157,22 +184,22 @@ watch(selection, load)
           <RouterLink v-if="current.deployment_run_id" :to="{ name: 'deployment-detail', params: { projectId, runId: current.deployment_run_id } }">部署 #{{ current.deployment_run_id }}</RouterLink>
           <RouterLink v-if="current.validation_task_id" :to="{ name: 'validation-task', params: { projectId, taskId: current.validation_task_id }, query: { attempt: current.validation_attempt_id } }">验证任务 #{{ current.validation_task_id }}</RouterLink>
           <RouterLink v-for="row in current.revisions" :key="row.id" class="button" :aria-current="row.id === current.id ? 'page' : undefined"
-            :to="{ query: { report: row.id } }">v{{ row.version }} · <StatusBadge :status="row.verdict" /></RouterLink>
+            :to="{ query: { ...listQuery, report: row.id } }">v{{ row.version }} · <StatusBadge :status="row.verdict" /></RouterLink>
         </div>
       </section>
     </template>
     <section v-else-if="!selection" class="surface" aria-label="归档报告">
       <div class="toolbar">
-        <div class="row"><label for="report-customer">客户</label><select id="report-customer" v-model="filters.customer_id" @change="go(1)"><option value="">全部客户</option><option v-for="row in customers" :key="row.id" :value="row.id">{{ row.name }}</option></select></div>
-        <div class="row"><label for="report-product">产品</label><select id="report-product" v-model="filters.product_id" @change="selectProduct"><option value="">全部产品</option><option v-for="row in products" :key="row.id" :value="row.id">{{ row.name }}</option></select></div>
-        <div class="row"><label for="report-product-version">产品版本</label><select id="report-product-version" v-model="filters.version_id" :disabled="!versions.length" @change="go(1)"><option value="">全部版本</option><option v-for="row in versions" :key="row.id" :value="row.id">{{ row.version }}</option></select></div>
-        <div class="row"><label for="report-verdict">最终结论</label><select id="report-verdict" v-model="filters.verdict" @change="go(1)"><option value="">全部结论</option><option v-for="value in ['PASS_IN_SCOPE', 'CONDITIONAL', 'FAILED', 'BLOCKED', 'INCOMPLETE', 'UNVERIFIED']" :key="value">{{ value }}</option></select></div>
+        <div class="row"><label for="report-customer">客户</label><select id="report-customer" :value="filters.customer_id" @change="selectFilter('customer_id', $event.target.value)"><option value="">全部客户</option><option v-for="row in customers" :key="row.id" :value="row.id">{{ row.name }}</option></select></div>
+        <div class="row"><label for="report-product">产品</label><select id="report-product" :value="filters.product_id" @change="selectFilter('product_id', $event.target.value)"><option value="">全部产品</option><option v-for="row in products" :key="row.id" :value="row.id">{{ row.name }}</option></select></div>
+        <div class="row"><label for="report-product-version">产品版本</label><select id="report-product-version" :value="filters.version_id" :disabled="!versions.length" @change="selectFilter('version_id', $event.target.value)"><option value="">全部版本</option><option v-for="row in versions" :key="row.id" :value="row.id">{{ row.version }}</option></select></div>
+        <div class="row"><label for="report-verdict">最终结论</label><select id="report-verdict" :value="filters.verdict" @change="selectFilter('verdict', $event.target.value)"><option value="">全部结论</option><option v-for="value in verdicts" :key="value">{{ value }}</option></select></div>
       </div>
-      <StatePanel v-if="optionsError" kind="error" title="部分筛选项不可用" :detail="optionsError" />
+      <StatePanel v-if="optionsError || versionsError" kind="error" title="部分筛选项不可用" :detail="[optionsError, versionsError].filter(Boolean).join(' ')" />
       <DataTable v-if="rows.length && !busy" label="报告列表">
         <thead><tr><th scope="col">报告</th><th scope="col">客户与产品</th><th scope="col">最终结论</th><th scope="col">版本</th><th scope="col">生成时间</th></tr></thead>
         <tbody><tr v-for="row in rows" :key="row.id">
-          <td><RouterLink :to="{ name: 'reports', params: { projectId }, query: { report: row.id } }">{{ row.title || '报告 #' + row.id }}</RouterLink></td>
+          <td><RouterLink :to="{ name: 'reports', params: { projectId }, query: { ...listQuery, report: row.id } }">{{ row.title || '报告 #' + row.id }}</RouterLink></td>
           <td>{{ row.customer || '—' }}<div class="muted">{{ row.product || '—' }} {{ row.product_version || '' }}</div></td>
           <td><StatusBadge :status="row.verdict" /></td><td>v{{ row.version }}</td><td><time :datetime="row.created_at">{{ formatTime(row.created_at) }}</time></td>
         </tr></tbody>

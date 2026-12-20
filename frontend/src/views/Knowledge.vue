@@ -193,6 +193,10 @@ onBeforeUnmount(() => { listRequest++; detailRequest++ })
           <div class="row">
             <RouterLink v-if="detail.report_id" :to="{ name: 'reports', params: { projectId }, query: { report: detail.report_id } }">报告 #{{ detail.report_id }}</RouterLink>
             <RouterLink v-if="detail.deployment_run_id" :to="{ name: 'deployment-detail', params: { projectId, runId: detail.deployment_run_id } }">部署 #{{ detail.deployment_run_id }}</RouterLink>
+            <RouterLink v-for="entry in detail.validation_attempts || []" :key="entry.attempt_id"
+              :to="{ name: 'validation-attempt-detail', params: { projectId, taskId: entry.task_id, attemptId: entry.attempt_id } }">
+              验证任务 #{{ entry.task_id }} · 尝试 #{{ entry.attempt_id }}
+            </RouterLink>
           </div>
         </section>
         <button v-if="mayEdit" type="button" class="danger-outline" @click="remove(detail)">删除记录</button>

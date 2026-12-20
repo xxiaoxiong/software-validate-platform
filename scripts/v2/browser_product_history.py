@@ -1,4 +1,5 @@
 """Verify the product workspace against real KVM deployments and fixed attempt revisions."""
+import hashlib
 import json
 import re
 import uuid
@@ -86,6 +87,87 @@ def inspect_workbench(password, project, product, original, latest, task, prior,
         evidence["archived_attempt"] = screenshot(page, "1440x900", "products-attempt-detail")
         page.get_by_role("link", name="返回版本历史", exact=True).click()
         expect(first).to_contain_text("尝试 1")
+        verify_knowledge_origin(page, scope, task, prior, report, evidence)
+        browser.close()
+
+
+def verify_knowledge_origin(page, scope, task, attempt, report, evidence):
+    title = "配方记录关联历史验证证据"
+    page.goto(f"{BASE}/{scope}/knowledge")
+    page.get_by_role("button", name="新建记录").click()
+    editor = page.get_by_role("dialog", name="新建问题记录")
+    editor.get_by_label("问题标题").fill(title)
+    editor.get_by_label("标签", exact=True).fill("历史验证")
+    editor.get_by_label("修复步骤").fill("打开已归档的验证尝试，核对实际部署证据。")
+    editor.get_by_label("关联报告").select_option(str(report))
+    with page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith("/knowledge-notes")) as created:
+        editor.get_by_role("button", name="保存问题").click()
+    assert created.value.status == 201, created.value.json()
+    note_id = created.value.json()["id"]
+    origin = page.get_by_role("link", name=f"验证任务 #{task} · 尝试 #{attempt}", exact=True)
+    expect(origin).to_have_count(1)
+    image = screenshot(page, "1440x900", "knowledge-historical-validation")
+    origin.click()
+    expect(page).to_have_url(re.compile(rf"/wizard/{task}/attempts/{attempt}$"))
+    expect(page.get_by_role("heading", name=f"验证尝试 #{attempt}", exact=True)).to_be_visible()
+    expect(page.get_by_role("region", name="执行与证据").get_by_role("link", name=f"报告 #{report}", exact=True)).to_be_visible()
+    page.go_back()
+    expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
+    page.get_by_role("button", name="删除记录", exact=True).click()
+    page.get_by_role("dialog", name="删除问题记录").get_by_role("button", name="删除记录", exact=True).click()
+    expect(page.get_by_text("问题记录已删除", exact=True)).to_be_visible()
+    evidence["knowledge_origin"] = {"note": note_id, "report": report, "task": task, "attempt": attempt,
+                                    "screenshot": image, "deleted": True}
+
+
+def inspect_reports(client, secret, scope, product, version, snapshot, run, original, evidence):
+    reports = [original]
+    for _ in range(21):
+        reports.append(post(client, f"{scope}deployment-runs/{run}/reports"))
+    assert [item["version"] for item in reports] == list(range(1, 23))
+    assert {item["verdict"] for item in reports} == {"INCOMPLETE"}
+    source = client.get(f"{scope}environment-snapshots/{snapshot}", params={"include_facts": False}).raise_for_status().json()
+    profile = client.get(f"{scope}environment-profiles/{source['profile_id']}").raise_for_status().json()
+    customer = profile["customer_id"]
+    with sync_playwright() as automation:
+        browser = automation.chromium.launch(channel="chrome")
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        login(page, secret, "1440x900", project_id=int(scope.split("/")[1]))
+        page.goto(f"{BASE}/{scope}reports")
+        page.get_by_label("客户", exact=True).select_option(str(customer))
+        page.get_by_label("产品", exact=True).select_option(str(product))
+        page.get_by_label("产品版本", exact=True).select_option(str(version))
+        page.get_by_label("最终结论", exact=True).select_option("INCOMPLETE")
+        table = page.get_by_role("region", name="报告列表")
+        expect(table.get_by_role("row")).to_have_count(21)
+        page.get_by_role("button", name="下一页", exact=True).click()
+        expect(table.get_by_role("row")).to_have_count(3)
+        expect(page.get_by_text("共 22 条 · 第 2 页", exact=True)).to_be_visible()
+        page.reload()
+        expect(page.get_by_text("共 22 条 · 第 2 页", exact=True)).to_be_visible()
+        expect(page.get_by_label("客户", exact=True)).to_have_value(str(customer))
+        expect(page.get_by_label("产品", exact=True)).to_have_value(str(product))
+        expect(page.get_by_label("产品版本", exact=True)).to_have_value(str(version))
+        expect(page.get_by_label("最终结论", exact=True)).to_have_value("INCOMPLETE")
+        page.locator(f'a[href$="report={original["report_id"]}"]').click()
+        expect(page.get_by_role("heading", name=f'报告 #{original["report_id"]}', exact=True)).to_be_visible()
+        with page.expect_download() as downloaded:
+            page.get_by_role("button", name="下载 HTML", exact=True).click()
+        with downloaded.value.path().open("rb") as content:
+            assert hashlib.file_digest(content, "sha256").hexdigest() == original["sha256"]
+        revision = page.get_by_role("link", name=re.compile(r"^v22\b"))
+        revision.click()
+        expect(page.get_by_role("heading", name=f'报告 #{reports[-1]["report_id"]}', exact=True)).to_be_visible()
+        expect(revision).to_have_attribute("aria-current", "page")
+        no_overflow(page)
+        evidence["report_versions"] = {
+            "count": len(reports), "first_sha256": original["sha256"], "customer": customer,
+            "first": original["report_id"], "latest": reports[-1]["report_id"],
+            "versions_view": screenshot(page, "1440x900", "report-actual-version-history"),
+        }
+        page.get_by_role("link", name="返回报告", exact=True).click()
+        expect(page.get_by_text("共 22 条 · 第 2 页", exact=True)).to_be_visible()
+        evidence["report_versions"]["preserved_list_view"] = screenshot(page, "1440x900", "report-filtered-page-two")
         browser.close()
 
 
@@ -145,6 +227,7 @@ def verify(client, settings, evidence):
                         actual_bound_deployment=bound_run, actual_independent_deployment=direct_run,
                         original_history=original_list, latest_history=latest_list, wrong_task_http=denied.status_code)
         inspect_workbench(settings["admin"], project, product, original, latest, task, first["id"], direct_run, report["report_id"], evidence)
+        inspect_reports(client, settings["admin"], scope, product["id"], original, snapshot, bound_run, report, evidence)
     finally:
         evidence["cleanup"] = {}
         for guest in guest_ids:

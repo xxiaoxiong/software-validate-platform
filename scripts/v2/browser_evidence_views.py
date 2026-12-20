@@ -88,7 +88,7 @@ def reports(page, docker, attempt):
     page.get_by_label("最终结论").select_option("PASS_IN_SCOPE")
     page.get_by_label("产品", exact=True).select_option(str(attempt["binding"]["product_id"]))
     page.get_by_label("产品版本").select_option(str(attempt["binding"]["product_version_id"]))
-    page.locator(f'a[href$="?report={report_id}"]').click()
+    page.locator(f'a[href$="report={report_id}"]').click()
     expect(page.get_by_role("heading", name=f"报告 #{report_id}", exact=True)).to_be_visible()
     expect(page.get_by_text("2 / 2 项必测 · 已签验", exact=True)).to_be_visible()
     evidence = screenshot(page, "1440x900", "report-coverage")

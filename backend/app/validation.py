@@ -8,6 +8,14 @@ from app.errors import ApiError
 from app.models import Artifact, CompatibilityRun, DeploymentRun, Report, ReproductionPlan, Sandbox, ValidationAttempt, ValidationTask
 
 
+def deployment_validation_origin(session: Session, project_id: int, run_id: int | None):
+    if run_id is None:
+        return None
+    return session.execute(select(ValidationAttempt.task_id, ValidationAttempt.id)
+                           .join(ValidationTask, ValidationTask.id == ValidationAttempt.task_id)
+                           .where(ValidationTask.project_id == project_id, ValidationAttempt.deployment_run_id == run_id)).first()
+
+
 def latest_deployment_report(run_id, project_id):
     return (select(Report.id, Report.version, Report.verdict).where(Report.deployment_run_id == run_id, Report.project_id == project_id)
             .order_by(Report.version.desc(), Report.id.desc()).limit(1).lateral())

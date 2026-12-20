@@ -14,6 +14,7 @@ from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
 from app.models import DeploymentRun, KnowledgeNote, Report
+from app.validation import deployment_validation_origin
 
 router = APIRouter(tags=["knowledge"])
 
@@ -156,7 +157,19 @@ def get_note(project_id: int, note_id: int, user: CurrentUser, session: DbSessio
     note = session.get(KnowledgeNote, note_id)
     if note is None or note.project_id != project_id:
         raise ApiError("NOT_FOUND", "记录不存在", status_code=404)
-    return _to_dict(session, note)
+    data = _to_dict(session, note)
+    report = session.get(Report, note.report_id) if note.report_id else None
+    related_runs = {note.deployment_run_id}
+    if report and report.project_id == project_id:
+        related_runs.add(report.deployment_run_id)
+    origins = set()
+    for run_id in sorted(run_id for run_id in related_runs if run_id is not None):
+        origin = deployment_validation_origin(session, project_id, run_id)
+        if origin:
+            origins.add((origin.task_id, origin.id))
+    return {**data, "validation_attempts": [
+        {"task_id": task_id, "attempt_id": attempt_id} for task_id, attempt_id in sorted(origins)
+    ]}
 
 
 @router.patch("/projects/{project_id}/knowledge-notes/{note_id}")

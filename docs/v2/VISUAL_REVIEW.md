@@ -74,3 +74,5 @@ Guest 传输对话框显示当前文件、实际已传输字节和目标目录�
 配方工作区显示草稿和发布状态。编辑器保留保存草稿及发布两个入口，另一页面已更新时会在原表单中提示重新打开。[配方草稿](../../artifacts/v2/screenshots/recipe-drafts/1440x900/recipe-draft-editor.jpg) · [并行编辑提示](../../artifacts/v2/screenshots/recipe-drafts/1440x900/recipe-draft-stale.jpg) · [版本记录](../../artifacts/v2/screenshots/recipe-drafts/1440x900/recipe-draft-version-history.jpg)
 
 自动检查轮次的四种状态保持独立汇总。桌面表格可完整阅读，手机宽度下横向滚动限定在表格区域。历史轮次与当前执行状态各有标记。[1440×900](../../artifacts/v2/screenshots/automatic-checks-final/1440x900/automatic-checks-history.jpg) · [1280×720](../../artifacts/v2/screenshots/automatic-checks-final/1280x720/automatic-checks-history.jpg) · [412×892](../../artifacts/v2/screenshots/automatic-checks-final/412x892/automatic-checks-history.jpg)
+
+报告列表返回后保留筛选及页码。知识条目详情将真实报告和固定验证尝试并列，用户可直接回查历史证据。[报告第二页](../../artifacts/v2/screenshots/knowledge-report/1440x900/report-filtered-page-two.jpg) · [报告版本](../../artifacts/v2/screenshots/knowledge-report/1440x900/report-actual-version-history.jpg) · [常见问题关联证据](../../artifacts/v2/screenshots/knowledge-report/1440x900/knowledge-historical-validation.jpg)

@@ -36,12 +36,10 @@ from app.models import (
     Report,
     ReproductionPlan,
     Sandbox,
-    ValidationAttempt,
-    ValidationTask,
     utcnow,
 )
 from app.storage.local import storage
-from app.validation import lock_attempt, match_binding
+from app.validation import deployment_validation_origin, lock_attempt, match_binding
 
 router = APIRouter(tags=["deployment"])
 
@@ -77,14 +75,6 @@ def _checklist_version(session: DbSession, project_id: int, version_id: int, *, 
     product = session.get(Product, version.product_id) if version else None
     if not product or product.project_id != project_id:
         raise ApiError("NOT_FOUND", "产品版本不存在", status_code=404)
-
-
-def _validation_origin(session: DbSession, project_id: int, run_id: int | None):
-    if run_id is None:
-        return None
-    return session.execute(select(ValidationAttempt.task_id, ValidationAttempt.id)
-                           .join(ValidationTask, ValidationTask.id == ValidationAttempt.task_id)
-                           .where(ValidationTask.project_id == project_id, ValidationAttempt.deployment_run_id == run_id)).first()
 
 
 @router.get("/projects/{project_id}/product-versions/{version_id}/acceptance-checklists")
@@ -323,7 +313,7 @@ def get_deployment_run(project_id: int, run_id: int, user: CurrentUser, session:
     if run is None or run.project_id != project_id:
         raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
     data = run_to_dict(run, include_steps=True)
-    link = _validation_origin(session, project_id, run.id)
+    link = deployment_validation_origin(session, project_id, run.id)
     if link:
         data["validation_task_id"], data["validation_attempt_id"] = link
     sandbox = session.get(Sandbox, run.sandbox_id)
@@ -574,7 +564,7 @@ def get_report(project_id: int, report_id: int, user: CurrentUser, session: DbSe
     report = session.get(Report, report_id)
     if report is None or report.project_id != project_id:
         raise ApiError("NOT_FOUND", "报告不存在", status_code=404)
-    attempt = _validation_origin(session, project_id, report.deployment_run_id)
+    attempt = deployment_validation_origin(session, project_id, report.deployment_run_id)
     revisions = session.execute(select(Report.id, Report.version, Report.verdict).where(
         Report.project_id == project_id, Report.deployment_run_id == report.deployment_run_id,
     ).order_by(Report.version.desc())).all() if report.deployment_run_id else []
