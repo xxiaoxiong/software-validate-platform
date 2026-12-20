@@ -38,6 +38,33 @@ def check_oci(page, nav, archive, destination):
     return {"sha256": artifact["sha256"], "architectures": artifact["analysis"]["architectures"]}
 
 
+def check_recipe_draft(page, destination):
+    page.get_by_role("navigation", name="产品版本资产").get_by_role("button", name="部署配方", exact=True).click()
+    page.get_by_role("button", name="新建配方", exact=True).click()
+    recipe = page.get_by_role("dialog", name="新建部署配方")
+    recipe.get_by_label("配方名称", exact=True).fill("离线配方草稿核对")
+    recipe.get_by_label("步骤名称").fill("核对受控制品")
+    with page.expect_response(lambda reply: reply.request.method == "POST" and reply.url.endswith("/recipes")) as created:
+        recipe.get_by_role("button", name="保存草稿", exact=True).click()
+    assert created.value.status == 201
+    draft = created.value.json()
+    assert draft["state"] == "draft"
+    page.reload()
+    page.get_by_role("button", name="编辑草稿", exact=True).click()
+    editor = page.get_by_role("dialog", name="编辑配方草稿", exact=True)
+    expect(editor.get_by_label("配方名称", exact=True)).to_have_value("离线配方草稿核对")
+    editor.get_by_label("Guest 命令", exact=True).fill("test -s /opt/vvp-artifacts/app.py")
+    with page.expect_response(lambda reply: reply.request.method == "PUT" and reply.url.endswith(f"/recipes/{draft['id']}")) as saved:
+        editor.get_by_role("button", name="发布配方", exact=True).click()
+    assert saved.value.status == 200
+    published = saved.value.json()
+    assert published["state"] == "published" and published["id"] == draft["id"]
+    expect(page.get_by_text("已发布", exact=True)).to_be_visible()
+    no_overflow(page)
+    page.screenshot(path=destination / "clean-workbench-recipe.jpg", quality=87, animations="disabled")
+    return {"recipe_id": published["id"], "state": published["state"]}
+
+
 def main():
     destination = Path(sys.argv[1])
     browser_base = os.environ["VVP_TEST_PAGE"]
@@ -118,6 +145,10 @@ def main():
         if archive:
             result["packaged_oci_analysis"] = check_oci(page, nav, Path(archive), destination)
             checks["packaged_oci_reports_both_architectures"] = True
+        if os.environ.get("AT14_RECIPE_DRAFT") == "1":
+            assert archive, "Recipe verification needs the product version prepared for OCI verification"
+            result["packaged_recipe"] = check_recipe_draft(page, destination)
+            checks["packaged_recipe_draft_reopened_and_published"] = True
         assert not errors, errors
         browser.close()
     result.update(status="PASS", detail="Packaged workbench opened through local SSH forwarding after the Guest reboot")
