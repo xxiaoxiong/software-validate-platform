@@ -9,11 +9,13 @@ import hashlib
 import io
 import os
 import posixpath
+import re
 import shlex
 import stat
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -28,6 +30,8 @@ from app.storage.local import storage
 
 FILE_ALLOWED_PREFIXES = ("/home/", "/opt/", "/srv/", "/tmp/", "/var/log/", "/var/tmp/", "/data/", "/root/")
 FILE_DENIED = ("/etc/shadow", "/etc/sudoers", "/boot/", "/dev/", "/proc/", "/sys/", "/run/secrets/")
+GUEST_TEXT_LIMIT = 1024 * 1024
+_BINARY_CONTROLS = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 def check_guest_path(path: str) -> str:
@@ -118,6 +122,17 @@ def _check_remote_file(sftp: paramiko.SFTPClient, path: str, *, directory: bool 
             safe = stat.S_ISREG(mode)
         if not safe:
             raise ApiError("FORBIDDEN_PATH", "文件接口禁止符号链接和特殊设备", status_code=403)
+
+
+def _decode_guest_text(data: bytes) -> str:
+    if len(data) > GUEST_TEXT_LIMIT:
+        raise ApiError("FILE_TOO_LARGE", "文件超过 1 MiB 在线编辑上限", status_code=413)
+    if _BINARY_CONTROLS.search(data):
+        raise ApiError("NOT_TEXT_FILE", "在线编辑仅支持 UTF-8 文本文件", status_code=415)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ApiError("NOT_TEXT_FILE", "在线编辑仅支持 UTF-8 文本文件", status_code=415) from exc
 
 
 class GuestConnector:
@@ -467,27 +482,63 @@ class GuestConnector:
         finally:
             sftp.close()
 
-    def read_text(self, path: str, max_bytes: int = 1024 * 1024) -> str:
+    def read_text(self, path: str) -> str:
         client = self._client or self._connect()
         sftp = client.open_sftp()
         try:
+            sftp.get_channel().settimeout(45)
             _check_remote_file(sftp, path)
             with sftp.open(path, "rb") as fh:
-                data = fh.read(max_bytes + 1)
-            if len(data) > max_bytes:
-                raise ApiError("FILE_TOO_LARGE", "文件超过在线查看上限", status_code=413)
-            return data.decode("utf-8", "replace")
+                if not stat.S_ISREG(fh.stat().st_mode or 0):
+                    raise ApiError("FORBIDDEN_PATH", "文件接口禁止特殊设备", status_code=403)
+                return _decode_guest_text(fh.read(GUEST_TEXT_LIMIT + 1))
         finally:
             sftp.close()
 
-    def write_text(self, path: str, content: str) -> None:
+    def write_text(self, path: str, content: str, expected_sha256: str | None = None) -> dict:
+        data = content.encode("utf-8")
+        _decode_guest_text(data)
+        digest = hashlib.sha256(data).hexdigest()
+        temporary = posixpath.join(posixpath.dirname(path), ".vvp-text-" + uuid.uuid4().hex)
         client = self._client or self._connect()
         sftp = client.open_sftp()
+        staged = False
         try:
+            sftp.get_channel().settimeout(45)
             _check_remote_file(sftp, path)
-            with sftp.open(path, "w") as fh:
-                fh.write(content)
+            with sftp.open(temporary, "wx") as output:
+                staged = True
+                output.chmod(0o600)
+                output.write(data)
+            sftp.chmod(temporary, 0o640)
+            _check_remote_file(sftp, path)
+            try:
+                current = sftp.open(path, "r+b")
+            except FileNotFoundError as exc:
+                if expected_sha256 is not None:
+                    raise ApiError("GUEST_FILE_CHANGED", "文件已移除，请重新打开目录", status_code=409) from exc
+                sftp.rename(temporary, path)
+            else:
+                with current:
+                    original = current.stat()
+                    if not stat.S_ISREG(original.st_mode or 0):
+                        raise ApiError("FORBIDDEN_PATH", "文件接口禁止特殊设备", status_code=403)
+                    previous = current.read(GUEST_TEXT_LIMIT + 1)
+                _decode_guest_text(previous)
+                if expected_sha256 is not None and expected_sha256 != hashlib.sha256(previous).hexdigest():
+                    raise ApiError("GUEST_FILE_CHANGED", "文件内容已变化，请重新打开文件再保存", status_code=409)
+                proposed = sftp.stat(temporary)
+                if (original.st_uid, original.st_gid) != (proposed.st_uid, proposed.st_gid):
+                    sftp.chown(temporary, original.st_uid, original.st_gid)
+                sftp.chmod(temporary, original.st_mode & 0o777)
+                _check_remote_file(sftp, path)
+                sftp.posix_rename(temporary, path)
+            staged = False
+            return {"bytes": len(data), "sha256": digest}
         finally:
+            if staged:
+                with suppress(OSError):
+                    sftp.remove(temporary)
             sftp.close()
 
     def mkdir_p(self, path: str) -> None:

@@ -99,7 +99,7 @@ async function scopedRead(projectId, purpose, objectId, path, { signal, guestPat
 
 // A resume key only holds an opaque session ID. The server's received-chunk list is authoritative.
 async function uploadWithSession(projectId, file, { kind, productVersionId, deploymentMode, userId, onProgress, onSession, signal, guest }) {
-  if (!file.size) throw new Error('请选择非空制品文件。')
+  if (!file.size && !guest) throw new Error('请选择非空制品文件。')
   const report = (phase, bytes, extra = {}) => onProgress?.({ phase, bytes, total: file.size, ...extra })
   report('hash', 0)
   const digest = await hashFile(file, { signal, onProgress: bytes => report('hash', bytes) })

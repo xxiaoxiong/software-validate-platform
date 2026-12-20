@@ -68,3 +68,5 @@ Docker 配方弹窗并列展示离线依赖名称与摘要，凭据配置下沉�
 制品上传区展示文件名、大小和绑定字段。Chrome 过期恢复实测显示新会话的完成进度、摘要及旧会话过期说明。[拖放后](../../artifacts/v2/screenshots/upload-recovery/1440x900/artifact-upload-drop.jpg) · [会话过期后恢复](../../artifacts/v2/screenshots/upload-recovery/1440x900/artifact-upload-expired-recovered.jpg)
 
 Guest 传输对话框显示当前文件、实际已传输字节和目标目录。下载暂停时，当前位置与继续、取消操作保留在文件页顶部，完成后显示摘要核对结果。[上传暂停](../../artifacts/v2/screenshots/guest-download-resume/1440x900/guest-direct-upload-paused.jpg) · [下载暂停](../../artifacts/v2/screenshots/guest-download-resume/1440x900/guest-download-paused.jpg) · [下载完成](../../artifacts/v2/screenshots/guest-download-resume/1440x900/guest-download-verified.jpg)
+
+文件清单同时展示可读容量和实际修改时间，固定文本编辑器的状态提示出现在内容旁。保存冲突时，用户的输入留在原处。Chrome 与 Edge 的文件页均通过横向溢出检查。[Chrome 覆盖确认](../../artifacts/v2/screenshots/guest-file-workspace/1440x900/guest-editor-confirm-overwrite.jpg) · [Chrome 保存冲突](../../artifacts/v2/screenshots/guest-file-workspace/1440x900/guest-editor-conflict.jpg) · [Edge 重新打开](../../artifacts/v2/screenshots/guest-file-workspace/1280x720/guest-editor-reopened.jpg)

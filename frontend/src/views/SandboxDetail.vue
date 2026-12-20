@@ -47,7 +47,9 @@ const pathDraft = ref(filePath.value)
 const fileCrumbs = ref([])
 const filesLoading = ref(false)
 const fileListError = ref('')
-const editing = ref({ path: '', content: '' })
+const editing = ref(null)
+const editingError = ref('')
+const savingFile = ref(false)
 const fileMessage = ref('')
 const transferPanel = ref(null)
 const transferMode = ref('local')
@@ -111,7 +113,8 @@ function appendReceipt(receipts, result) {
 function transferByteLabel(bytes) {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KiB`
-  return `${(bytes / 1024 ** 2).toFixed(1)} MiB`
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`
+  return `${(bytes / 1024 ** 3).toFixed(2)} GiB`
 }
 
 async function transferLocalFiles(receipts) {
@@ -387,7 +390,10 @@ async function loadFiles(path) {
   try {
     const data = await api.listFiles(props.projectId, props.sandboxId, path)
     if (revision !== listingRevision) return
-    if (filePath.value !== data.path) editing.value = { path: '', content: '' }
+    if (filePath.value !== data.path) {
+      editing.value = null
+      editingError.value = ''
+    }
     files.value = data.entries || []
     fileCrumbs.value = data.breadcrumbs || []
     filePath.value = data.path
@@ -405,28 +411,40 @@ async function openFile(entry) {
     return
   }
   const revision = ++readingRevision
-  error.value = ''
+  editing.value = null
+  editingError.value = ''
   try {
     const data = await api.readFile(props.projectId, props.sandboxId, entry.path)
     if (revision !== readingRevision) return
-    editing.value = { path: data.path, content: data.content }
+    editing.value = data
     fileMessage.value = `已读取 ${data.path}`
   } catch (e) {
-    if (revision === readingRevision) error.value = e.message
+    if (revision === readingRevision) editingError.value = e.message
   }
 }
 
 async function saveFile() {
-  error.value = ''
+  const file = editing.value
+  if (!file || savingFile.value) return
+  if (!await confirmAction('保存会覆盖当前 Guest 文件。', { title: '保存文件' })) return
+  if (file !== editing.value) return
+  savingFile.value = true
+  editingError.value = ''
   fileMessage.value = ''
   try {
     const data = await api.writeFile(props.projectId, props.sandboxId, {
-      path: editing.value.path,
-      content: editing.value.content
+      path: file.path,
+      content: file.content,
+      expected_sha256: file.sha256,
     })
-    fileMessage.value = `已保存 ${data.path}（${data.bytes} 字节）`
+    if (file === editing.value) {
+      file.sha256 = data.sha256
+      fileMessage.value = `已保存 ${data.path}（${data.bytes} 字节）`
+    }
   } catch (e) {
-    error.value = e.message
+    if (file === editing.value) editingError.value = e.message
+  } finally {
+    savingFile.value = false
   }
 }
 
@@ -764,7 +782,7 @@ onMounted(async () => {
           <tr v-for="entry in files" :key="entry.path">
             <td>{{ entry.name }}</td>
             <td>{{ entry.is_dir ? '目录' : '文件' }}</td>
-            <td class="muted">{{ entry.is_dir ? '-' : entry.size }}</td>
+            <td class="muted" :title="entry.is_dir ? undefined : `${entry.size} 字节`">{{ entry.is_dir ? '-' : transferByteLabel(entry.size) }}</td>
             <td>{{ formatTime(entry.mtime == null ? null : entry.mtime * 1000) }}</td>
             <td class="muted">{{ entry.mode }}</td>
             <td><button v-if="entry.is_dir || entry.size <= 1024 * 1024" @click="openFile(entry)">{{ entry.is_dir ? '进入' : '查看' }}</button>
@@ -773,11 +791,13 @@ onMounted(async () => {
         </table>
         <p v-if="!files.length && !filesLoading && !fileListError" class="muted">{{ fileCrumbs.length ? '当前目录为空。' : '启动沙箱后可浏览 Guest 文件。' }}</p>
       </div>
-      <div v-if="editing.path" style="margin-top: 8px">
+      <p v-if="editingError" class="inline-error" role="alert">{{ editingError }}</p>
+      <div v-if="editing" class="guest-file-editor">
         <p class="muted">{{ editing.path }}</p>
-        <textarea v-model="editing.content" aria-label="Guest 文件内容" style="width: 100%; height: 240px; font-family: Consolas, monospace; font-size: 12px"></textarea>
+        <textarea v-model="editing.content" aria-label="Guest 文件内容" :readonly="savingFile || !canTransfer" maxlength="1048576"></textarea>
         <div class="row">
-          <button v-if="canTransfer" class="primary" @click="async () => { if (await confirmAction('保存会覆盖当前 Guest 文件。', { title: '保存文件' })) saveFile() }">保存到 Guest</button>
+          <button v-if="canTransfer" class="primary" :disabled="savingFile" @click="saveFile">{{ savingFile ? '正在保存' : '保存到 Guest' }}</button>
+          <button type="button" @click="editing = null; editingError = ''">关闭文件</button>
         </div>
       </div>
     </div>
@@ -838,4 +858,7 @@ onMounted(async () => {
 .guest-upload-progress progress { width: 100%; accent-color: var(--brand); }
 .step-download-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); }
 .step-download-progress progress { width: 100%; accent-color: var(--brand); }
+.guest-file-editor { display: grid; gap: var(--space-3); margin-top: var(--space-4); }
+.guest-file-editor p { margin: 0; overflow-wrap: anywhere; }
+.guest-file-editor textarea { width: 100%; min-height: 14rem; font-family: ui-monospace, Consolas, monospace; }
 </style>

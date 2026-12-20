@@ -46,7 +46,7 @@ from app.models import (
     ValidationTask,
     utcnow,
 )
-from app.sandbox.guest import check_guest_path, guest_directory_breadcrumbs
+from app.sandbox.guest import GUEST_TEXT_LIMIT, check_guest_path, guest_directory_breadcrumbs
 from app.sandbox.offline_packages import OfflinePackageProfile, bind_offline_packages
 from app.sandbox.provisioning import SystemProfile
 from app.sandbox.service import (
@@ -132,7 +132,8 @@ class SandboxCreate(BaseModel):
 
 class FileWrite(BaseModel):
     path: str
-    content: str = Field(max_length=2 * 1024 * 1024)
+    content: str = Field(max_length=GUEST_TEXT_LIMIT)
+    expected_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class GuestArtifactCopy(BaseModel):
@@ -673,31 +674,38 @@ def read_file(
     project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession, path: str = Query(...)
 ) -> dict:
     ensure_project_access(session, user, project_id)
-    _get_sandbox(session, project_id, sandbox_id)
+    sandbox = _get_sandbox(session, project_id, sandbox_id)
     path = check_guest_path(path)
-    sandbox = session.get(Sandbox, sandbox_id)
-    connector = _ssh_connector(session, sandbox)  # type: ignore[arg-type]
+    connector = _ssh_connector(session, sandbox)
     try:
         content = connector.read_text(path)
+    except FileNotFoundError as exc:
+        raise ApiError("NOT_FOUND", "Guest 文件不存在", status_code=404) from exc
+    except PermissionError as exc:
+        raise ApiError("FORBIDDEN_PATH", "Guest 账号无权读取该文件", status_code=403) from exc
     finally:
         connector.close()
-    return {"path": path, "content": content}
+    return {"path": path, "content": content, "sha256": hashlib.sha256(content.encode()).hexdigest()}
 
 
 @router.put("/projects/{project_id}/sandboxes/{sandbox_id}/files/content")
 def write_file(project_id: int, sandbox_id: int, payload: FileWrite, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    _get_sandbox(session, project_id, sandbox_id)
     path = check_guest_path(payload.path)
-    sandbox = session.get(Sandbox, sandbox_id)
-    connector = _ssh_connector(session, sandbox)  # type: ignore[arg-type]
+    sandbox = _reserve_file_transfer(session, project_id, sandbox_id)
+    require_sandbox_open(sandbox)
+    connector = _ssh_connector(session, sandbox)
     try:
-        connector.write_text(path, payload.content)
+        receipt = connector.write_text(path, payload.content, payload.expected_sha256)
+    except FileNotFoundError as exc:
+        raise ApiError("NOT_FOUND", "Guest 目录或文件不存在", status_code=404) from exc
+    except PermissionError as exc:
+        raise ApiError("FORBIDDEN_PATH", "Guest 账号无权保存该文件或保留其权限", status_code=403) from exc
     finally:
         connector.close()
     record_audit(session, action="sandbox.file_write", user=user, project_id=project_id, object_type="sandbox", object_id=sandbox_id, detail={"path": path})
     session.commit()
-    return {"path": path, "bytes": len(payload.content.encode())}
+    return {"path": path, **receipt}
 
 
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/files/upload")

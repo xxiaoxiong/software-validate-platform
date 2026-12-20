@@ -16,6 +16,7 @@ SAMPLE = ROOT / "artifacts/v2/samples/transfer-1gib.bin"
 CHUNK = re.compile(r"/upload-sessions/([^/]+)/chunks/(\d+)$")
 TARGET = f"/home/vvp/{SAMPLE.name}"
 RANGE_TEST = os.environ.get("VVP_VERIFY_GUEST_DOWNLOAD") == "1"
+NATIVE_DEST = os.environ.get("VVP_GUEST_NATIVE_OUTPUT")
 
 
 def transfer_dialog(page, file: Path):
@@ -78,12 +79,49 @@ def verify_browser_download(client, page, network, scope, guest_id, evidence):
     evidence.update(changed_same_size_http=412, out_of_bounds_http=416)
 
 
+def verify_native_download(page, network, digest, evidence):
+    destination = Path(NATIVE_DEST).resolve()
+    assert destination.is_relative_to(ROOT / "artifacts/v2") and not destination.exists()
+    page.reload()
+    page.get_by_role("heading", name="文件浏览", exact=True).wait_for()
+    page.evaluate("document.title = 'VVP Guest 原生下载验收'")
+    row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=SAMPLE.name, exact=True))
+    network.send("Network.emulateNetworkConditions", {"offline": False, "latency": 25,
+                 "downloadThroughput": 16 * 1024**2, "uploadThroughput": -1})
+    # The ordinary desktop Save As window must select this path before the response can begin.
+    with page.expect_response(lambda response: "/files/download?" in response.url, timeout=240_000) as begun:
+        row.get_by_role("button", name="下载", exact=True).click()
+        print(f"原生保存窗口等待保存至 {destination}", flush=True)
+    assert begun.value.status == 200 and begun.value.headers["x-vvp-sha256"] == digest
+    page.wait_for_function("""() => {
+      const el = document.querySelector('progress[aria-label="Guest 下载进度"]')
+      return el && el.value > 0 && el.value < el.max
+    }""", timeout=30_000)
+    page.get_by_role("button", name="暂停下载", exact=True).click()
+    resume = page.get_by_role("button", name="继续下载", exact=True)
+    expect(resume).to_be_visible()
+    offset = page.get_by_role("progressbar", name="Guest 下载进度").evaluate("node => node.value")
+    assert 0 < offset < SAMPLE.stat().st_size
+    evidence["paused"] = screenshot(page, "1440x900", "guest-native-download-paused")
+    network.send("Network.emulateNetworkConditions", {"offline": False, "latency": 0,
+                 "downloadThroughput": -1, "uploadThroughput": -1})
+    with page.expect_response(lambda response: "/files/download?" in response.url, timeout=60_000) as resumed:
+        resume.click()
+    assert resumed.value.status == 206 and resumed.value.request.headers["range"] == f"bytes={offset}-"
+    expect(page.get_by_text("下载完成，已核对文件 SHA-256。", exact=True)).to_be_visible(timeout=300_000)
+    with destination.open("rb") as saved:
+        assert hashlib.file_digest(saved, "sha256").hexdigest() == digest
+    assert destination.stat().st_size == SAMPLE.stat().st_size
+    evidence.update(path=str(destination.relative_to(ROOT)), bytes=destination.stat().st_size,
+                    sha256=digest, continued_at=offset, continuation_status=206)
+
+
 def browser_transfer(client, password, scope, guest_id, digest, evidence):
     project_id = int(scope.split("/")[1])
     route = f"{scope}sandboxes/{guest_id}"
     sessions = f"{route}/files/upload-sessions"
     with sync_playwright() as automation:
-        browser = automation.chromium.launch(channel="chrome")
+        browser = automation.chromium.launch(channel="chrome", headless=not NATIVE_DEST)
         context = browser.new_context(viewport={"width": 1440, "height": 900})
         page = context.new_page()
         network = context.new_cdp_session(page)
@@ -154,6 +192,9 @@ def browser_transfer(client, password, scope, guest_id, digest, evidence):
         if RANGE_TEST:
             evidence["browser_download"] = {}
             verify_browser_download(client, page, network, scope, guest_id, evidence["browser_download"])
+        if NATIVE_DEST:
+            evidence["native_download"] = {}
+            verify_native_download(page, network, digest, evidence["native_download"])
         browser.close()
 
 
@@ -207,7 +248,8 @@ def main():
                     assert evidence["cleanup"] == "SUCCEEDED"
                 client.patch(scope.rstrip("/"), json={"archived": True}).raise_for_status()
     finally:
-        log = "browser-guest-download-resume.json" if RANGE_TEST else "browser-guest-upload-resume.json"
+        log = ("browser-guest-native-download.json" if NATIVE_DEST else "browser-guest-download-resume.json"
+               if RANGE_TEST else "browser-guest-upload-resume.json")
         (EVIDENCE / log).write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
 
 

@@ -24,7 +24,7 @@ PATH = "/projects/{project_id}/sandboxes/{sandbox_id}/files/upload-sessions"
 
 class GuestUploadInit(BaseModel):
     path: str = Field(min_length=1, max_length=512)
-    size_bytes: int = Field(gt=0)
+    size_bytes: int = Field(ge=0)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     overwrite: bool = False
 
