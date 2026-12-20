@@ -10,6 +10,8 @@ const draft = ref(null)
 const saving = ref(false)
 const error = ref('')
 const editedId = ref(null)
+const copiedFrom = ref(null)
+const expectedRevision = ref('')
 const variables = ref([])
 const assets = ref([])
 const supported = {
@@ -33,7 +35,7 @@ function addCheck() {
 function switchCheck(index, type) {
   const old = draft.value.spec.checks[index]
   const initial = { http: { status: 200 }, disk: { min_free_mb: 1024 }, container: { max_restarts: 0 } }[type] || {}
-  draft.value.spec.checks[index] = { ...initial, type, name: old.name, required: old.required }
+  draft.value.spec.checks[index] = { ...initial, type, name: old.name, required: old.required, when_path_exists: old.when_path_exists }
 }
 function move(collection, index, delta) {
   const target = index + delta
@@ -44,6 +46,8 @@ function move(collection, index, delta) {
 async function open(recipe, copy = false) {
   error.value = ''
   editedId.value = !copy ? recipe?.id ?? null : null
+  copiedFrom.value = copy ? recipe?.id ?? null : null
+  expectedRevision.value = editedId.value && recipe?.state === 'draft' ? recipe.updated_at : ''
   const spec = JSON.parse(JSON.stringify(recipe?.spec || {}))
   variables.value = Object.entries(spec.variables || {}).map(([name, value]) => ({ name, value }))
   assets.value = (spec.assets || []).map(asset => {
@@ -63,12 +67,13 @@ async function open(recipe, copy = false) {
   modal.value.showModal()
 }
 
-async function save() {
+async function save(asDraft = false) {
   if (saving.value) return
   error.value = ''
   saving.value = true
   try {
-    if (!props.versionId || !draft.value.spec.steps.length) throw new Error('请绑定产品版本并添加至少一个部署步骤。')
+    if (!props.versionId || !draft.value.name.trim()) throw new Error('请绑定产品版本并填写配方名称。')
+    if (!asDraft && !draft.value.spec.steps.length) throw new Error('请添加至少一个部署步骤。')
     const spec = Object.fromEntries(Object.entries(draft.value.spec).filter(([, value]) => value !== ''))
     const names = variables.value.map(variable => variable.name)
     if (names.length !== new Set(names).size) throw new Error('环境变量名不能重复。')
@@ -84,8 +89,16 @@ async function save() {
       else delete entry.credential_refs
       return entry
     })
-    spec.checks = spec.checks.map(check => Object.fromEntries(Object.entries(check).filter(([, value]) => value !== '')))
-    const payload = { name: draft.value.name.trim(), mode: draft.value.mode, spec }
+    spec.checks = spec.checks.map(check => {
+      const entry = Object.fromEntries(Object.entries(check).filter(([, value]) => value !== ''))
+      if (entry.required !== false) delete entry.when_path_exists
+      return entry
+    })
+    const payload = {
+      name: draft.value.name.trim(), mode: draft.value.mode, spec, save_as_draft: asDraft,
+      ...(expectedRevision.value ? { expected_updated_at: expectedRevision.value } : {}),
+      ...(copiedFrom.value ? { copied_from_id: copiedFrom.value } : {}),
+    }
     const result = editedId.value
       ? await api.saveRecipe(props.projectId, editedId.value, payload)
       : await api.createRecipe(props.projectId, props.versionId, payload)
@@ -103,9 +116,9 @@ defineExpose({ open })
 
 <template>
   <dialog ref="modal" class="confirm-dialog recipe-dialog" aria-labelledby="recipe-title" @cancel.prevent="!saving && modal.close()">
-    <form v-if="draft" class="dialog-form" @submit.prevent="save">
-      <h2 id="recipe-title">{{ editedId ? '发布配方新版本' : '新建部署配方' }}</h2>
-      <p class="muted">发布会保存独立版本。执行结果以实际 Guest 任务为准。请输入 Guest 命令与路径。</p>
+    <form v-if="draft" class="dialog-form" @submit.prevent="save()">
+      <h2 id="recipe-title">{{ expectedRevision ? '编辑配方草稿' : editedId ? '发布配方新版本' : '新建部署配方' }}</h2>
+      <p class="muted">发布前执行静态校验，已发布版本固定保留。需要部署验证时，请选择已发布配方。</p>
       <div class="form-grid">
         <label>配方名称<input v-model.trim="draft.name" required maxlength="160" autofocus /></label>
         <label>部署模式<select v-model="draft.mode" :disabled="Boolean(editedId)"><option value="native">原生部署</option><option value="docker">Docker Compose</option></select></label>
@@ -179,10 +192,15 @@ defineExpose({ open })
           <label><input type="checkbox" :checked="check.required !== false" @change="check.required = $event.target.checked" />必需检查</label>
           <button type="button" :aria-label="'移除检查 ' + (index + 1)" @click="draft.spec.checks.splice(index, 1)"><Trash2 :size="14" /></button>
         </div>
+        <label v-if="check.required === false">
+          仅在此 Guest 路径存在时检查（可选）
+          <input v-model.trim="check.when_path_exists" maxlength="512" placeholder="/opt/app/optional-module" />
+        </label>
       </fieldset>
       <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
       <div class="dialog-actions">
         <button type="button" :disabled="saving" @click="modal.close()">取消</button>
+        <button type="button" :disabled="saving" @click="save(true)">保存草稿</button>
         <button class="primary" :disabled="saving">{{ saving ? '发布中…' : '发布配方' }}</button>
       </div>
     </form>

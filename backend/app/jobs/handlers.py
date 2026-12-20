@@ -64,7 +64,7 @@ def handle_deployment_execute(payload: dict, job: Job) -> dict[str, Any]:
 def handle_deployment_checks(payload: dict, job: Job) -> dict[str, Any]:
     from app.execution.runner import rerun_checks
 
-    return rerun_checks(int(payload["deployment_run_id"]))
+    return rerun_checks(int(payload["deployment_run_id"]), job)
 
 
 def handle_report_generate(payload: dict, job: Job) -> dict[str, Any]:

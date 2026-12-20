@@ -254,7 +254,8 @@ export const api = {
   contract: (projectId, id) => get(`/projects/${projectId}/contracts/${id}`),
   saveContract: (projectId, id, body) => put(`/projects/${projectId}/contracts/${id}`, body),
   publishContract: (projectId, id) => post(`/projects/${projectId}/contracts/${id}/publish`),
-  recipes: (projectId, versionId) => get(`/projects/${projectId}/product-versions/${versionId}/recipes`),
+  recipes: (projectId, versionId, { includeDrafts = false } = {}) =>
+    get(`/projects/${projectId}/product-versions/${versionId}/recipes${includeDrafts ? '?include_drafts=true' : ''}`),
   createRecipe: (projectId, versionId, body) => post(`/projects/${projectId}/product-versions/${versionId}/recipes`, body),
   saveRecipe: (projectId, recipeId, body) => put(`/projects/${projectId}/recipes/${recipeId}`, body),
   checklists: (projectId, versionId) => get(`/projects/${projectId}/product-versions/${versionId}/acceptance-checklists`),

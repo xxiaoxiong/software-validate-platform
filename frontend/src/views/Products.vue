@@ -35,7 +35,7 @@ async function onContractSaved(contract) {
   await loadContracts()
 }
 async function onRecipeSaved(recipe) {
-  message.value = '已发布配方 #' + recipe.id + ' · v' + recipe.version
+  message.value = (recipe.state === 'draft' ? '已保存配方草稿 #' : '已发布配方 #') + recipe.id + ' · v' + recipe.version
   await loadRecipes()
 }
 
@@ -259,7 +259,7 @@ async function loadRecipes() {
   }
   recipesLoading.value = true
   try {
-    recipes.value = await api.recipes(props.projectId, Number(activeVersionId.value))
+    recipes.value = await api.recipes(props.projectId, Number(activeVersionId.value), { includeDrafts: canEdit.value })
   } catch (e) {
     handleError(e)
   } finally {
@@ -733,13 +733,13 @@ onMounted(loadAll)
       <div v-for="recipe in recipes" :key="recipe.id" style="margin-bottom: 14px">
         <h4>
           配方 #{{ recipe.id }} · {{ recipe.name }}
-          <StatusBadge :status="recipe.state" :label="recipe.state === 'published' ? '已发布' : recipe.state" />
+          <StatusBadge :status="recipe.state === 'draft' ? 'DRAFT' : recipe.state" :label="recipe.state === 'published' ? '已发布' : '草稿'" />
         </h4>
         <p class="muted">
           模式 {{ recipe.mode }} · 版本 v{{ recipe.version }} · 步骤 {{ ((recipe.spec || {}).steps || []).length }}
         </p>
         <div v-if="canEdit" class="toolbar">
-          <button type="button" @click="recipeEditor.open(recipe)">编辑为新版本</button>
+          <button type="button" @click="recipeEditor.open(recipe)">{{ recipe.state === 'draft' ? '编辑草稿' : '编辑为新版本' }}</button>
           <button type="button" @click="recipeEditor.open(recipe, true)">复制配方</button>
         </div>
         <div v-if="((recipe.spec || {}).checks || []).length" style="overflow-x: auto">

@@ -30,6 +30,7 @@ from app.models import (
     DeploymentStep,
     EnvironmentProfile,
     EnvironmentSnapshot,
+    Job,
     Product,
     ProductVersion,
     Report,
@@ -184,6 +185,8 @@ def create_deployment_run(
     recipe = session.get(DeploymentRecipe, payload.recipe_id)
     if recipe is None or recipe.project_id != project_id:
         raise ApiError("NOT_FOUND", "部署配方不存在", status_code=404)
+    if recipe.state != "published":
+        raise ApiError("RECIPE_NOT_PUBLISHED", "配方尚未发布，请选择已发布版本", status_code=409)
     ensure_offline_network(sandbox, recipe)
     if sandbox.backend == "tcg":
         from app.config import get_settings
@@ -405,21 +408,28 @@ def get_step_log(project_id: int, run_id: int, step_id: int, user: CurrentUser, 
 @router.post("/projects/{project_id}/deployment-runs/{run_id}/checks", status_code=202)
 def trigger_checks(project_id: int, run_id: int, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "delivery")
-    run = session.get(DeploymentRun, run_id)
+    run = session.get(DeploymentRun, run_id, with_for_update=True)
     if run is None or run.project_id != project_id:
         raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
-    if run.state == "RUNNING":
+    if run.state in {"QUEUED", "RUNNING"}:
         raise ApiError("INVALID_STATE", "部署尚未结束", status_code=409)
     sandbox = session.get(Sandbox, run.sandbox_id)
     if sandbox is None or sandbox.project_id != project_id or sandbox.state != "RUNNING":
         raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，无法检查", status_code=409)
+    active = session.scalar(select(Job.id).where(
+        Job.project_id == project_id,
+        Job.type == "deployment.checks",
+        Job.payload["deployment_run_id"].as_integer() == run_id,
+        Job.status.in_(("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED")),
+    ).order_by(Job.id).limit(1))
+    if active is not None:
+        return {"job_id": active, "duplicate": True}
     job, created = enqueue(
         session,
         project_id=project_id,
         type="deployment.checks",
         payload={"deployment_run_id": run.id},
         created_by=user.id,
-        idempotency_key=f"deployment.checks:{run.id}:{utcnow().timestamp():.0f}",
         timeout_seconds=1800,
     )
     session.commit()

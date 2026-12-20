@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import datetime as dt
+import json
 import logging
+import posixpath
 import re
 from typing import Any
 
@@ -15,7 +18,7 @@ from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
 from app.execution.checks import CHECK_TYPES
 from app.execution.recipe_inputs import recipe_asset_entries, recipe_step_credentials
-from app.models import Artifact, DeploymentRecipe, Product, ProductVersion
+from app.models import Artifact, DeploymentRecipe, Product, ProductVersion, utcnow
 from app.product.analysis import analyze_file, normalize_arch
 from app.product.history import product_version_summaries, version_history
 from app.storage.local import storage
@@ -68,6 +71,9 @@ class RecipeCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     mode: str = Field(pattern=r"^(docker|native)$")
     spec: dict[str, Any] = Field(default_factory=dict)
+    save_as_draft: bool = False
+    expected_updated_at: dt.datetime | None = None
+    copied_from_id: int | None = Field(default=None, gt=0)
 
 
 def _infer_kind(filename: str) -> str:
@@ -466,6 +472,30 @@ def reanalyze_artifact(project_id: int, artifact_id: int, user: CurrentUser, ses
 
 
 # --- 部署配方 --------------------------------------------------------------
+def validate_recipe_draft(spec: dict[str, Any]) -> None:
+    if len(json.dumps(spec, ensure_ascii=False).encode()) > 1024 * 1024:
+        raise ApiError("INVALID_RECIPE", "草稿超过 1 MiB 上限", status_code=422)
+    for key, limit in (("steps", 200), ("checks", 200)):
+        entries = spec.get(key, [])
+        if not isinstance(entries, list) or len(entries) > limit or any(not isinstance(entry, dict) for entry in entries):
+            raise ApiError("INVALID_RECIPE", f"草稿的 {key} 必须是最多 {limit} 项的对象数组", status_code=422)
+    assets = spec.get("assets", [])
+    if (not isinstance(assets, list) or len(assets) > 32 or any(
+        not isinstance(asset, str) and (
+            not isinstance(asset, dict) or not isinstance(asset.get("name", ""), str) or not isinstance(asset.get("sha256", ""), str)
+        ) for asset in assets
+    )):
+        raise ApiError("INVALID_RECIPE", "草稿的 assets 必须是最多 32 项的依赖数组", status_code=422)
+    variables = spec.get("variables", {})
+    if not isinstance(variables, dict) or any(not isinstance(value, str) for value in variables.values()):
+        raise ApiError("INVALID_RECIPE", "草稿的 variables 必须是对象", status_code=422)
+
+
+def recipe_out(recipe: DeploymentRecipe) -> dict:
+    return {"id": recipe.id, "name": recipe.name, "mode": recipe.mode, "version": recipe.version, "state": recipe.state,
+            "spec": recipe.spec, "product_version_id": recipe.product_version_id, "updated_at": recipe.updated_at.isoformat()}
+
+
 def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
     if not isinstance(spec.get("offline_only", False), bool):
         raise ApiError("INVALID_RECIPE", "offline_only 需要布尔值", status_code=422)
@@ -515,6 +545,13 @@ def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
         check_names.add(name.strip())
         if not isinstance(check.get("required", True), bool):
             raise ApiError("INVALID_RECIPE", f"checks[{index}].required 需要布尔值", status_code=422)
+        if "when_path_exists" in check:
+            path = check["when_path_exists"]
+            if (check.get("required", True) or not isinstance(path, str) or not 1 <= len(path) <= 512
+                    or not path.startswith("/") or path != posixpath.normpath(path)
+                    or any(ord(character) < 32 or ord(character) == 127 for character in path)):
+                raise ApiError("INVALID_RECIPE", f"checks[{index}].when_path_exists 仅用于可选检查，须为规范的 Guest 绝对路径",
+                               status_code=422)
     for key in ("remote_dir", "artifact_path"):
         if key not in spec:
             continue
@@ -526,22 +563,12 @@ def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
 
 
 @router.get("/projects/{project_id}/product-versions/{version_id}/recipes")
-def list_recipes(project_id: int, version_id: int, user: CurrentUser, session: DbSession) -> list[dict]:
-    ensure_project_access(session, user, project_id)
-    rows = session.scalars(
-        select(DeploymentRecipe).where(DeploymentRecipe.project_id == project_id, DeploymentRecipe.product_version_id == version_id).order_by(DeploymentRecipe.id)
-    ).all()
-    return [
-        {
-            "id": r.id,
-            "name": r.name,
-            "mode": r.mode,
-            "version": r.version,
-            "state": r.state,
-            "spec": r.spec,
-        }
-        for r in rows
-    ]
+def list_recipes(project_id: int, version_id: int, user: CurrentUser, session: DbSession, include_drafts: bool = False) -> list[dict]:
+    ensure_project_access(session, user, project_id, "engineer" if include_drafts else "viewer")
+    query = select(DeploymentRecipe).where(DeploymentRecipe.project_id == project_id, DeploymentRecipe.product_version_id == version_id)
+    if not include_drafts:
+        query = query.where(DeploymentRecipe.state == "published")
+    return [recipe_out(recipe) for recipe in session.scalars(query.order_by(DeploymentRecipe.id))]
 
 
 @router.post("/projects/{project_id}/product-versions/{version_id}/recipes", status_code=201)
@@ -553,22 +580,31 @@ def create_recipe(project_id: int, version_id: int, payload: RecipeCreate, user:
     product = session.get(Product, version.product_id)
     if product is None or product.project_id != project_id:
         raise ApiError("NOT_FOUND", "产品版本不属于当前项目", status_code=404)
-    validate_recipe_spec(payload.spec, payload.mode)
+    if payload.copied_from_id is not None:
+        source = session.get(DeploymentRecipe, payload.copied_from_id)
+        if source is None or source.project_id != project_id or source.product_version_id != version_id:
+            raise ApiError("NOT_FOUND", "当前产品版本没有此配方", status_code=404)
+    if payload.save_as_draft:
+        validate_recipe_draft(payload.spec)
+    else:
+        validate_recipe_spec(payload.spec, payload.mode)
     recipe = DeploymentRecipe(
         project_id=project_id,
         product_version_id=version_id,
         name=payload.name,
         mode=payload.mode,
         spec=payload.spec,
-        state="published",
+        state="draft" if payload.save_as_draft else "published",
         version=1,
         created_by=user.id,
     )
     session.add(recipe)
     session.flush()
-    record_audit(session, action="recipe.create", user=user, project_id=project_id, object_type="deployment_recipe", object_id=recipe.id)
+    record_audit(session, action="recipe.draft_create" if payload.save_as_draft else "recipe.create",
+                 user=user, project_id=project_id, object_type="deployment_recipe", object_id=recipe.id,
+                 detail={"source_recipe_id": payload.copied_from_id} if payload.copied_from_id is not None else None)
     session.commit()
-    return {"id": recipe.id, "name": recipe.name, "mode": recipe.mode, "version": recipe.version, "state": recipe.state, "spec": recipe.spec}
+    return recipe_out(recipe)
 
 
 @router.get("/projects/{project_id}/recipes/{recipe_id}")
@@ -577,34 +613,53 @@ def get_recipe(project_id: int, recipe_id: int, user: CurrentUser, session: DbSe
     recipe = session.get(DeploymentRecipe, recipe_id)
     if recipe is None or recipe.project_id != project_id:
         raise ApiError("NOT_FOUND", "巡检/部署配方不存在", status_code=404)
-    return {
-        "id": recipe.id,
-        "name": recipe.name,
-        "mode": recipe.mode,
-        "version": recipe.version,
-        "state": recipe.state,
-        "spec": recipe.spec,
-        "product_version_id": recipe.product_version_id,
-    }
+    if recipe.state == "draft":
+        ensure_project_access(session, user, project_id, "engineer")
+    return recipe_out(recipe)
 
 
 @router.put("/projects/{project_id}/recipes/{recipe_id}")
 def update_recipe(project_id: int, recipe_id: int, payload: RecipeCreate, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    recipe = session.get(DeploymentRecipe, recipe_id)
+    recipe = session.get(DeploymentRecipe, recipe_id, with_for_update=True)
     if recipe is None or recipe.project_id != project_id:
         raise ApiError("NOT_FOUND", "配方不存在", status_code=404)
     if recipe.mode != payload.mode:
         raise ApiError("INVALID_RECIPE", "不允许修改部署模式，请新建配方", status_code=400)
-    validate_recipe_spec(payload.spec, payload.mode)
+    if recipe.state == "draft":
+        if payload.expected_updated_at != recipe.updated_at:
+            raise ApiError("RECIPE_DRAFT_CHANGED", "草稿已有更新，请重新打开最新版本", status_code=409)
+        if payload.save_as_draft:
+            validate_recipe_draft(payload.spec)
+        else:
+            validate_recipe_spec(payload.spec, payload.mode)
+        recipe.name = payload.name
+        recipe.mode = payload.mode
+        recipe.spec = payload.spec
+        recipe.state = "draft" if payload.save_as_draft else "published"
+        recipe.updated_at = utcnow()
+        record_audit(session, action="recipe.draft_save" if payload.save_as_draft else "recipe.publish",
+                     user=user, project_id=project_id, object_type="deployment_recipe", object_id=recipe.id,
+                     detail={"version": recipe.version})
+        session.commit()
+        return recipe_out(recipe)
+    if payload.expected_updated_at is not None:
+        raise ApiError("RECIPE_DRAFT_CHANGED", "配方已发布，请重新打开配方", status_code=409)
+    if payload.save_as_draft:
+        validate_recipe_draft(payload.spec)
+    else:
+        validate_recipe_spec(payload.spec, payload.mode)
+    parent_id = recipe.id
     # 已发布版本永久保留，现有部署、报告继续引用原始配方。
     recipe = DeploymentRecipe(
         project_id=project_id, product_version_id=recipe.product_version_id,
         name=payload.name, mode=recipe.mode, version=recipe.version + 1,
-        spec=payload.spec, state="published", created_by=user.id,
+        spec=payload.spec, state="draft" if payload.save_as_draft else "published", created_by=user.id,
     )
     session.add(recipe)
     session.flush()
-    record_audit(session, action="recipe.update", user=user, project_id=project_id, object_type="deployment_recipe", object_id=recipe.id, detail={"version": recipe.version})
+    record_audit(session, action="recipe.draft_create" if payload.save_as_draft else "recipe.update",
+                 user=user, project_id=project_id, object_type="deployment_recipe", object_id=recipe.id,
+                 detail={"version": recipe.version, "source_recipe_id": parent_id})
     session.commit()
-    return {"id": recipe.id, "name": recipe.name, "mode": recipe.mode, "version": recipe.version, "state": recipe.state, "spec": recipe.spec}
+    return recipe_out(recipe)

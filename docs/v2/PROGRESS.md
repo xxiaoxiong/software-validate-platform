@@ -48,7 +48,7 @@
 |R2-16|IN_PROGRESS|同节点约束、镜像摘要、候选节点与配置显示，节点或模板切换待补验证|[guest-system-profile.json](../../artifacts/v2/test-evidence/guest-system-profile.json)|
 |R2-17|IN_PROGRESS|实际创建、事务存 job ID、刷新恢复以及任务中心已测；多种异常和重试待补|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R2-18|PASS|实际制品校验与 SFTP 传输记录真实字节、摘要及耗时。损坏制品在传输前失败。原生长步骤标准输出和错误流可断线续接，实际 HTTP 检查观察窗口和复查结果可见。Docker 离线依赖与安装通过，实际失败、脱敏日志复制、保留沙箱、重新检查与新尝试均有证据|[完整阶段](../../artifacts/v2/test-evidence/browser-deployment-phase-output.json) · [Docker 运行](../../artifacts/v2/test-evidence/browser-recipe-inputs.json) · [部署诊断](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json) · [新尝试](../../artifacts/v2/test-evidence/validation-recovery.json)|
-|R2-19|IN_PROGRESS|Chrome 在同一 Docker Guest 只重跑检查，保留原部署任务和步骤并切换两轮。原生 Guest 的 5 项必需、1 项可选均实际运行，工作区显示发布配方的检查要求。已清理 Guest 的按钮不可用，API 返回 409。跳过与采集错误的完整浏览器组合仍待扩测|[部署诊断](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json) · [检查要求](../../artifacts/v2/test-evidence/browser-deployment-check-types.json)|
+|R2-19|PASS|Chrome 在实际原生 Guest 核对必需和可选检查，以及通过、失败、跳过和未知四种结果。两次重跑只追加检查轮次，重复请求归并，既有部署任务、步骤和报告摘要保持。时区漂移显示实测前后值。未知项仍使自动检查阶段未完成|[三轮及报告](../../artifacts/v2/test-evidence/browser-automatic-checks.json) · [Docker 复验](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json)|
 |R2-20|PASS|由部署进入受控预览，真实写入刷新后保留。Chrome 截图上传至项目制品库，在当前任务按编号和摘要关联。必测门禁、选测原因和签验后凭证下载均通过|[签验证据](../../artifacts/v2/test-evidence/browser-acceptance-evidence.json)|
 |R2-21|PASS|五阶段、差异、未验证范围和任务绑定均可追溯。实际签验报告的四版 HTML 逐字节核对，新版 Chrome 离线生成四页 A4，旧版摘要保持|[报告页面](../../artifacts/v2/test-evidence/browser-evidence-views.json) · [归档与打印](../../artifacts/v2/test-evidence/browser-acceptance-archive/result.json)|
 |R2-22|IN_PROGRESS|Chrome 更换快照、制品、配方和契约后生成新尝试，保留原计划，直接 API 拒绝旧尝试和错误资产绑定。尚缺全并发回归|[browser-binding.json](../../artifacts/v2/test-evidence/browser-binding.json)|
@@ -73,7 +73,7 @@
 |R3-02|IN_PROGRESS|事务绑定 Job、幂等请求和旧 revision 拒绝；刷新实测，完整多标签并发待验|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R3-03|IN_PROGRESS|服务端核对当前尝试、关联 ID、制品摘要与计划。跨全部接口绑定与状态需扩测|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 |R3-04|IN_PROGRESS|执行态与结论拆分；仍需完善统一诊断和故障处理入口|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
-|R3-05|IN_PROGRESS|配方校验、不可变修订与项目凭据引用已实测。凭据由 Worker 专用目录提供，Guest 受控交付及清理通过。完整草稿生命周期与密钥治理待补|[资产](../../artifacts/v2/test-evidence/browser-assets.json) · [凭据实测](../../artifacts/v2/test-evidence/browser-recipe-inputs.json)|
+|R3-05|IN_PROGRESS|Chrome 实测跨刷新保存和编辑草稿、拒绝过期写入、发布、复制和修订；未发布配方无法触发部署。新版本发布后，旧配方仍在实际 KVM Guest 通过 HTTP 检查，来源审计可查。Worker 项目凭据交付及清理已复核，检查类型的发布前字段验证继续补齐|[草稿与部署](../../artifacts/v2/test-evidence/browser-recipe-drafts.json) · [凭据](../../artifacts/v2/test-evidence/browser-recipe-inputs.json)|
 |R3-06|IN_PROGRESS|空库同一项目经 Chrome 新建、登记节点与镜像、创建模板、导入真实环境、发布制品、契约及配方并生成报告，实际绑定逐项核对。资产全量导出和历史归档管理待补|[资产准备](../../artifacts/v2/test-evidence/browser-empty-native-assets.json) · [完整闭环](../../artifacts/v2/test-evidence/browser-empty-native-delivery.json)|
 |R3-07|IN_PROGRESS|Chrome 触发真实 Ubuntu KVM 启动、文件摘要、SSH、实测快照及清理；多节点、镜像变化与 TCG 实测待补|[browser-image.json](../../artifacts/v2/test-evidence/browser-image.json)|
 |R3-08|IN_PROGRESS|Chrome 实测四角色与全局角色上限。独立栈覆盖实际跨项目制品、票据、角色操作组合和成员撤销。旧 API 全量迁移待完成|[Chrome](../../artifacts/v2/test-evidence/browser-admin.json) · [对象权限](../../artifacts/v2/test-evidence/project-policy-matrix.json)|

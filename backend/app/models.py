@@ -621,7 +621,7 @@ class CheckRun(Base, TimestampMixin):
     finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     items: Mapped[list["CheckItem"]] = relationship(
-        back_populates="check_run", cascade="all, delete-orphan", lazy="selectin"
+        back_populates="check_run", cascade="all, delete-orphan", lazy="selectin", order_by="CheckItem.id"
     )
 
 
@@ -631,7 +631,7 @@ class CheckItem(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     check_run_id: Mapped[int] = mapped_column(ForeignKey("check_runs.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
-    status: Mapped[str] = mapped_column(String(16), default="PENDING")  # PASS/FAIL/SKIP/ERROR
+    status: Mapped[str] = mapped_column(String(16), default="PENDING")  # PASS/FAIL/SKIP/ERROR/UNKNOWN
     expected: Mapped[Any | None] = mapped_column(JSONB)
     actual: Mapped[Any | None] = mapped_column(JSONB)
     detail: Mapped[str] = mapped_column(Text, default="")

@@ -1,6 +1,7 @@
 """部署运行编排（P5-02/P5-06/P5-07）。"""
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import time
 from collections.abc import Callable, Iterator
@@ -311,6 +312,7 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
             installation_steps = trace.sequence - before_check_count
             # 自动检查必须由编排层统一执行：适配器只负责部署动作，检查清单在 Guest 内真实跑一遍。
             check_specs = list((recipe.spec or {}).get("checks") or [])
+            checks_started = utcnow()
             check_results = []
             if check_specs:
                 def publish_check(name: str, status: str) -> None:
@@ -319,10 +321,10 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                 with trace.phase("automatic-checks", "运行配方登记的 Guest 自动检查", "check") as checking:
                     check_results = run_checks(connector, check_specs, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)),
                                                checkpoint=before_step, on_result=publish_check)
-                    checking.exit_code = int(any(check["status"] in {"FAIL", "ERROR"} for check in check_results))
+                    checking.exit_code = int(any(check["status"] in {"FAIL", "ERROR", "UNKNOWN"} for check in check_results))
                     checking.stdout = "\n".join(f"{check['name']} · {check['status']}" for check in check_results)
             before_step()
-            check_run = _persist_checks(session, run, check_results)
+            check_run = _persist_checks(session, run, check_results, checks_started)
             after = collect_key_facts(connector, collector_path)
             guard_job(session, job)
             drift = compare_drift(before, after, expected_changes)
@@ -333,8 +335,7 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                 "checks_summary": check_run.summary,
                 "drift_status": drift["status"],
             }
-            failed_checks = [i for i in check_run.items if i.status in {"FAIL", "ERROR"}]
-            run.state = "CHECKS_FAILED" if failed_checks else "SUCCEEDED"
+            run.state = "CHECKS_FAILED" if check_run.summary["failed"] else "SUCCEEDED"
             run.finished_at = utcnow()
             _record_logs(session, run, artifact)
             session.commit()
@@ -365,9 +366,10 @@ def mark_deployment_failed(run_id: int, error: str) -> None:
         session.commit()
 
 
-def rerun_checks(run_id: int) -> dict[str, Any]:
+def rerun_checks(run_id: int, job: Job | None = None) -> dict[str, Any]:
     """对已完成部署重新执行自动检查（不重新部署）。"""
     with SessionLocal() as session:
+        guard_job(session, job)
         run = session.get(DeploymentRun, run_id)
         if run is None:
             raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
@@ -379,15 +381,23 @@ def rerun_checks(run_id: int) -> dict[str, Any]:
             raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，无法检查", status_code=409)
         checks = list((recipe.spec or {}).get("checks", []))
         connector = _ssh_connector(session, sandbox)
+    def checkpoint() -> None:
+        if job is not None:
+            with SessionLocal() as session:
+                guard_job(session, job)
+
+    checks_started = utcnow()
     try:
         connector.wait_ready(timeout=60)
-        results = run_checks(connector, checks, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)))
+        results = run_checks(connector, checks, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)),
+                             checkpoint=checkpoint)
     finally:
         connector.close()
     with SessionLocal() as session:
-        run = session.get(DeploymentRun, run_id)
+        run = session.get(DeploymentRun, run_id, with_for_update=True)
         assert run is not None
-        check_run = _persist_checks(session, run, results)
+        guard_job(session, job)
+        check_run = _persist_checks(session, run, results, checks_started)
         run.result = {**(run.result or {}), "checks_summary": check_run.summary}
         if run.state in {"SUCCEEDED", "CHECKS_FAILED"}:
             run.state = "CHECKS_FAILED" if check_run.summary["failed"] else "SUCCEEDED"
@@ -434,25 +444,27 @@ def _failed_step_name(session: Session, run_id: int) -> str:
     return row[0] if row else ""
 
 
-def _persist_checks(session: Session, run: DeploymentRun, checks: list[dict]) -> CheckRun:
+def _persist_checks(session: Session, run: DeploymentRun, checks: list[dict], started_at: dt.datetime) -> CheckRun:
     check_run = CheckRun(
         project_id=run.project_id,
         deployment_run_id=run.id,
         kind="auto",
         state="SUCCEEDED",
-        started_at=utcnow(),
+        started_at=started_at,
     )
     session.add(check_run)
     session.flush()
-    passed = failed = skipped = 0
+    passed = failed = skipped = unknown = 0
     for check in checks:
         status = check.get("status", "SKIP")
         if status == "PASS":
             passed += 1
         elif status in {"FAIL", "ERROR"}:
             failed += 1
-        else:
+        elif status == "SKIP":
             skipped += 1
+        else:
+            unknown += 1
         session.add(
             CheckItem(
                 check_run_id=check_run.id,
@@ -464,8 +476,8 @@ def _persist_checks(session: Session, run: DeploymentRun, checks: list[dict]) ->
                 evidence={k: v for k, v in check.items() if k not in {"name", "status", "expected", "actual", "detail"}},
             )
         )
-    check_run.state = "FAILED" if failed else "SUCCEEDED"
-    check_run.summary = {"passed": passed, "failed": failed, "skipped": skipped, "total": len(checks)}
+    check_run.state = "FAILED" if failed else "UNKNOWN" if unknown else "SUCCEEDED"
+    check_run.summary = {"passed": passed, "failed": failed, "skipped": skipped, "unknown": unknown, "total": len(checks)}
     check_run.finished_at = utcnow()
     session.flush()
     return check_run

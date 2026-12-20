@@ -165,13 +165,25 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
     acceptance_all_pass = acceptance_done and not coverage["failed"]
     manual_failed = any(a.status == "FAIL" for a in acceptance)
     checks_failed = any(i.status in {"FAIL", "ERROR"} for i in latest_checks.items) if latest_checks else False
-    expected_checks = Counter(
-        check.get("name") or f"{check.get('type')}-{index}"
+    expected_checks = [
+        (check.get("name") or f"{check.get('type')}-{index}", check)
         for index, check in enumerate((recipe.spec or {}).get("checks", []) if recipe else [])
+    ]
+    expected_names = Counter(name for name, _ in expected_checks)
+    optional_paths = {name: check["when_path_exists"] for name, check in expected_checks
+                      if check.get("required") is False and check.get("when_path_exists")}
+    checks_ok = bool(
+        latest_checks and latest_checks.state == "SUCCEEDED"
+        and Counter(item.name for item in latest_checks.items) == expected_names
+        and any(item.status == "PASS" for item in latest_checks.items)
+        and all(
+            item.status == "PASS" or (
+                item.status == "SKIP" and item.name in optional_paths
+                and (item.evidence or {}).get("condition") == {"when_path_exists": optional_paths[item.name], "state": "ABSENT"}
+            )
+            for item in latest_checks.items
+        )
     )
-    checks_ok = bool(latest_checks and expected_checks and latest_checks.state == "SUCCEEDED"
-                     and len(latest_checks.items) == sum(expected_checks.values())
-                     and Counter(item.name for item in latest_checks.items if item.status == "PASS") == expected_checks)
     precheck = "UNKNOWN"
     if plan and plan.run_id:
         from app.models import CompatibilityRun

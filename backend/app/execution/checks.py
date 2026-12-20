@@ -15,6 +15,22 @@ def check_name(spec: dict, index: int) -> str:
     return spec.get("name") or f"{spec.get('type')}-{index}"
 
 
+def _evaluate_condition(connector: GuestConnector, check: dict) -> dict[str, Any] | None:
+    path = check.get("when_path_exists")
+    if not path or check.get("required", True):
+        return None
+    result = connector.exec(f"LC_ALL=C stat -L --format='%F' -- {_q(path)}", timeout=15)
+    if result.exit_code == 0:
+        return None
+    expected = f"Guest 路径存在：{path}"
+    if result.stderr.rstrip().endswith(": No such file or directory"):
+        return {"status": "SKIP", "expected": expected, "actual": "路径不存在",
+                "detail": "Guest 实测前置路径不存在，本轮检查不适用。",
+                "condition": {"when_path_exists": path, "state": "ABSENT"}}
+    return {"status": "UNKNOWN", "expected": expected, "actual": "无法确认路径状态",
+            "detail": (result.stderr.strip() or f"stat 退出码 {result.exit_code}")[:500]}
+
+
 def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds: int = 5,
                checkpoint: Callable[[], None] | None = None,
                on_result: Callable[[str, str], None] | None = None) -> list[dict[str, Any]]:
@@ -26,12 +42,12 @@ def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds
         name = check_name(check, len(results))
         required = check.get("required", True)
         if kind not in CHECK_TYPES:
-            results.append({"name": name, "type": kind, "required": required, "status": "ERROR", "detail": f"未知检查类型 {kind}"})
-            continue
-        try:
-            result = _run_single(connector, check)
-        except Exception as exc:
-            result = {"name": name, "type": kind, "status": "ERROR", "detail": str(exc)[:500]}
+            result = {"status": "ERROR", "detail": f"未知检查类型 {kind}"}
+        else:
+            try:
+                result = _evaluate_condition(connector, check) or _run_single(connector, check)
+            except Exception as exc:
+                result = {"status": "UNKNOWN", "detail": str(exc)[:500]}
         result["name"] = name
         result["type"] = kind
         result["required"] = required
@@ -50,13 +66,14 @@ def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds
                 if checkpoint:
                     checkpoint()
                 try:
-                    recheck = _run_single(connector, check)
+                    recheck = _evaluate_condition(connector, check) or _run_single(connector, check)
                 except Exception as exc:
-                    recheck = {"status": "ERROR", "detail": str(exc)[:500]}
+                    recheck = {"status": "UNKNOWN", "detail": str(exc)[:500]}
                 if recheck.get("status") != "PASS":
-                    result.update(recheck)
-                    result["status"] = "FAIL"
-                    result["detail"] = f"观察窗口后复查失败: {recheck.get('detail', '')}"[:500]
+                    # A prerequisite that disappeared after a passed check does not qualify for a skip.
+                    status = "FAIL" if recheck.get("status") == "SKIP" else recheck["status"]
+                    result.update(status=status, actual=recheck.get("actual"),
+                                  detail=f"观察窗口后的复查：{recheck.get('detail', '')}"[:500])
                 if on_result:
                     on_result(result["name"] + "（复查）", result["status"])
     return results
