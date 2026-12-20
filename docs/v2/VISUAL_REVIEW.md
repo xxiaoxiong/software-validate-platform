@@ -72,3 +72,5 @@ Guest 传输对话框显示当前文件、实际已传输字节和目标目录�
 文件清单同时展示可读容量和实际修改时间，固定文本编辑器的状态提示出现在内容旁。保存冲突时，用户的输入留在原处。Chrome 与 Edge 的文件页均通过横向溢出检查。[Chrome 覆盖确认](../../artifacts/v2/screenshots/guest-file-workspace/1440x900/guest-editor-confirm-overwrite.jpg) · [Chrome 保存冲突](../../artifacts/v2/screenshots/guest-file-workspace/1440x900/guest-editor-conflict.jpg) · [Edge 重新打开](../../artifacts/v2/screenshots/guest-file-workspace/1280x720/guest-editor-reopened.jpg)
 
 配方工作区显示草稿和发布状态。编辑器保留保存草稿及发布两个入口，另一页面已更新时会在原表单中提示重新打开。[配方草稿](../../artifacts/v2/screenshots/recipe-drafts/1440x900/recipe-draft-editor.jpg) · [并行编辑提示](../../artifacts/v2/screenshots/recipe-drafts/1440x900/recipe-draft-stale.jpg) · [版本记录](../../artifacts/v2/screenshots/recipe-drafts/1440x900/recipe-draft-version-history.jpg)
+
+自动检查轮次的四种状态保持独立汇总。桌面表格可完整阅读，手机宽度下横向滚动限定在表格区域。历史轮次与当前执行状态各有标记。[1440×900](../../artifacts/v2/screenshots/automatic-checks-final/1440x900/automatic-checks-history.jpg) · [1280×720](../../artifacts/v2/screenshots/automatic-checks-final/1280x720/automatic-checks-history.jpg) · [412×892](../../artifacts/v2/screenshots/automatic-checks-final/412x892/automatic-checks-history.jpg)

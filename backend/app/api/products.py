@@ -16,7 +16,7 @@ from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
-from app.execution.checks import CHECK_TYPES
+from app.execution.checks import CHECK_TYPES, validate_check_definition
 from app.execution.recipe_inputs import recipe_asset_entries, recipe_step_credentials
 from app.models import Artifact, DeploymentRecipe, Product, ProductVersion, utcnow
 from app.product.analysis import analyze_file, normalize_arch
@@ -545,6 +545,10 @@ def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
         check_names.add(name.strip())
         if not isinstance(check.get("required", True), bool):
             raise ApiError("INVALID_RECIPE", f"checks[{index}].required 需要布尔值", status_code=422)
+        try:
+            validate_check_definition(check)
+        except ValueError as exc:
+            raise ApiError("INVALID_RECIPE", f"checks[{index}]: {exc}", status_code=422) from exc
         if "when_path_exists" in check:
             path = check["when_path_exists"]
             if (check.get("required", True) or not isinstance(path, str) or not 1 <= len(path) <= 512

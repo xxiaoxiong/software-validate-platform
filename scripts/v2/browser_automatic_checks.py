@@ -202,13 +202,13 @@ def main():
                     evidence["recipe"] = recipe["id"]
                     run_workflow(client, page, scope, guest_id, snapshot, version, contract, recipe, delivery, plan, evidence)
                     browser.close()
-                evidence["status"] = "PASS"
             finally:
                 if guest_id:
                     removed = client.delete(f"{scope}sandboxes/{guest_id}").raise_for_status().json()
                     evidence["cleanup"] = wait_job(client, removed["job_id"], timeout=210)["status"]
                     assert evidence["cleanup"] == "SUCCEEDED"
                 client.patch(scope.rstrip("/"), json={"archived": True}).raise_for_status()
+        evidence["status"] = "PASS"
         print(f"{evidence['status']} Guest {evidence['guest']}, cleanup {evidence['cleanup']}")
     finally:
         (EVIDENCE / "browser-automatic-checks.json").write_text(

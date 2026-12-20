@@ -99,6 +99,28 @@ def run_browser(page, second, client, scope, version, guest_id, deployed, eviden
     return first
 
 
+def verify_check_definitions(client, scope, version, spec):
+    invalid = {
+        "http": {"url": "relative-route"},
+        "port": {"port": 65536},
+        "external": {"host": "invalid host", "port": 443},
+        "disk": {"min_free_mb": 0},
+        "container": {"container": "name with spaces"},
+        "systemd": {"service": ""},
+        "file": {"path": "relative/path"},
+        "process": {"pattern": ""},
+        "log": {"contains": ["invalid-type"]},
+    }
+    url = f"{scope}product-versions/{version}/recipes"
+    statuses = {}
+    for kind, fields in invalid.items():
+        check = {"name": kind, "type": kind, **fields}
+        reply = client.post(url, json={"name": "Debug " + kind, "mode": "native", "spec": {**spec, "checks": [check]}})
+        assert reply.status_code == 422 and reply.json()["error_code"] == "INVALID_RECIPE"
+        statuses[kind] = reply.status_code
+    return statuses
+
+
 def main():
     assert BASE == "http://127.0.0.1:18188"
     settings = json.loads(STAGE.read_text(encoding="utf8"))
@@ -138,13 +160,15 @@ def main():
                 sources = {int(row["object_id"]): row["detail"]["source_recipe_id"] for row in audit
                            if row["action"] == "recipe.draft_create" and "source_recipe_id" in row["detail"]}
                 assert sources[evidence["copied_draft"]] == sources[evidence["published_revision"]] == first["id"]
-                evidence.update(status="PASS", verified_run=run_id, audit_sources=sources)
+                evidence.update(verified_run=run_id, audit_sources=sources)
+                evidence["schema_rejections"] = verify_check_definitions(client, scope, version, first["spec"])
             finally:
                 if guest_id:
                     removed = client.delete(f"{scope}sandboxes/{guest_id}").raise_for_status().json()
                     evidence["cleanup"] = wait_job(client, removed["job_id"], timeout=210)["status"]
                     assert evidence["cleanup"] == "SUCCEEDED"
                 client.patch(scope.rstrip("/"), json={"archived": True}).raise_for_status()
+        evidence["status"] = "PASS"
         print(f"{evidence['status']} Guest {evidence['guest']}, cleanup {evidence['cleanup']}")
     finally:
         (EVIDENCE / "browser-recipe-drafts.json").write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + "\n", encoding="utf8")

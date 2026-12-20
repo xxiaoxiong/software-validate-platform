@@ -1,14 +1,63 @@
 """自动检查器（P5-05）与部署后漂移复核（P5-06）。"""
 from __future__ import annotations
 
+import posixpath
 import re
 import time
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.sandbox.guest import GuestConnector
 
 CHECK_TYPES = {"process", "systemd", "port", "http", "file", "disk", "log", "external", "container"}
+_CHECK_NUMBERS = {
+    "port": {"port": (None, 1, 65535)},
+    "external": {"port": (None, 1, 65535)},
+    "http": {"status": (200, 100, 599), "timeout_seconds": (10, 1, 60)},
+    "disk": {"min_free_mb": (1024, 1, 104857600)},
+    "container": {"max_restarts": (0, 0, 100000)},
+}
+_CHECK_TEXT = {
+    "process": {"pattern": True},
+    "systemd": {"service": True},
+    "http": {"url": True},
+    "file": {"path": True, "contains": False},
+    "log": {"command": False, "contains": False, "not_contains": False},
+    "external": {"host": True},
+}
+_EXTERNAL_HOST = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}")
+_CONTAINER_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
+
+
+def validate_check_definition(spec: dict) -> None:
+    """Validate saved recipes without reporting results for checks that have not run."""
+    kind = spec["type"]
+    for field, (default, minimum, maximum) in _CHECK_NUMBERS.get(kind, {}).items():
+        value = spec.get(field, default)
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise ValueError(f"{field} 需要 {minimum}–{maximum} 的整数")
+    for field, required in _CHECK_TEXT.get(kind, {}).items():
+        value = spec.get(field, "")
+        if (not isinstance(value, str) or len(value) > 4096 or "\x00" in value or
+                (required and not value.strip())):
+            raise ValueError(f"{field} 需要有效的 Guest 检查内容")
+    if kind == "http":
+        target = spec["url"]
+        url = urlsplit(target)
+        if (any(character.isspace() for character in target) or url.scheme not in {"http", "https"}
+                or not url.hostname or url.username is not None or url.port == 0):
+            raise ValueError("url 需要有效的 Guest HTTP(S) 地址")
+    elif kind == "external" and not _EXTERNAL_HOST.fullmatch(spec["host"]):
+        raise ValueError("host 需要有效的主机地址")
+    elif kind == "file" and (not spec["path"].startswith("/") or posixpath.normpath(spec["path"]) != spec["path"]):
+        raise ValueError("path 需要规范的 Guest 绝对路径")
+    elif kind == "systemd" and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:@\\-]{0,255}", spec["service"]):
+        raise ValueError("service 需要合法的 systemd 单元名称")
+    elif kind == "container":
+        name = spec.get("name_pattern") or spec.get("container")
+        if not isinstance(name, str) or not _CONTAINER_NAME.fullmatch(name):
+            raise ValueError("container 需要合法的容器名")
 
 
 def check_name(spec: dict, index: int) -> str:

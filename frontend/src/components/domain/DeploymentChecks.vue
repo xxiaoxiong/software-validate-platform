@@ -63,12 +63,13 @@ function describe(value) {
 .auto-check-table :deep(table) { min-width: 50rem; table-layout: fixed; }
 .check-name-col { width: 16%; }
 .check-requirement-col { width: 4rem; }
-.check-status-col { width: 6rem; }
+.check-status-col { width: 6.5rem; }
 .check-expectation-col { width: 24%; }
 .check-measurement-col { width: 18%; }
 .check-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.auto-check-table :deep(.status-badge) { white-space: nowrap; }
 .check-counts { display: flex; gap: var(--space-3); flex-wrap: wrap; margin: 0 0 var(--space-3); }
-.check-counts > div { display: flex; align-items: baseline; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm); }
-.check-counts dt { color: var(--muted); font-size: var(--text-sm); }
+.check-counts > div { display: flex; align-items: baseline; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--r-sm); }
+.check-counts dt { color: var(--muted); font-size: 13px; }
 .check-counts dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 650; }
 </style>

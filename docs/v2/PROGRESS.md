@@ -73,7 +73,7 @@
 |R3-02|IN_PROGRESS|事务绑定 Job、幂等请求和旧 revision 拒绝；刷新实测，完整多标签并发待验|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
 |R3-03|IN_PROGRESS|服务端核对当前尝试、关联 ID、制品摘要与计划。跨全部接口绑定与状态需扩测|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 |R3-04|IN_PROGRESS|执行态与结论拆分；仍需完善统一诊断和故障处理入口|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json)|
-|R3-05|IN_PROGRESS|Chrome 实测跨刷新保存和编辑草稿、拒绝过期写入、发布、复制和修订；未发布配方无法触发部署。新版本发布后，旧配方仍在实际 KVM Guest 通过 HTTP 检查，来源审计可查。Worker 项目凭据交付及清理已复核，检查类型的发布前字段验证继续补齐|[草稿与部署](../../artifacts/v2/test-evidence/browser-recipe-drafts.json) · [凭据](../../artifacts/v2/test-evidence/browser-recipe-inputs.json)|
+|R3-05|PASS|Chrome 实测跨刷新保存草稿、拒绝过期写入、发布、复制及修订。未发布配方无法部署，九类检查的非法字段均在发布前返回 422。新版本发布后，旧配方仍在实际 KVM Guest 通过 HTTP 检查，来源审计可查。Worker 项目凭据交付及清理已复核|[草稿与部署](../../artifacts/v2/test-evidence/browser-recipe-drafts.json) · [凭据](../../artifacts/v2/test-evidence/browser-recipe-inputs.json)|
 |R3-06|IN_PROGRESS|空库同一项目经 Chrome 新建、登记节点与镜像、创建模板、导入真实环境、发布制品、契约及配方并生成报告，实际绑定逐项核对。资产全量导出和历史归档管理待补|[资产准备](../../artifacts/v2/test-evidence/browser-empty-native-assets.json) · [完整闭环](../../artifacts/v2/test-evidence/browser-empty-native-delivery.json)|
 |R3-07|IN_PROGRESS|Chrome 触发真实 Ubuntu KVM 启动、文件摘要、SSH、实测快照及清理；多节点、镜像变化与 TCG 实测待补|[browser-image.json](../../artifacts/v2/test-evidence/browser-image.json)|
 |R3-08|IN_PROGRESS|Chrome 实测四角色与全局角色上限。独立栈覆盖实际跨项目制品、票据、角色操作组合和成员撤销。旧 API 全量迁移待完成|[Chrome](../../artifacts/v2/test-evidence/browser-admin.json) · [对象权限](../../artifacts/v2/test-evidence/project-policy-matrix.json)|
