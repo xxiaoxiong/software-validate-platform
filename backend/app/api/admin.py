@@ -375,6 +375,34 @@ def audit_logs(
     }
 
 
+@router.get("/system/settings")
+def platform_settings(user: CurrentUser) -> dict:
+    require_admin(user)
+    settings = get_settings()
+    return {
+        "storage": {
+            "max_upload_bytes": settings.max_upload_bytes,
+            "chunk_size": settings.chunk_size,
+            "upload_session_ttl_seconds": settings.upload_session_ttl_seconds,
+            "disk_alert_free_bytes": settings.disk_alert_free_bytes,
+        },
+        "execution": {
+            "job_max_attempts": settings.job_max_attempts,
+            "job_lease_seconds": settings.job_lease_seconds,
+            "job_heartbeat_seconds": settings.job_heartbeat_seconds,
+            "job_log_max_bytes": settings.job_log_max_bytes,
+            "agent_timeout_seconds": settings.agent_timeout_seconds,
+            "agent_create_timeout_seconds": settings.agent_create_timeout_seconds,
+            "reap_interval_seconds": settings.reap_interval_seconds,
+        },
+        "access": {
+            "access_token_ttl_seconds": settings.access_token_ttl_seconds,
+            "preview_token_ttl_seconds": settings.preview_token_ttl_seconds,
+            "min_password_length": settings.min_password_length,
+        },
+    }
+
+
 @router.post("/system/reap", status_code=202)
 def trigger_reap(user: CurrentUser, session: DbSession) -> dict:
     require_admin(user)

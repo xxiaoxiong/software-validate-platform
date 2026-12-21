@@ -88,6 +88,17 @@ def main():
             expect(page.get_by_role("heading", level=1, name=title, exact=True)).to_be_visible()
             no_overflow(page)
         checks["all_sections_on_packaged_frontend"] = len(VIEWS)
+        if os.environ.get("AT14_ADMIN_SETTINGS") == "1":
+            with page.expect_response("**/system/settings") as loaded:
+                page.get_by_role("button", name="平台设置", exact=True).click()
+            assert loaded.value.status == 200
+            settings = loaded.value.json()
+            assert settings["storage"]["disk_alert_free_bytes"] == 5 * 1024**3
+            expect(page.get_by_role("region", name="制品与存储")).to_contain_text("5 GiB")
+            no_overflow(page)
+            result["packaged_storage_settings"] = settings["storage"]
+            checks["packaged_platform_settings_show_effective_config"] = True
+            page.screenshot(path=destination / "clean-workbench-settings.jpg", quality=87, animations="disabled")
 
         page.get_by_label(re.compile("账号菜单")).click()
         page.get_by_role("button", name="新建项目").click()

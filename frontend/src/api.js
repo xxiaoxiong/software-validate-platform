@@ -197,7 +197,8 @@ export const api = {
 
   dashboard: (projectId) => get(`/dashboard?project_id=${projectId}`),
   resources: (projectId) => get(`/projects/${projectId}/resources`),
-  auditLogs: (projectId) => get(`/projects/${projectId}/audit-logs?page_size=50`),
+  auditLogs: (projectId, page = 1) => get(`/projects/${projectId}/audit-logs?page=${page}&page_size=50`),
+  platformSettings: () => get('/system/settings'),
   compatibilityMatrix: (projectId) => get(`/projects/${projectId}/compatibility-matrix`),
   compatibilityGrid: (projectId, options) => {
     const params = new URLSearchParams(Object.entries(options).filter(([, value]) => value !== ''))

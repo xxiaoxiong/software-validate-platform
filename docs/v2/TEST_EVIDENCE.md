@@ -12,6 +12,7 @@
 |真实 KVM 沙箱工作区|scripts/v2/browser_guest.py|test-evidence/browser-guest.json，Guest 204 实际快照、PTY、重放拒绝、终端会话限额、文件 SHA-256、独立源预览与刷新、两轮停止与启动、重置后文件消失、实际删除及覆盖盘清理|
 |验证证据界面|scripts/v2/browser_evidence_views.py|test-evidence/browser-evidence-views.json。实际矩阵单元格、未知组合，问题记录写入、编辑、复制和证据跳转|
 |项目角色与配额|scripts/v2/browser_admin.py|test-evidence/browser-admin.json。管理员与三个不同项目角色通过 Chrome 实测，临时账号停用，项目沙箱 0 配额在实际 Worker 准入时拒绝并清理|
+|节点暂停与恢复、审计分页和平台设置|scripts/v2/browser_node_admission.py|[实际测试](../../artifacts/v2/test-evidence/browser-node-admission.json)。镜像验证 #138 成功。暂停时已有 Guest 可 SSH，创建任务 #140 拒绝，恢复后 #141 成功。首次实测发现审计页保留旧记录，修复后 Chrome 核对实时记录 #815、#817 和第二页 50 条记录。独立栈实际设置 6 GiB，查看者访问返回 403，清理 Guest #65～67|
 |大文件分片|scripts/v2/browser_transfer.py、scripts/v2/browser_transfer.py 5|test-evidence/browser-transfer.json、browser-transfer-5gib.json。1 GiB 与 5 GiB 随机数据暂停、刷新、续传及流式下载校验|
 |Guest 文件往返|scripts/v2/guest_transfer.py|test-evidence/guest-transfer.json，1 GiB 从制品库复制入 Guest，再经 SFTP 流式下载。双方摘要一致；写入 7.42 秒，下载 225.06 秒，已清理 Guest|
 |Guest 大文件读优化|scripts/v2/guest_transfer.py 5|test-evidence/guest-transfer-5gib.json。512 KiB 有界读取及最多 16 个并行块请求；5 GiB 写入 37.08 秒，下载 255.56 秒，摘要一致，Guest 已清理|

@@ -12,6 +12,7 @@
 
 - 统一导航、局部表格滚动、真实任务中心、项目与详情深链接、语义状态组件、确认弹窗与分组设置。
 - 总览可直接进入当前待签验与阻断验证列表。使用实际 ARM64 快照与 AMD64 制品复测阻断，通过独立项目核对真实配额和零预留，节点能力显示采样时间。[总览与筛选](../../artifacts/v2/test-evidence/browser-dashboard-states.json)
+- Chrome 实测暂停节点准入后已有 Guest 继续可用，新建任务被拒绝，恢复后实际启动了新的 KVM Guest。审计即时刷新并从服务端分页。平台设置展示生效的存储、执行和访问配置，访问受管理员权限约束。[管理实测](../../artifacts/v2/test-evidence/browser-node-admission.json)
 - 客户环境导入和筛选、产品版本与制品、可视化配方、发布契约及验收清单。浏览器操作由实际接口完成。
 - Chrome 完成契约规则 JSON 下载和导入，比较已发布版本的新增、移除和字段变更。真实快照复测全部 21 个比较器，旧版发布摘要保持。[契约实测](../../artifacts/v2/test-evidence/browser-contract-versions.json)
 - 原生配方已实测步骤执行身份、非敏感变量和预期退出码。当前步骤返回 17 时，按实际预期通过或停止后续步骤。运行记录保存身份、实际退出码和预期值。[配方运行证据](../../artifacts/v2/test-evidence/browser-recipe-execution.json)
@@ -56,7 +57,7 @@
 
 ## 启动及回退
 
-当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`。最新出站撤销版本已更新网关静态资源、后端、Worker 和专用执行节点，复核了本机管理员登录。数据库迁移头为 `e1b72af937c4`，升级前已校验 PostgreSQL 自定义格式备份。[本机工作台](http://127.0.0.1:8088/) · [本机迁移](../../artifacts/v2/test-evidence/revocable-egress-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
+当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`。工作台已包含节点出站撤销、管理审计和生效配置。已复核管理员登录和本机的 5 GiB 磁盘告警阈值。数据库迁移头为 `e1b72af937c4`，升级前已校验 PostgreSQL 自定义格式备份。[本机工作台](http://127.0.0.1:8088/) · [本机运行](../../artifacts/v2/test-evidence/admin-audit-local-release.json) · [本机迁移](../../artifacts/v2/test-evidence/admin-audit-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
 
 回退须保留数据库和制品一致备份。原前端入口副本保存在 artifacts/v2/frontend-v1-index.html，本机旧镜像标签为 vvp/platform-backend:v1-local-restore。独立 Compose 栈已验证从 V1 迁移头 `d4e6f8a1b2c3` 升级到 V2 `b709a64fd812`，恢复升级前数据库快照并回退旧镜像。先在隔离库验证数据和制品恢复，再安排目标环境回退。[演练结果](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json)
 

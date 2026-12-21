@@ -25,6 +25,14 @@ const nodes = ref([])
 const resources = ref(null)
 const auditLogs = ref([])
 const auditTotal = ref(0)
+const auditPage = ref(1)
+const auditPageSize = 50
+const auditLoading = ref(false)
+const auditError = ref('')
+let auditRequest = 0
+const settings = ref(null)
+const settingsLoading = ref(false)
+const settingsError = ref('')
 const users = ref([])
 const userDialog = ref(null)
 const userForm = ref({ username: '', password: '', display_name: '', role: 'viewer' })
@@ -46,7 +54,23 @@ const nodeError = ref('')
 const sections = [
   { id: 'nodes', label: '执行节点' }, { id: 'images', label: '系统镜像' }, { id: 'templates', label: '环境模板' },
   { id: 'project', label: '项目与成员' }, { id: 'resources', label: '项目资源' },
-  { id: 'audit', label: '审计日志' }, { id: 'users', label: '用户' },
+  { id: 'audit', label: '审计日志' }, { id: 'settings', label: '平台设置' }, { id: 'users', label: '用户' },
+]
+const settingsGroups = [
+  { id: 'storage', title: '制品与存储', fields: [
+    ['max_upload_bytes', '单文件上传上限', 'bytes'], ['chunk_size', '分片大小', 'bytes'],
+    ['upload_session_ttl_seconds', '上传会话有效期', 'seconds'], ['disk_alert_free_bytes', '磁盘剩余空间告警阈值', 'bytes'],
+  ] },
+  { id: 'execution', title: '任务与执行节点', fields: [
+    ['job_max_attempts', '任务最大尝试次数', 'times'], ['job_lease_seconds', '任务租约', 'seconds'],
+    ['job_heartbeat_seconds', '任务心跳间隔', 'seconds'], ['job_log_max_bytes', '任务日志上限', 'bytes'],
+    ['agent_timeout_seconds', 'Agent 请求超时', 'seconds'], ['agent_create_timeout_seconds', 'Guest 创建超时', 'seconds'],
+    ['reap_interval_seconds', '过期资源巡检间隔', 'seconds'],
+  ] },
+  { id: 'access', title: '登录与预览', fields: [
+    ['access_token_ttl_seconds', '登录凭据有效期', 'seconds'], ['preview_token_ttl_seconds', '预览链接默认有效期', 'seconds'],
+    ['min_password_length', '密码最少字符数', 'characters'],
+  ] },
 ]
 async function registerNode() {
   if (submittingNode.value) return
@@ -152,10 +176,41 @@ async function loadResources() {
   resources.value = await api.resources(props.projectId)
 }
 
-async function loadAudit() {
-  const data = await api.auditLogs(props.projectId)
-  auditLogs.value = data.items || data
-  auditTotal.value = data.total || auditLogs.value.length
+async function refreshAudit(page = auditPage.value) {
+  const request = ++auditRequest
+  auditLoading.value = true
+  auditError.value = ''
+  try {
+    const data = await api.auditLogs(props.projectId, page)
+    if (request !== auditRequest) return
+    auditPage.value = data.page
+    auditLogs.value = data.items
+    auditTotal.value = data.total
+  } catch (failure) {
+    if (request === auditRequest) auditError.value = failure.message
+  } finally {
+    if (request === auditRequest) auditLoading.value = false
+  }
+}
+
+async function refreshSettings() {
+  if (settingsLoading.value) return
+  settingsLoading.value = true
+  settingsError.value = ''
+  try {
+    settings.value = await api.platformSettings()
+  } catch (failure) {
+    settingsError.value = failure.message
+  } finally {
+    settingsLoading.value = false
+  }
+}
+
+function settingValue(value, unit) {
+  if (unit !== 'bytes') return value + { seconds: ' 秒', times: ' 次', characters: ' 个字符' }[unit]
+  const [scale, suffix] = [[1024 ** 3, 'GiB'], [1024 ** 2, 'MiB'], [1024, 'KiB'], [1, 'B']]
+    .find(([factor]) => value >= factor) || [1, 'B']
+  return `${new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(value / scale)} ${suffix}`
 }
 
 async function loadUsers() {
@@ -208,8 +263,9 @@ async function loadAll() {
     await loadTemplates()
     await loadNodes()
     await loadResources()
-    await loadAudit()
     await loadUsers()
+    if (section.value === 'audit') await refreshAudit()
+    if (section.value === 'settings') await refreshSettings()
   } catch (e) {
     error.value = e.status === 403 ? `权限不足（仅管理员可访问）：${e.message}` : e.message
   } finally {
@@ -404,21 +460,17 @@ async function triggerReap() {
   }
 }
 
-async function refreshAudit() {
-  error.value = ''
-  try {
-    await loadAudit()
-  } catch (e) {
-    error.value = e.message
-  }
-}
-
 function imageName(id) {
   const image = images.value.find((i) => i.id === id)
   return image ? image.name : `#${id}`
 }
 
 onMounted(loadAll)
+watch(section, value => {
+  if (!isAdmin.value) return
+  if (value === 'audit') refreshAudit(1)
+  if (value === 'settings') refreshSettings()
+})
 </script>
 
 <template>
@@ -675,13 +727,14 @@ onMounted(loadAll)
         </div>
       </div>
 
-      <div v-show="section === 'audit'" class="card">
-        <div class="row" style="justify-content: space-between">
-          <h3>审计日志</h3>
-          <button @click="refreshAudit">刷新</button>
-        </div>
-        <p class="muted">最近 {{ auditLogs.length }} / {{ auditTotal }} 条</p>
-        <div style="overflow-x: auto">
+      <section v-if="section === 'audit'" class="surface" aria-labelledby="admin-audit-title" :aria-busy="auditLoading">
+        <header class="section-heading">
+          <h2 id="admin-audit-title">审计日志</h2>
+          <button :disabled="auditLoading" @click="refreshAudit()">刷新审计</button>
+        </header>
+        <StatePanel v-if="auditError" kind="error" title="无法读取审计日志" :detail="auditError" />
+        <StatePanel v-else-if="auditLoading" kind="loading" title="正在读取审计日志" />
+        <div v-else-if="auditLogs.length" class="data-table admin-audit-table" role="region" aria-label="审计记录" tabindex="0">
           <table>
             <tr><th>ID</th><th>用户</th><th>动作</th><th>对象</th><th>详情</th><th>时间</th></tr>
             <tr v-for="log in auditLogs" :key="log.id">
@@ -690,12 +743,36 @@ onMounted(loadAll)
               <td>{{ log.action }}</td>
               <td class="muted">{{ log.object_type }} #{{ log.object_id || '-' }}</td>
               <td class="muted">{{ log.detail ? JSON.stringify(log.detail).slice(0, 200) : '-' }}</td>
-              <td class="muted">{{ log.created_at }}</td>
+              <td class="muted"><time :datetime="log.created_at">{{ formatTime(log.created_at, { includeSeconds: true }) }}</time></td>
             </tr>
           </table>
-          <p v-if="!auditLogs.length" class="muted">暂无审计日志</p>
         </div>
-      </div>
+        <StatePanel v-else title="暂无审计日志" />
+        <nav v-if="auditTotal > auditPageSize && !auditError" class="pagination" aria-label="审计分页">
+          <span>共 {{ auditTotal }} 条 · 第 {{ auditPage }} 页</span>
+          <button :disabled="auditLoading || auditPage === 1" @click="refreshAudit(auditPage - 1)">上一页</button>
+          <button :disabled="auditLoading || auditPage * auditPageSize >= auditTotal" @click="refreshAudit(auditPage + 1)">下一页</button>
+        </nav>
+      </section>
+
+      <section v-if="section === 'settings'" class="surface" aria-labelledby="admin-settings-title" :aria-busy="settingsLoading">
+        <header class="section-heading">
+          <div><h2 id="admin-settings-title">平台设置</h2><p>当前控制面生效的部署配置。</p></div>
+          <button :disabled="settingsLoading" @click="refreshSettings">刷新配置</button>
+        </header>
+        <StatePanel v-if="settingsError" kind="error" title="无法读取平台设置" :detail="settingsError" />
+        <StatePanel v-else-if="settingsLoading" kind="loading" title="正在读取平台设置" />
+        <div v-else-if="settings" class="admin-settings-grid">
+          <section v-for="group in settingsGroups" :key="group.id" class="admin-node" :aria-label="group.title">
+            <h3>{{ group.title }}</h3>
+            <dl class="admin-node-facts">
+              <div v-for="[key, label, unit] in group.fields" :key="key">
+                <dt>{{ label }}</dt><dd>{{ settingValue(settings[group.id][key], unit) }}</dd>
+              </div>
+            </dl>
+          </section>
+        </div>
+      </section>
 
       <div v-show="section === 'users'" class="card">
         <div class="row"><h3>用户列表</h3><button class="primary" type="button" @click="userDialog.showModal()">新建账号</button></div>
@@ -744,6 +821,12 @@ onMounted(loadAll)
 .admin-node-facts dt { color: var(--muted); font-size: 12px; }
 .admin-node-facts dd { margin: 4px 0 0; }
 .admin-node-details summary { cursor: pointer; color: var(--brand-text); }
+.admin-audit-table table { min-width: 46rem; }
+.admin-audit-table td:is(:first-child, :nth-child(2), :last-child) { white-space: nowrap; overflow-wrap: normal; }
+.admin-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap: var(--space-3); }
+.admin-settings-grid .admin-node { border: 1px solid var(--line); border-radius: var(--r); }
+.admin-settings-grid h3 { margin: 0; }
+.admin-settings-grid .admin-node-facts { margin-bottom: 0; }
 .template-heading { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); margin-block: var(--space-4) var(--space-3); }
 .template-heading h4 { margin: 0; }
 .template-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: var(--space-3); }
