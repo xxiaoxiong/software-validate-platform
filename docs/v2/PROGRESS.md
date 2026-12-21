@@ -10,7 +10,7 @@
 |---|---|---|---|
 |R0-01|PASS|控制面、独立测试库、迁移头、执行节点与镜像基线|[r0-ci.log](../../artifacts/v2/test-evidence/r0-ci.log)|
 |R0-02|PASS|旧启动路径、Chrome 十个入口及原始登录截图|[r0-ci.log](../../artifacts/v2/test-evidence/r0-ci.log)|
-|R0-03|IN_PROGRESS|已登记十个工作区与主要 API。逐按钮和异常态仍待补|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
+|R0-03|PASS|按旧版模板、客户端与后端权限逐页核对动作、状态、交互断点和当前深链接。使用样例项目 1 的原版截图及隔离栈无敏感样例复现|[逐页动作矩阵](BASELINE.md#逐页动作与状态) · [原版浏览器](../../artifacts/v2/screenshots/before/workbench-result.json)|
 |R0-04|PASS|BASELINE、DESIGN_SPEC、PROGRESS 已建立并进入实际改造|[r0-ci.log](../../artifacts/v2/test-evidence/r0-ci.log)|
 
 ## R1
