@@ -16,6 +16,8 @@ def register_image(page, base, project, title, digest, evidence):
     page.goto(f"{base}/projects/{project}/admin")
     menu = page.get_by_role("navigation", name="系统管理栏目")
     menu.get_by_role("button", name="系统镜像", exact=True).click()
+    expect(page).to_have_url(re.compile(r"/admin\?section=images$"))
+    page.reload()
     expect(page.get_by_text("暂无系统镜像", exact=True)).to_be_visible()
     trigger = page.get_by_role("button", name="登记镜像", exact=True)
     trigger.focus()
@@ -103,7 +105,7 @@ def main():
                 assert legacy["verification"]["method"] == "legacy_manual"
                 assert "guest_snapshot_id" not in legacy["verification"]
                 page.reload()
-                page.get_by_role("navigation", name="系统管理栏目").get_by_role("button", name="系统镜像", exact=True).click()
+                expect(page.get_by_role("button", name="系统镜像", exact=True)).to_have_attribute("aria-pressed", "true")
                 expect(row.get_by_text("历史人工记录", exact=True)).to_be_visible()
                 expect(row.get_by_role("link", name=re.compile(r"实测快照 #"))).to_have_count(0)
                 evidence["legacy_marker"] = legacy["verification"]["method"]
@@ -133,8 +135,8 @@ def main():
                 assert hashlib.sha256(payload).hexdigest() == proof["guest_snapshot_sha256"]
                 sandbox = client.get(f"{scope}/sandboxes/{proof['sandbox_id']}").raise_for_status().json()
                 assert sandbox["state"] == "DELETED" and sandbox["cleanup_status"] == "DONE"
-                page.goto(f"{BASE}/{scope}/admin")
-                page.get_by_role("navigation", name="系统管理栏目").get_by_role("button", name="系统镜像", exact=True).click()
+                page.go_back()
+                expect(page).to_have_url(re.compile(r"/admin\?section=images$"))
                 expect(row.get_by_role("link", name=f"实测快照 #{snapshot_id}", exact=True)).to_be_visible()
                 expect(page.get_by_text("加载中...", exact=True)).not_to_be_visible()
                 action = row.get_by_role("button", name="运行实测", exact=True)

@@ -9,9 +9,11 @@ import StatePanel from '../components/ui/StatePanel.vue'
 import { formatTime } from '../app/presentation'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, waitJob } from '../api'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 const props = defineProps({ projectId: Number, user: Object })
+const route = useRoute()
+const router = useRouter()
 
 const isAdmin = computed(() => Boolean(props.user && props.user.role === 'admin'))
 
@@ -39,7 +41,6 @@ const users = ref([])
 const userDialog = ref(null)
 const userForm = ref({ username: '', password: '', display_name: '', role: 'viewer' })
 const userError = ref('')
-const section = ref('nodes')
 const nodeDialog = ref(null)
 const imageProbeDialog = ref(null)
 const imageRegistration = ref(null)
@@ -74,6 +75,12 @@ const sections = [
   { id: 'project', label: '项目与成员' }, { id: 'resources', label: '项目资源' },
   { id: 'audit', label: '审计日志' }, { id: 'settings', label: '平台设置' }, { id: 'users', label: '用户' },
 ]
+const section = computed(() => sections.find(item => item.id === route.query.section)?.id || 'nodes')
+
+function chooseSection(id) {
+  if (section.value === id) return
+  return router.push({ query: { ...route.query, section: id === 'nodes' ? undefined : id } })
+}
 const settingsGroups = [
   { id: 'storage', title: '制品与存储', fields: [
     ['max_upload_bytes', '单文件上传上限', 'bytes'], ['chunk_size', '分片大小', 'bytes'],
@@ -499,7 +506,7 @@ watch(section, value => {
 
     <template v-else>
       <nav class="section-nav" aria-label="系统管理栏目">
-        <button v-for="item in sections" :key="item.id" :aria-pressed="section === item.id" @click="section = item.id">{{ item.label }}</button>
+        <button v-for="item in sections" :key="item.id" :aria-pressed="section === item.id" @click="chooseSection(item.id)">{{ item.label }}</button>
       </nav>
       <dialog ref="nodeDialog" class="confirm-dialog" aria-labelledby="node-create-title" @close="nodeForm.agent_token = ''">
         <form class="dialog-form" @submit.prevent="registerNode">

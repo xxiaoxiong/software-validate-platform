@@ -21,7 +21,7 @@
 |R1-02|PASS|分组导航、项目切换、面包屑、账号、帮助、任务中心、折叠与窄屏布局|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
 |R1-03|IN_PROGRESS|已统一标题、数据表、状态、原生弹窗、确认及分页；所有旧交互未迁移|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|
 |R1-04|IN_PROGRESS|任务事件、预检、报告证据、部署步骤日志、检查轮次和漂移均有可复用组件。已实测跨界面打开同类日志，仍需其余业务日志覆盖|[基础工作台](../../artifacts/v2/test-evidence/browser-workbench.json) · [部署诊断](../../artifacts/v2/test-evidence/browser-deployment-step-logs.json)|
-|R1-05|IN_PROGRESS|真实详情、刷新与换项目已验证；深链接与权限覆盖未穷举|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
+|R1-05|IN_PROGRESS|真实详情、刷新与换项目已验证。系统管理的栏目进入 URL，Chrome 从镜像实测任务返回及直接刷新仍进入系统镜像，继续打开关联的项目快照。其余深链接与权限覆盖继续核对|[工作台](../../artifacts/v2/test-evidence/browser-workbench.json) · [真实镜像任务回跳](../../artifacts/v2/test-evidence/admin-section-links/browser-image-registration.json)|
 |R1-06|IN_PROGRESS|安全 GET 重试、取消、响应规范化，部署 REST 事件追赶；旧 SSE 接口迁移未全验|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
 |R1-07|PASS|真实 Chrome 验证登录失败反馈、空项目准备和账号自助修改密码。当前密码服务端核对，确认不一致时保留表单，成功后返回登录且旧密码拒绝。校验响应去除输入值|[空库准备](../../artifacts/v2/test-evidence/browser-initial-setup.json) · [密码实测](../../artifacts/v2/test-evidence/browser-password-change.json)|
 |R1-08|IN_PROGRESS|vue-tsc、Ruff、Chrome 与 Edge 键盘、十组颜色及三分辨率 125% 等效布局已通过。逐表单可访问性和人工评审待补|[Chrome](../../artifacts/v2/test-evidence/browser-visual-density.json) · [Edge](../../artifacts/v2/test-evidence/edge/browser-visual-density.json)|
