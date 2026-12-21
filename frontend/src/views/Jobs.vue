@@ -33,6 +33,8 @@ const controller = new AbortController()
 let listController
 let timer
 const active = new Set(['QUEUED', 'CLAIMED', 'RUNNING', 'WAITING_USER', 'CANCEL_REQUESTED'])
+const terminalEvents = { succeeded: 'SUCCEEDED', failed: 'FAILED', timed_out: 'TIMED_OUT', cancelled: 'CANCELLED',
+  needs_manual_recovery: 'NEEDS_MANUAL_RECOVERY' }
 let streaming = false
 
 function addEvents(rows) {
@@ -40,6 +42,11 @@ function addEvents(rows) {
     if (row.seq <= eventCursor.value) continue
     if (row.type !== 'step_output' && row.type !== 'step_progress') events.value.push(row)
     eventCursor.value = row.seq
+    const status = terminalEvents[row.type]
+    if (status && detail.value && detail.value.event_seq < row.seq) {
+      detail.value = { ...detail.value, status, event_seq: row.seq, finished_at: row.created_at,
+        progress: status === 'SUCCEEDED' ? 100 : detail.value.progress }
+    }
   }
 }
 
@@ -77,7 +84,7 @@ async function load() {
         error.value = '该任务不在当前项目中。'
         return
       }
-      detail.value = job
+      if (!detail.value || job.event_seq >= detail.value.event_seq) detail.value = job
       if (!streaming) {
         const page = await api.jobEvents(jobId, { lastSeq: eventCursor.value, signal })
         if (signal.aborted) return
@@ -142,7 +149,7 @@ onBeforeUnmount(() => {
     </PageHeader>
     <StatePanel v-if="error" kind="error" title="任务请求未完成" :detail="error"><button type="button" @click="load">重试</button></StatePanel>
     <template v-if="jobId && detail">
-      <section class="surface job-summary">
+      <section class="surface job-summary" aria-label="任务摘要">
         <div><span class="muted">任务类型</span><strong>{{ jobLabel(detail.type) }}</strong></div>
         <div><span class="muted">状态</span><StatusBadge :status="detail.status" /></div>
         <div><span class="muted">阶段</span><strong>{{ jobStage(detail) }}</strong></div>

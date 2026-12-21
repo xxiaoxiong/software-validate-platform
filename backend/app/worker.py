@@ -73,7 +73,7 @@ class Heartbeat(threading.Thread):
 
 def process_job(job: Job) -> None:
     settings = get_settings()
-    from app.jobs.handlers import HANDLERS
+    from app.jobs.handlers import HANDLERS, cancel_sandbox_creation
 
     handler = HANDLERS.get(job.type)
     payload = job.payload or {}
@@ -99,11 +99,19 @@ def process_job(job: Job) -> None:
             logger.warning("job.fenced", extra={"job_id": job.id})
             return
         with SessionLocal() as session:
-            fresh = session.get(Job, job.id)
+            fresh = session.get(Job, job.id, with_for_update=job.type == "sandbox.create")
             if fresh is None:
                 outcome = "MISSING"
                 return
-            if fresh.started_at and (utcnow() - fresh.started_at).total_seconds() >= fresh.timeout_seconds:
+            if job.type == "sandbox.create" and fresh.cancel_requested and sandbox_id is not None:
+                if (result or {}).get("cleanup_status") != "DONE":
+                    session.commit()
+                    result = cancel_sandbox_creation(job, sandbox_id)
+                    fresh = session.get(Job, job.id, populate_existing=True)
+                outcome = "CANCELLED"
+                finish(session, fresh, fencing_token=job.fencing_token, status=outcome, result=result,
+                       error={"error_code": outcome, "message": "已取消创建并清理资源"})
+            elif fresh.started_at and (utcnow() - fresh.started_at).total_seconds() >= fresh.timeout_seconds:
                 outcome = "TIMED_OUT"
                 finish(session, fresh, fencing_token=job.fencing_token, status=outcome, result=result or {},
                        error={"error_code": outcome, "message": "超过执行时限，需复核实际副作用"})
@@ -144,6 +152,11 @@ def process_job(job: Job) -> None:
                 outcome = "NEEDS_MANUAL_RECOVERY"
                 if isinstance(exc, ApiError) and error["error_code"] == "DEPLOYMENT_RECOVERY_REQUIRED":
                     error["details"] = exc.details
+                finish(session, fresh, fencing_token=job.fencing_token, status=outcome, error=error)
+            elif job.type == "sandbox.create" and fresh.cancel_requested:
+                outcome = "NEEDS_MANUAL_RECOVERY"
+                error.update(error_code="SANDBOX_CLEANUP_REQUIRED", message="创建已中止，需要核对实际沙箱与预留是否清理",
+                             details={"sandbox_id": sandbox_id, "cause": getattr(exc, "error_code", type(exc).__name__)})
                 finish(session, fresh, fencing_token=job.fencing_token, status=outcome, error=error)
             elif fresh.cancel_requested:
                 finish(session, fresh, fencing_token=job.fencing_token, status="CANCELLED", error=error)

@@ -15,7 +15,7 @@ from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.db import SessionLocal
 from app.errors import ApiError
-from app.models import DeploymentRun, Job, JobEvent, ReadTicket, Sandbox, User, utcnow
+from app.models import DeploymentRun, Job, JobAttempt, JobEvent, ReadTicket, Sandbox, User, utcnow
 
 router = APIRouter(tags=["jobs"])
 
@@ -185,9 +185,15 @@ def cancel_job(job_id: int, user: CurrentUser, session: DbSession) -> dict[str, 
     if job.status in TERMINAL:
         raise ApiError("INVALID_STATE", f"任务已处于终态 {job.status}", status_code=409)
     job.cancel_requested = True
-    if job.status == "QUEUED":
+    if job.status == "QUEUED" or (job.type == "sandbox.create" and job.status == "CLAIMED"):
         job.status = "CANCELLED"
         job.finished_at = utcnow()
+        job.lease_expires_at = None
+        if job.attempts:
+            attempt = session.scalar(select(JobAttempt).where(JobAttempt.job_id == job.id, JobAttempt.fencing_token == job.fencing_token))
+            if attempt and attempt.status == "RUNNING":
+                attempt.status = "CANCELLED"
+                attempt.finished_at = job.finished_at
         if job.type == "sandbox.create" and job.payload.get("sandbox_id"):
             sandbox = session.get(Sandbox, job.payload["sandbox_id"], with_for_update=True)
             if (sandbox and sandbox.project_id == job.project_id and sandbox.state == "CREATING"

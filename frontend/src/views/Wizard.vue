@@ -248,10 +248,11 @@ async function recoverWorkflowConflict(failure) {
 
 async function followOperation(data, kind, resourceId, options) {
   pendingOperation.value = { id: data.job_id, kind, resourceId }
-  job.value = { id: data.job_id }
+  job.value = { id: data.job_id, ...(kind === 'sandbox' ? { type: 'sandbox.create' } : {}) }
   persist()
   let lastDeploymentEvent = -1
   const state = await waitJob(data.job_id, { ...options, onTick: async row => {
+    if (row.project_id !== props.projectId) throw new Error('任务不属于当前项目。')
     job.value = row
     if (kind === 'deploy' && !terminalJobs.has(row.status) && row.event_seq !== lastDeploymentEvent) {
       try {
@@ -275,16 +276,12 @@ function finishOperation() {
 
 async function resumeOperation() {
   const pending = pendingOperation.value
-  if (!pending) return
+  if (!pending || busy.value) return
   busy.value = '正在恢复任务跟踪…'
   try {
-    const state = await api.job(pending.id)
-    if (state.project_id !== props.projectId) {
-      finishOperation()
-      throw new Error('任务不属于当前项目。')
-    }
+    const state = await followOperation({ job_id: pending.id }, pending.kind, pending.resourceId,
+      { timeoutMs: 3600000, intervalMs: 2500 })
     job.value = state
-    if (!terminalJobs.has(state.status)) return
     if (pending.kind === 'sandbox') sandbox.value = await api.sandbox(props.projectId, pending.resourceId)
     if (pending.kind === 'deploy' || pending.kind === 'checks') {
       deployRun.value = await api.deploymentRun(props.projectId, pending.resourceId)
@@ -293,7 +290,7 @@ async function resumeOperation() {
     finishOperation()
     if (jobFailed(state)) error.value = jobErrorText(state) || state.status
   } catch (failure) {
-    error.value = failure.message
+    if (failure.name !== 'AbortError') error.value = failure.message
   } finally {
     busy.value = ''
   }
@@ -760,6 +757,7 @@ onMounted(async () => {
   } finally {
     restoring.value = false
   }
+  if (pendingOperation.value) void resumeOperation()
 })
 </script>
 
@@ -776,7 +774,7 @@ onMounted(async () => {
     <p v-if="notice" class="muted">{{ notice }}</p>
     <p v-if="busy" class="muted">{{ busy }}</p>
 
-    <JobActivity v-if="job" :job="job" :project-id="projectId" :title="jobLabel(job.type)" />
+    <JobActivity v-if="job" :job="job" :project-id="projectId" :title="jobLabel(job.type)" :show-trace="activeStep === 5" />
     <div v-if="pendingOperation && !busy" class="operation-summary">
       <span>任务 #{{ pendingOperation.id }} 已提交，请从任务中心查看或恢复跟踪。</span>
       <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: pendingOperation.id } }">查看任务事件</RouterLink>
@@ -1007,14 +1005,14 @@ onMounted(async () => {
       <h3>5. 创建沙箱并查看复现门禁</h3>
       <p class="muted">沙箱创建会绑定已确认的复现计划，并在 Guest 内运行同一采集器做实测对比。</p>
       <div class="row">
-        <select v-model.number="sel.templateId" aria-label="沙箱模板" :disabled="Boolean(busy || pendingOperation)" @change="clearDerived('sandbox')" style="min-width: 320px">
+        <select v-model.number="sel.templateId" aria-label="沙箱模板" :disabled="Boolean(busy || pendingOperation || sandbox)" @change="clearDerived('sandbox')" style="min-width: 320px">
           <option value="">选择环境模板</option>
           <option v-for="t in templates" :key="t.id" :value="t.id">{{ t.name }} · {{ t.backend }} · {{ t.vcpu }}c/{{ t.memory_mb }}MiB/{{ t.disk_gb }}GiB · {{ t.cpu_model || '自动基线' }}</option>
         </select>
-        <input v-model="sel.sandboxName" placeholder="沙箱名称（可选）" />
-        <input v-model.number="sel.ttlHours" type="number" min="1" max="720" style="width: 90px" />
+        <input v-model="sel.sandboxName" :disabled="Boolean(busy || pendingOperation || sandbox)" placeholder="沙箱名称（可选）" />
+        <input v-model.number="sel.ttlHours" :disabled="Boolean(busy || pendingOperation || sandbox)" type="number" min="1" max="720" style="width: 90px" />
         <span class="muted">TTL（小时）</span>
-        <button class="primary" :disabled="!!busy || !plan || plan.state !== 'CONFIRMED'" @click="createSandbox">创建沙箱</button>
+        <button v-if="!sandbox" class="primary" :disabled="!!busy || !plan || plan.state !== 'CONFIRMED'" @click="createSandbox">创建沙箱</button>
       </div>
       <p v-if="templateImage && !templateImage.verified" style="color: var(--fail)">
         该模板镜像 {{ templateImage.name }} 尚未实测验证，后端会拒绝创建；请先在“系统管理 → 系统镜像”完成实机验证。

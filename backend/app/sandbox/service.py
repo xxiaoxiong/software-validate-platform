@@ -8,6 +8,7 @@ import secrets
 import shlex
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -243,8 +244,11 @@ def _merge_detail(sandbox_id: int, patch: dict[str, Any]) -> dict[str, Any]:
         return detail
 
 
-def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_node_id: int | None = None) -> dict[str, Any]:
+def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_node_id: int | None = None,
+                   report_stage: Callable[[str, str, int], None] | None = None) -> dict[str, Any]:
     """完整创建流水线：预留 → 创建域 → 启动 → 等待 SSH → Guest 采集 → 门禁判定。"""
+    if report_stage:
+        report_stage("sandbox_reserving", "选择执行节点与预留资源", 10)
     with SessionLocal() as session:
         sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
         if sandbox is None:
@@ -392,6 +396,8 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
         hostname = f"sbx-{sandbox.id}"
 
     try:
+        if report_stage:
+            report_stage("sandbox_booting", "执行节点创建覆盖盘与虚拟机", 25)
         with SessionLocal() as session:
             sandbox = session.get(Sandbox, sandbox_id_local)
             node = session.get(ExecutionNode, sandbox.node_id)  # type: ignore[arg-type]
@@ -444,16 +450,22 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
             },
         )
     except Exception as exc:
-        _fail_sandbox(sandbox_id_local, f"创建失败: {exc}")
+        if getattr(exc, "error_code", "") not in {"FENCED", "CANCELLED"}:
+            _fail_sandbox(sandbox_id_local, f"创建失败: {exc}")
         raise
 
     # 等待 SSH 就绪
     try:
+        if report_stage:
+            report_stage("sandbox_ssh", "核对 Guest SSH 就绪", 50)
         _wait_ssh(sandbox_id_local, timeout=420)
     except Exception as exc:
-        _fail_sandbox(sandbox_id_local, f"SSH 不可用: {exc}")
+        if getattr(exc, "error_code", "") not in {"FENCED", "CANCELLED"}:
+            _fail_sandbox(sandbox_id_local, f"SSH 不可用: {exc}")
         raise
     # 等待 cloud-init 初始化完成，再执行声明的离线配置和采集实际状态。
+    if report_stage:
+        report_stage("sandbox_configuring", "等待初始化并应用 Guest 配置", 65)
     try:
         _wait_cloud_init(sandbox_id_local)
     except Exception as exc:
@@ -461,7 +473,7 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
 
     _apply_system_profile(sandbox_id_local, env_request["system_profile"])
     _apply_guest_offline_packages(sandbox_id_local, env_request["offline_packages"])
-    _refresh_environment_evidence(sandbox_id_local)
+    _refresh_environment_evidence(sandbox_id_local, report_stage=report_stage)
     return {"sandbox_id": sandbox_id_local, "state": "RUNNING"}
 
 
@@ -532,12 +544,16 @@ def _repair_system_profile_on_start(sandbox_id: int, profile_data: dict[str, Any
                 session.commit()
 
 
-def _refresh_environment_evidence(sandbox_id: int) -> None:
+def _refresh_environment_evidence(sandbox_id: int, *, report_stage: Callable[[str, str, int], None] | None = None) -> None:
+    if report_stage:
+        report_stage("sandbox_collecting", "在 Guest 内运行采集器", 80)
     try:
         collect_guest_facts(sandbox_id)
     except Exception as exc:
         _update_sandbox(sandbox_id, repro_status="UNVERIFIED")
         _merge_detail(sandbox_id, {"guest_collect_error": str(exc)})
+    if report_stage:
+        report_stage("sandbox_verifying", "实测校验配置与复现门禁", 90)
     try:
         verify_environment_config(sandbox_id)
     except Exception as exc:
