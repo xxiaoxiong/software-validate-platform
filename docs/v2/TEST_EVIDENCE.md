@@ -10,6 +10,8 @@
 |真实资产准备|scripts/v2/browser_assets.py|test-evidence/browser-assets.json，真实采集报告、契约草稿编辑与发布摘要、版本及配方历史|
 |系统镜像实测|scripts/v2/browser_image.py|test-evidence/browser-image.json，任务 134 在节点 1 校验实际镜像摘要、启动 Ubuntu KVM、实测快照 77 并清理|
 |节点镜像字节变化及重新验证|scripts/v2/image_probe_invalidation.py|仅在临时节点修改镜像副本。真实摘要不一致导致 #235 失败，原证明和任务保留，人工补录无法恢复信任。Chrome 显示失效任务与实际原因。恢复原摘要后 #236 另启动 Guest 并生成新快照，测试 Guest 已清理。[实际变更与恢复](../../artifacts/v2/test-evidence/image-probe-invalidation.json)|
+|镜像登记、键盘和 KVM 实测过程|scripts/v2/browser_image_registration.py|Chrome 和 Edge 核对 Tab 环绕、Esc 退出、焦点恢复、非法文件名、本地搜索和完整镜像验证。Chrome 核对旧人工记录仍标为 `legacy_manual`，独立启动后才出现系统实测快照。任务 #240 按序记录九个阶段，Guest #117 已删除，快照 #199 的原始数据摘要与任务归档一致。检查 1280×720、1440×900、1920×1080 与 412×892 的登记窗口及窄屏表格。[Chrome](../../artifacts/v2/test-evidence/browser-image-registration.json) · [Edge](../../artifacts/v2/test-evidence/browser-image-registration-edge.json)|
+|ARM64 TCG 镜像实际验证|scripts/p4/tcg_platform.py 配合 scripts/v2/browser_tcg_image.py|离线外层 KVM 中启动内网 ARM64 TCG 工作台。Chrome 提交任务 #1，核对 Ubuntu 22.04、ARM64、内核、原始快照下载与清理，暂停节点时提交被拒绝。记录限定功能诊断。[镜像实测证明](../../artifacts/v2/test-evidence/arm64-tcg-image-probe/browser-image-proof.json)|
 |真实 KVM 沙箱工作区|scripts/v2/browser_guest.py|test-evidence/browser-guest.json，Guest 204 实际快照、PTY、重放拒绝、终端会话限额、文件 SHA-256、独立源预览与刷新、两轮停止与启动、重置后文件消失、实际删除及覆盖盘清理|
 |验证证据界面|scripts/v2/browser_evidence_views.py|test-evidence/browser-evidence-views.json。实际矩阵单元格、未知组合，问题记录写入、编辑、复制和证据跳转|
 |项目角色与配额|scripts/v2/browser_admin.py|test-evidence/browser-admin.json。管理员与三个不同项目角色通过 Chrome 实测，临时账号停用，项目沙箱 0 配额在实际 Worker 准入时拒绝并清理|

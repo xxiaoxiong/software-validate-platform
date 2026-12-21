@@ -1,4 +1,9 @@
-"""Run an independent offline control plane and isolated ARM64 node in a disposable KVM VM."""
+"""Run an independent offline control plane and isolated ARM64 node in a disposable KVM VM.
+
+VVP_TCG_IMAGE_BROWSER=1 uses Chrome on the packaged workbench. Set
+VVP_TCG_PROBE_ONLY=1 to stop after image registration, probe and cleanup.
+VVP_TCG_BROWSER_PORT selects the local SSH-forwarded workbench port.
+"""
 import hashlib
 import json
 import os
@@ -13,7 +18,20 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/p8"))
 if len(sys.argv) == 1:
     sys.argv.append(str(ROOT / "artifacts/test-evidence/p4-tcg-arm64"))
-from at14_clean_guest_deploy import API, EVID, OFFLINE_DIR, Guest, log, save, wait_job  # noqa: E402
+from at14_clean_guest_deploy import API, EVID, OFFLINE_DIR, Guest, log, save, start_tunnel, wait_job  # noqa: E402
+
+
+def verify_arm_cleanup(guest, image_name, expected_digest):
+    domains = guest.run("docker exec arm-lab virsh list --all --name")
+    digest = guest.run(f"docker exec arm-lab sha256sum /var/lib/libvirt/images/{image_name}").split()[0]
+    assert not domains and digest == expected_digest
+    save("arm-node-cleanup.json", {"domains": [], "base_image_sha256": digest})
+
+
+browser_mode = os.environ.get("VVP_TCG_IMAGE_BROWSER") == "1"
+probe_only = os.environ.get("VVP_TCG_PROBE_ONLY") == "1"
+if probe_only and not browser_mode:
+    raise ValueError("VVP_TCG_PROBE_ONLY requires VVP_TCG_IMAGE_BROWSER=1")
 
 project = int(os.environ["VVP_PROJECT_ID"])
 client = httpx.Client(timeout=90, base_url=API+"/", trust_env=False)
@@ -73,8 +91,30 @@ for f in arm-app.py arm-report.json tcg_api_inner.py; do docker cp "$f" vvp-back
 docker exec arm-lab systemctl is-active vvp-agent
 """, timeout=700)
     save("setup.txt", setup)
+    inner_ids = ""
+    if browser_mode:
+        sys.path.insert(0, str(ROOT / "scripts/v2"))
+        from browser_tcg_image import exercise_image_probe
+
+        log("Running browser image probe through the offline guest gateway")
+        browser_guest = Guest(box, files=False)
+        tunnel = None
+        try:
+            port = int(os.environ.get("VVP_TCG_BROWSER_PORT", "19091"))
+            tunnel = start_tunnel(browser_guest.client.get_transport(), port, "127.0.0.1", 8088)
+            image_probe = exercise_image_probe(f"http://127.0.0.1:{port}", admin, agent, arm_hash, EVID)
+            save("browser-image-proof.json", image_probe)
+            inner_ids = f" -e PROBED_NODE_ID={image_probe['node']['id']} -e PROBED_IMAGE_ID={image_probe['image']}"
+        finally:
+            if tunnel is not None:
+                tunnel.close()
+            browser_guest.close()
+        if probe_only:
+            verify_arm_cleanup(guest, image.name, arm_hash)
+            save("result.json", {"status": "PASS", "scope": "ARM64 image registration and boot proof", "diagnostic": True})
+            raise SystemExit(0)
     log("Running ARM guest on isolated API and worker")
-    code, text = guest.try_run(f"""sudo docker exec -e ADMIN={admin} -e AGENT={agent} -e ARM_SHA={arm_hash} vvp-backend-1 python -u /tmp/tcg_api_inner.py""", timeout=2600)
+    code, text = guest.try_run(f"""sudo docker exec -e ADMIN={admin} -e AGENT={agent} -e ARM_SHA={arm_hash}{inner_ids} vvp-backend-1 python -u /tmp/tcg_api_inner.py""", timeout=2600)
     save("inner.log", text.replace(admin, "***").replace(agent, "***"))
     log(f"ARM process status {code}")
     files = guest.run("docker exec vvp-backend-1 ls -1 /tmp/tcg-results")
@@ -84,6 +124,8 @@ docker exec arm-lab systemctl is-active vvp-agent
             raise ValueError("Invalid evidence name")
         save(name, json.loads(guest.run(f"docker exec vvp-backend-1 cat /tmp/tcg-results/{name}")))
     save("after.txt", guest.run("docker exec arm-lab virsh list --all; docker exec arm-lab virsh net-list --all"))
+    if browser_mode:
+        verify_arm_cleanup(guest, image.name, arm_hash)
     if code or not (EVID / "result.json").is_file():
         raise RuntimeError("ARM run failed, inspect inner.log")
 finally:

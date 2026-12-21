@@ -1,7 +1,9 @@
 <script setup>
 import { confirmAction } from "../app/confirm"
 import PageHeader from "../components/ui/PageHeader.vue"
+import ImageRegistrationDialog from '../components/domain/ImageRegistrationDialog.vue'
 import ProjectAdministration from "../components/domain/ProjectAdministration.vue"
+import DataTable from '../components/ui/DataTable.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import { formatTime } from '../app/presentation'
@@ -40,13 +42,29 @@ const userError = ref('')
 const section = ref('nodes')
 const nodeDialog = ref(null)
 const imageProbeDialog = ref(null)
+const imageRegistration = ref(null)
+const imageQuery = ref('')
+const filteredImages = computed(() => {
+  const query = imageQuery.value.trim().toLowerCase()
+  return images.value.filter(image =>
+    [image.id, image.name, image.path, image.arch].some(value => String(value).toLowerCase().includes(query)))
+})
 const probeTarget = ref(null)
 const probeNode = ref('')
 const imageProbeJob = ref(null)
 const suitableProbeNodes = computed(() => {
-  const arch = { amd64: 'x86_64', arm64: 'aarch64' }
-  return nodes.value.filter(node => node.enabled && node.status === 'ONLINE' && node.capabilities?.kvm &&
-    (arch[node.arch] || node.arch) === probeTarget.value?.arch)
+  const target = probeTarget.value
+  if (!target) return []
+  const normalize = (value) => ({ amd64: 'x86_64', arm64: 'aarch64' }[value] || value)
+  return nodes.value.filter(node => {
+    if (!node.enabled || node.status !== 'ONLINE') return false
+    const caps = node.capabilities || {}
+    if (target.backend === 'tcg') {
+      return target.arch === 'aarch64' && caps.tcg_isolated === true &&
+        caps.tcg_arches?.some(value => normalize(value) === target.arch)
+    }
+    return caps.kvm && normalize(node.arch) === target.arch
+  })
 })
 const submittingNode = ref(false)
 const nodeForm = ref({ name: '', endpoint: '', relay_host: '', agent_token: '' })
@@ -90,7 +108,6 @@ async function registerNode() {
   }
 }
 
-const imageForm = ref({ name: '', arch: 'x86_64', os_version: '', source: '', license: '', sha256: '', path: '', backend: 'kvm' })
 const templateForm = ref({ name: '', os_image_id: '', backend: 'kvm', vcpu: 2, memory_mb: 2048, disk_gb: 20, cpu_model: '', timezone: '', swappiness: '', startupRepairs: '' })
 const dataDisk = ref({ fs_type: '', mount_point: '/data', gib: 5 })
 const enforceSelinux = ref(false)
@@ -150,7 +167,6 @@ function addOfflinePackage() {
   offlineError.value = ''
 }
 
-const ARCHES = ['x86_64', 'aarch64', 'loongarch64', 'sw64', 'mips64', 'ppc64le', 's390x']
 
 function jobErrorText(target) {
   if (!target || !target.error) return ''
@@ -275,23 +291,14 @@ async function loadAll() {
   }
 }
 
-async function createImage() {
+async function imageRegistered(image) {
   error.value = ''
-  notice.value = ''
-  if (!imageForm.value.name.trim() || !imageForm.value.path.trim()) {
-    error.value = '镜像名称与节点上的镜像路径为必填'
-    return
-  }
-  busy.value = '登记系统镜像'
+  imageQuery.value = ''
+  notice.value = `镜像 #${image.id} ${image.name} 已登记（未实测验证）`
   try {
-    const created = await api.createImage(props.projectId, { ...imageForm.value })
-    notice.value = `镜像 #${created.id} ${created.name} 已登记（未实测验证）`
-    imageForm.value = { name: '', arch: 'x86_64', os_version: '', source: '', license: '', sha256: '', path: '', backend: 'kvm' }
     await loadImages()
   } catch (e) {
     error.value = e.message
-  } finally {
-    busy.value = ''
   }
 }
 
@@ -524,70 +531,71 @@ watch(section, value => {
       </div>
 
       <div v-show="section === 'images'" class="card">
-        <h3>系统镜像</h3>
+        <header class="image-workspace-header">
+          <h3>系统镜像</h3>
+          <button class="primary" type="button" :disabled="!!busy" @click="imageRegistration.open()">登记镜像</button>
+        </header>
+        <ImageRegistrationDialog ref="imageRegistration" :project-id="projectId" @created="imageRegistered" />
+        <div v-if="images.length" class="toolbar">
+          <div class="row">
+            <label for="image-filter">搜索镜像</label>
+            <input id="image-filter" v-model="imageQuery" class="image-filter" type="search" placeholder="名称、编号、文件名或架构" />
+          </div>
+        </div>
         <p v-if="imageProbeJob" class="operation-summary" role="status">
           <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: imageProbeJob } }">打开镜像实测任务 #{{ imageProbeJob }}</RouterLink>
         </p>
         <dialog ref="imageProbeDialog" class="confirm-dialog" aria-labelledby="image-probe-title">
           <form class="dialog-form" @submit.prevent="runImageProbe">
             <h2 id="image-probe-title">实测系统镜像</h2>
-            <p>在同架构 KVM 节点中创建隔离 Guest，核对摘要、启动、SSH、采集结果与清理状态。</p>
+            <p v-if="probeTarget?.backend === 'tcg'">在已获准的隔离 ARM64 TCG 节点核对镜像、启动、SSH、采集与清理。实测结果仅用于功能诊断。</p>
+            <p v-else>在同架构 KVM 节点中创建隔离 Guest，核对摘要、启动、SSH、采集结果与清理状态。</p>
             <label for="probe-node">执行节点</label>
             <select id="probe-node" v-model="probeNode" required>
               <option value="">选择已同步节点</option><option v-for="node in suitableProbeNodes" :key="node.id" :value="node.id">{{ node.name }}</option>
             </select>
-            <p v-if="!suitableProbeNodes.length" class="muted">当前没有已同步的同架构 KVM 节点。</p>
+            <p v-if="!suitableProbeNodes.length" class="muted">{{ probeTarget?.backend === 'tcg' ? '当前没有在线且已同步的隔离 ARM64 TCG 节点。' : '当前没有已同步的同架构 KVM 节点。' }}</p>
             <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
             <div class="dialog-actions"><button type="button" @click="imageProbeDialog.close()">取消</button>
               <button class="primary" :disabled="!probeNode || Boolean(busy)">运行镜像实测</button></div>
           </form>
         </dialog>
-        <div style="overflow-x: auto">
-          <table>
-            <tr><th>ID</th><th>名称</th><th>架构</th><th>OS</th><th>后端</th><th>格式</th><th>节点路径</th><th>实测验证</th><th>操作</th></tr>
-            <tr v-for="image in images" :key="image.id">
+        <DataTable v-if="filteredImages.length" class="image-table" label="系统镜像记录">
+          <colgroup>
+            <col class="image-id-col" /><col /><col class="image-meta-col" span="3" />
+            <col class="image-file-col" /><col class="image-proof-col" /><col class="image-action-col" />
+          </colgroup>
+          <thead><tr><th scope="col">ID</th><th scope="col">名称</th><th scope="col">架构</th><th scope="col">系统版本</th><th scope="col">后端</th><th scope="col">文件名</th><th scope="col">实测验证</th><th scope="col">操作</th></tr></thead>
+          <tbody>
+            <tr v-for="image in filteredImages" :key="image.id">
               <td>{{ image.id }}</td>
               <td>{{ image.name }}</td>
               <td>{{ image.arch }}</td>
               <td class="muted">{{ image.os_version }}</td>
               <td>{{ image.backend }}</td>
-              <td>{{ image.format }}</td>
-              <td class="muted">{{ image.path }}</td>
+              <td class="muted">{{ image.path }}<br />{{ image.format }}</td>
               <td>
                 <span class="badge" :class="image.verified ? 'PENDING' : 'DEGRADED'">{{ image.verification?.method === 'agent_boot' ? '系统验证记录' : image.verification?.method === 'invalidated_agent_boot' ? '实测证据已失效' : image.verified ? '历史人工记录' : '未验证' }}</span>
                 <div v-if="image.verification?.method === 'invalidated_agent_boot'" class="muted">
                   {{ image.verification.reason === 'IMAGE_DIGEST_MISMATCH' ? '节点文件摘要与登记不一致' : '节点上缺少登记镜像或格式已变化' }} · 实测任务 #{{ image.verification.job_id }}
                 </div>
-                <div class="muted" v-if="image.verification">{{ image.verification.note }}</div>
+                <div v-else-if="image.verification?.method === 'agent_boot'" class="image-proof-links">
+                  <span v-if="image.backend === 'tcg'" class="muted">仅限 ARM64 功能诊断</span>
+                  <RouterLink v-if="image.verification.job_id" :to="{ name: 'jobs', params: { projectId, jobId: image.verification.job_id } }">实测任务 #{{ image.verification.job_id }}</RouterLink>
+                  <RouterLink v-if="image.verification.guest_snapshot_id" :to="{ name: 'environment-detail', params: { projectId, snapshotId: image.verification.guest_snapshot_id } }">实测快照 #{{ image.verification.guest_snapshot_id }}</RouterLink>
+                </div>
+                <div class="muted" v-else-if="image.verification?.note">{{ image.verification.note }}</div>
               </td>
               <td>
-                <button :disabled="image.backend !== 'kvm' || !!busy" @click="verifyImage(image)">运行实测</button>
+                <button :disabled="!!busy" @click="verifyImage(image)">运行实测</button>
               </td>
             </tr>
-          </table>
-          <p v-if="!images.length" class="muted">暂无系统镜像</p>
-        </div>
-        <p class="muted">系统验证基于登记摘要及实际节点。历史人工记录保留供查阅。</p>
-
-        <h4>登记镜像</h4>
-        <div class="row">
-          <input v-model="imageForm.name" placeholder="名称" />
-          <select v-model="imageForm.arch">
-            <option v-for="arch in ARCHES" :key="arch" :value="arch">{{ arch }}</option>
-          </select>
-          <input v-model="imageForm.os_version" placeholder="OS 版本（如 ubuntu-22.04）" />
-          <input v-model="imageForm.path" placeholder="节点上的镜像路径（必填）" style="min-width: 240px" />
-          <select v-model="imageForm.backend">
-            <option value="kvm">kvm</option>
-            <option value="tcg">tcg</option>
-          </select>
-          <button class="primary" :disabled="!!busy" @click="createImage">登记</button>
-        </div>
-        <div class="row" style="margin-top: 8px">
-          <input v-model="imageForm.source" placeholder="镜像来源（验证必填）" />
-          <input v-model="imageForm.license" placeholder="许可证（验证必填）" />
-          <input v-model.trim="imageForm.sha256" placeholder="镜像 SHA-256（验证必填）" />
-        </div>
+          </tbody>
+        </DataTable>
+        <StatePanel v-else-if="!loading && images.length" title="没有匹配的镜像">
+          <button type="button" @click="imageQuery = ''">清除搜索</button>
+        </StatePanel>
+        <StatePanel v-else-if="!loading" title="暂无系统镜像" detail="从已授权执行节点登记镜像文件。" />
       </div>
 
       <div v-show="section === 'templates'" class="card">
@@ -838,6 +846,18 @@ watch(section, value => {
 .admin-settings-grid .admin-node { border: 1px solid var(--line); border-radius: var(--r); }
 .admin-settings-grid h3 { margin: 0; }
 .admin-settings-grid .admin-node-facts { margin-bottom: 0; }
+.image-workspace-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-3); }
+.image-workspace-header h3 { margin: 0; }
+.image-filter { width: min(17rem, 100%); }
+.image-table :deep(table) { min-width: 58rem; table-layout: fixed; }
+.image-id-col { width: 3.5rem; }
+.image-meta-col { width: 5.5rem; }
+.image-file-col { width: 13rem; }
+.image-proof-col { width: 12rem; }
+.image-action-col { width: 7rem; }
+.image-table :deep(:is(td, th):is(:first-child, :nth-child(3), :nth-child(4), :nth-child(5), :last-child)) { white-space: nowrap; }
+.image-table :deep(td:last-child button) { white-space: nowrap; }
+.image-proof-links { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); margin-top: var(--space-1); }
 .template-heading { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); margin-block: var(--space-4) var(--space-3); }
 .template-heading h4 { margin: 0; }
 .template-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: var(--space-3); }

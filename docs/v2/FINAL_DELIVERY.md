@@ -30,6 +30,8 @@
 - 从产品版本或历史尝试可以带入受项目约束的来源资产。Chrome 核对制品架构差异、缺资产反馈以及配方与发布契约选择，真实 ARM64 客户快照与 AMD64 制品组合触发预检阻断。[资产选择实测](../../artifacts/v2/test-evidence/browser-validation-context.json)
 - Chrome 在两个独立 KVM 节点上核对镜像启动证据、模板配对和节点切换。申请 61 GiB 超过节点的 60 GiB 上限时被拒绝。客户目标保持 60，经确认的非关键参数在选定第二节点的 Guest 内实测为 27，原始快照摘要保持。关键参数和旧计划确认请求被拒绝。[复现计划与执行证据](../../artifacts/v2/test-evidence/browser-reproduction-revision.json)
 - 独立节点的实际镜像副本发生字节变更后，镜像任务 #235 失败并撤销旧验证状态。Chrome 显示摘要不一致及失败任务编号，人工确认不能恢复旧结果。恢复原文件后任务 #236 重新启动 Guest 并采集，旧实测保存在任务与审计中。[镜像失效与恢复实测](../../artifacts/v2/test-evidence/image-probe-invalidation.json)
+- 系统镜像工作区改为可键盘操作的登记弹窗、可搜索清单和关联证据。Chrome 在四种窗口尺寸完成真实登记，KVM 任务按序保存摘要、启动、SSH、采集和清理等九个执行阶段。窄屏表格在自身区域滚动。[登记与实测](../../artifacts/v2/test-evidence/browser-image-registration.json)
+- 已授权隔离 ARM64 TCG 节点完成工作台发起的镜像启动、SSH、采集、原始快照摘要核对和清理。使用该真实证明完成应用访问、持久写入、停机、启动、重置与清理后，诊断报告保持 `INCOMPLETE`，签验接口返回 409。内外层 Guest 均已删除。[浏览器验证](../../artifacts/v2/test-evidence/arm64-tcg-image-probe/browser-image-proof.json) · [诊断闭环](../../artifacts/v2/test-evidence/arm64-tcg-image-probe/result.json) · [签验门禁](../../artifacts/v2/test-evidence/arm64-tcg-image-probe/report-gate.json)
 - 实际 Guest PTY、一次性终端票据、分块浏览器 SHA-256、分片续传、Guest 配置与多节点的同节点能力匹配。Chrome 完成文件上传与下载、独立源预览、连续两次停止与启动、重置和删除。[沙箱工作区实测](../../artifacts/v2/test-evidence/browser-guest.json)
 - 沙箱清单支持按名称、编号、运行状态和后端从服务端筛查。Chrome 验证历史沙箱回溯原任务、诊断创建、查看者菜单和真实 KVM 启停清理。[清单实测](../../artifacts/v2/test-evidence/browser-sandbox-inventory.json)
 - 沙箱创建时间线来自 Worker 实际阶段事件。Chrome 在创建中刷新后继续读取原任务，节点暂停显示真实失败，覆盖盘启动时取消会清理 Guest 并释放预留。新尝试使用独立 Guest，任务中心取消结果与时间线一致。[创建与重试](../../artifacts/v2/test-evidence/browser-sandbox-creation-trace.json) · [资源记录](../../artifacts/v2/test-evidence/sandbox-creation-trace-resources.txt)
@@ -71,7 +73,7 @@
 
 ## 启动及回退
 
-当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`。工作台已更新镜像失效复核、复现方案选择、报告实测差异和沙箱创建时间线。本机项目暂存配额默认未启用，单文件上限为 20 GiB。已复核管理员登录与后端就绪状态，数据库迁移头为 `e1b72af937c4`。已完整复测的双系统离线包版本为 `offline-e1-reproduction-revision`。[本机工作台](http://127.0.0.1:8088/) · [本机运行](../../artifacts/v2/test-evidence/image-probe-invalidation-local-release.json) · [本机迁移](../../artifacts/v2/test-evidence/admin-audit-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
+当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`。工作台已更新镜像登记、检索、实测时间线与证据链接，支持授权隔离 ARM64 TCG 节点执行镜像诊断。本机项目暂存配额默认未启用，单文件上限为 20 GiB。已复核管理员登录与后端就绪状态，数据库迁移头为 `e1b72af937c4`。已完整复测的双系统离线包版本为 `offline-e1-reproduction-revision`，镜像工作区版本的双系统复验进行中。[本机工作台](http://127.0.0.1:8088/) · [本机运行](../../artifacts/v2/test-evidence/image-workspace-local-release.json) · [本机迁移](../../artifacts/v2/test-evidence/admin-audit-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
 
 回退须保留数据库和制品一致备份。原前端入口副本保存在 artifacts/v2/frontend-v1-index.html，本机旧镜像标签为 vvp/platform-backend:v1-local-restore。独立 Compose 栈已验证从 V1 迁移头 `d4e6f8a1b2c3` 升级到 V2 `b709a64fd812`，恢复升级前数据库快照并回退旧镜像。先在隔离库验证数据和制品恢复，再安排目标环境回退。[演练结果](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json)
 

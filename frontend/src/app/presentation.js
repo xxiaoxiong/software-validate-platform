@@ -40,7 +40,10 @@ export function jobLabel(type) {
 }
 
 const finishedJobs = new Set(['SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED', 'NEEDS_MANUAL_RECOVERY'])
-const stageLabels = { started: '正在执行', initializing: '初始化', cleanup: '正在清理' }
+const stageLabels = {
+  started: '正在执行', initializing: '初始化', cleanup: '正在清理',
+  image_identifying: '读取节点镜像', image_hashing: '计算镜像摘要', image_archiving: '归档镜像实测',
+}
 const sandboxStageLabels = {
   sandbox_reserving: '节点与资源预留', sandbox_booting: '覆盖盘与虚拟机启动', sandbox_ssh: 'SSH 就绪检查',
   sandbox_configuring: 'Guest 配置', sandbox_collecting: 'Guest 事实采集', sandbox_verifying: '配置与复现核验',

@@ -40,18 +40,24 @@ def wait(job_id):
 
 client.headers["Authorization"] = "Bearer " + post("auth/login", username="admin", password=os.environ["ADMIN"])["access_token"]
 p = "projects/1/"
-node = post("execution-nodes", name="offline-arm", endpoint="tcp://arm-lab:22200",
-            relay_host="arm-lab", agent_token=os.environ["AGENT"])
-node = post(f"execution-nodes/{node['id']}/sync")
+if probed_image := os.environ.get("PROBED_IMAGE_ID"):
+    node = next(item for item in client.get("execution-nodes").raise_for_status().json()
+                if item["id"] == int(os.environ["PROBED_NODE_ID"]))
+    img = next(item for item in client.get(p + "os-images").raise_for_status().json() if item["id"] == int(probed_image))
+    assert img["verified"] and img["verification"]["scope"] == "diagnostic" and img["verification"]["node_id"] == node["id"]
+else:
+    node = post("execution-nodes", name="offline-arm", endpoint="tcp://arm-lab:22200",
+                relay_host="arm-lab", agent_token=os.environ["AGENT"])
+    node = post(f"execution-nodes/{node['id']}/sync")
+    img = post(p + "os-images", name="ubuntu-22.04-arm64", arch="aarch64", os_version="22.04.5",
+               source="https://cloud-images.ubuntu.com/jammy/", license="Ubuntu cloud image",
+               backend="tcg", path="jammy-server-cloudimg-arm64.img", format="qcow2", machine="virt-6.2",
+               boot_mode="uefi", sha256=os.environ["ARM_SHA"])
+    post(p+f"os-images/{img['id']}/verify", evidence_ref="artifacts/test-evidence/p0-04-arm64-tcg",
+         checks={"boot": True, "ssh": True, "collector": True})
 save("node", node)
 assert node["capabilities"]["tcg_arches"] == ["arm64"] and not node["capabilities"]["kvm"]
-img = post(p + "os-images", name="ubuntu-22.04-arm64", arch="aarch64", os_version="22.04.5",
-           source="https://cloud-images.ubuntu.com/jammy/", license="Ubuntu cloud image",
-           backend="tcg", path="jammy-server-cloudimg-arm64.img", format="qcow2", machine="virt-6.2",
-           boot_mode="uefi", sha256=os.environ["ARM_SHA"])
 assert any(f["fact_key"] == "cpu.arch" and f.get("value") == "aarch64" for f in report["facts"])
-post(p+f"os-images/{img['id']}/verify", evidence_ref="artifacts/test-evidence/p0-04-arm64-tcg",
-     checks={"boot": True, "ssh": True, "collector": True})
 tpl = post(p+"sandbox-templates", name="arm-lab-2c2g", os_image_id=img["id"], backend="tcg",
            vcpu=2, memory_mb=2048, disk_gb=15, cpu_model="cortex-a72", network={"mode": "isolated"})
 snap = client.post(p+"environment-reports/import", files={"file": ("arm.json", Path("/tmp/arm-report.json").read_bytes(), "application/json")},

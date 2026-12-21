@@ -48,6 +48,7 @@ from app.models import (
 )
 from app.sandbox.agent_client import HostAgentClient
 from app.sandbox.guest import GUEST_TEXT_LIMIT, check_guest_path, guest_directory_breadcrumbs
+from app.sandbox.image_probe import supports_image_probe
 from app.sandbox.offline_packages import OfflinePackageProfile, bind_offline_packages
 from app.sandbox.provisioning import SystemProfile
 from app.sandbox.service import (
@@ -280,10 +281,8 @@ def probe_image_endpoint(project_id: int, image_id: int, body: ImageProbeRequest
         raise ApiError("NOT_FOUND", "镜像或节点不存在", status_code=404)
     if not image.source.strip() or not image.license.strip() or not re.fullmatch(r"[a-f0-9]{64}", image.sha256):
         raise ApiError("IMAGE_METADATA_REQUIRED", "验证前须登记来源、许可和 SHA-256", status_code=409)
-    capabilities = node.capabilities or {}
-    if (image.backend != "kvm" or not node.enabled or node.status != "ONLINE" or not capabilities.get("kvm")
-            or normalize_arch(node.arch) != normalize_arch(image.arch)):
-        raise ApiError("IMAGE_PROBE_UNAVAILABLE", "请选择同架构、已同步并在线的 KVM 节点", status_code=409)
+    if not supports_image_probe(node, image):
+        raise ApiError("IMAGE_PROBE_UNAVAILABLE", "请选择已同步并在线的同架构 KVM 节点，或获准且已隔离的 ARM64 TCG 节点", status_code=409)
     prior = session.scalar(select(Job).where(
         Job.project_id == project_id, Job.type == "image.validate",
         Job.payload["image_id"].as_integer() == image_id,

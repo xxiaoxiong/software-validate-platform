@@ -70,14 +70,16 @@ def main():
 
         nav.get_by_role("button", name="系统镜像", exact=True).click()
         expect(page.get_by_text("暂无系统镜像", exact=True)).to_be_visible()
-        page.get_by_placeholder("名称", exact=True).fill(image_name)
-        page.get_by_placeholder("OS 版本（如 ubuntu-22.04）").fill("22.04.5")
-        page.get_by_placeholder("节点上的镜像路径（必填）").fill("jammy-server-cloudimg-amd64.img")
-        page.get_by_placeholder("镜像来源（验证必填）").fill("https://cloud-images.ubuntu.com/jammy/")
-        page.get_by_placeholder("许可证（验证必填）").fill("Ubuntu cloud image")
-        page.get_by_placeholder("镜像 SHA-256（验证必填）").fill(known["actual_sha256"])
-        with page.expect_response(re.compile(r"/os-images$")) as receipt:
-            page.get_by_role("button", name="登记", exact=True).click()
+        page.get_by_role("button", name="登记镜像", exact=True).click()
+        dialog = page.get_by_role("dialog", name="登记镜像", exact=True)
+        dialog.get_by_label("镜像名称", exact=True).fill(image_name)
+        dialog.get_by_label("系统版本", exact=True).fill("22.04.5")
+        dialog.get_by_label("节点镜像文件名", exact=True).fill("jammy-server-cloudimg-amd64.img")
+        dialog.get_by_label("镜像来源", exact=True).fill("https://cloud-images.ubuntu.com/jammy/")
+        dialog.get_by_label("镜像许可", exact=True).fill("Ubuntu cloud image")
+        dialog.get_by_label("镜像 SHA-256", exact=True).fill(known["actual_sha256"])
+        with page.expect_response(lambda res: res.request.method == "POST" and res.url.endswith("/os-images")) as receipt:
+            dialog.get_by_role("button", name="提交登记", exact=True).click()
         assert receipt.value.status == 201
         image = receipt.value.json()
         result["image"] = image["id"]
