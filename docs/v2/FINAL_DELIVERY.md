@@ -27,6 +27,7 @@
 - PostgreSQL 验证任务和历史尝试、资产与摘要绑定、任务 ID 联合事务保存。报告按版本归档，验收人来自登录身份，必测项与签名固定。
 - 两个 Chrome 标签从同一验证任务同时准备新尝试。旧标签遇到修订冲突后载入当前尝试，首轮计划、实际 KVM 部署和报告仍可从历史打开。并发提交只创建一个沙箱和一次部署，测试后已清理。[多标签实测](../../artifacts/v2/test-evidence/browser-validation-concurrency.json)
 - 预检优先呈现实测阻断、未验证及风险，逐条展开事实来源、判定和修复建议。关键未知要求人工复核，正式部署被拒绝。Chrome 进入诊断后，在真实 KVM Guest 完成 HTTP 验证，报告保持 `INCOMPLETE`。[预检工作区与门禁实测](../../artifacts/v2/test-evidence/browser-precheck-evidence.json)
+- 从产品版本或历史尝试可以带入受项目约束的来源资产。Chrome 核对制品架构差异、缺资产反馈以及配方与发布契约选择，真实 ARM64 客户快照与 AMD64 制品组合触发预检阻断。[资产选择实测](../../artifacts/v2/test-evidence/browser-validation-context.json)
 - 实际 Guest PTY、一次性终端票据、分块浏览器 SHA-256、分片续传、Guest 配置与多节点的同节点能力匹配。Chrome 完成文件上传与下载、独立源预览、连续两次停止与启动、重置和删除。[沙箱工作区实测](../../artifacts/v2/test-evidence/browser-guest.json)
 - 沙箱清单支持按名称、编号、运行状态和后端从服务端筛查。Chrome 验证历史沙箱回溯原任务、诊断创建、查看者菜单和真实 KVM 启停清理。[清单实测](../../artifacts/v2/test-evidence/browser-sandbox-inventory.json)
 - Chrome 和 Edge 在实际 Guest 核对了全屏后的 PTY 尺寸、中文粘贴、选区复制、ANSI 与 Ctrl+C。终端断开后可建立新会话，切页关闭会话。[终端实测](../../artifacts/v2/test-evidence/browser-terminal-controls.json)
@@ -47,6 +48,7 @@
 - 部署阶段已呈现制品校验、SFTP 传输、安装及自动检查的真实结果。实验制品损坏时，运行在校验阶段失败，恢复后同一 Guest 完成传输和 HTTP 观察窗口复查。Chrome 复测了部署日志与真实失败定位。[完整阶段](../../artifacts/v2/test-evidence/browser-deployment-phase-output.json)
 - Chrome 在同一 KVM Guest 验证了通过、失败、路径缺失跳过和权限未知。实测修复服务和权限后分别重跑，只追加检查轮次，原部署步骤与报告保留。报告的自动检查阶段按实测结果判定，实际时区漂移可展开查看。[三轮检查](../../artifacts/v2/test-evidence/browser-automatic-checks.json)
 - 独立空库通过 Chrome 完成项目、Agent、真实镜像启动验证和环境模板。Ubuntu KVM 安装固定版本离线依赖，5 GiB XFS 挂载、重启与重置复核和原生 HTTP 检查通过。缺少实际依赖会阻断部署。[空库准备](../../artifacts/v2/test-evidence/browser-initial-setup.json) · [离线依赖与 XFS](../../artifacts/v2/test-evidence/offline-deb-provisioning.json)
+- 环境模板可批准时区和 `vm.swappiness` 的限次启动校正。真实 KVM Guest 本次从 52 校正到 33，再次漂移到 64 时因次数已用完而阻断。普通复采仍保留配置阻断，来源快照摘要保持。校正原因、实测前后值和结果可从沙箱详情查看。[限次校正与独立复采](../../artifacts/v2/test-evidence/browser-profile-repair.json)
 - Rocky Linux 9.9 官方签名镜像已在独立 KVM 实测，修复了 x86 CPU 基线特性缺失与 BIOS 设备配置。Chrome 创建的模板完成官方 RPM 验签、离线安装和复采，重启后版本与 SELinux Enforcing 保持，原生 HTTP 检查通过。测试 Guest 已清理。[启动与采集](../../artifacts/v2/test-evidence/rocky-9.9-guest.json) · [运行实测](../../artifacts/v2/test-evidence/rocky-9.9-rpm.json)
 - 独立 ARM64 TCG 实测应用访问、持久写入和清理。即使完成已固定的必测清单，诊断部署仍禁止签验，实际报告为 `INCOMPLETE`。[诊断和报告门禁](../../artifacts/v2/test-evidence/arm64-tcg-report/report-gate.json)
 - Ubuntu 22.04 和 24.04 对 b709 锁定依赖候选包的离线部署、备份恢复、重启及 Chrome 验收各通过 29 项。Linux AMD64 从清洁源码构建两种采集器、Agent 和前端通过。[22.04](../../artifacts/v2/test-evidence/clean-linux-locked-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-locked-noble/result.json) · [源码构建](../../artifacts/v2/test-evidence/linux-source-locked.log) · [发行清单](../../artifacts/v2/test-evidence/offline-inventory-b709-locked.json)

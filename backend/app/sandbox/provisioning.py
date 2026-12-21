@@ -14,6 +14,7 @@ class SystemProfile(BaseModel):
     version: int = Field(default=1, ge=1, le=1)
     timezone: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$", max_length=100)
     vm_swappiness: int | None = Field(default=None, ge=0, le=100)
+    startup_repairs: int | None = Field(default=None, ge=1, le=2)
 
 
 def profile_targets(profile: SystemProfile) -> tuple[tuple[str, str, str], ...]:

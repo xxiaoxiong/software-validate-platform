@@ -482,6 +482,56 @@ def _apply_system_profile(sandbox_id: int, profile_data: dict[str, Any]) -> None
         _merge_detail(sandbox_id, {"system_profile_application": {"status": "FAILED", "error": str(exc)[:700]}})
 
 
+def _repair_system_profile_on_start(sandbox_id: int, profile_data: dict[str, Any]) -> None:
+    limit = profile_data.get("startup_repairs")
+    if not limit:
+        return
+    repairs = select(SandboxOperation).where(SandboxOperation.sandbox_id == sandbox_id,
+                                             SandboxOperation.op_type == "profile_repair")
+    connector = None
+    op_id = None
+    items = []
+    error = ""
+    try:
+        with SessionLocal() as session:
+            if session.scalar(select(func.count()).select_from(repairs.subquery())) >= limit:
+                return
+            profile = SystemProfile.model_validate(profile_data)
+            connector = _ssh_connector(session, session.get(Sandbox, sandbox_id))
+        measured = measure_system_profile(connector, profile)
+        drift = {item["key"]: item for item in measured if item["status"] == "MISMATCH" and item["exit_code"] == 0}
+        # Only retry a known, measured difference for the fields approved in this template.
+        if not drift:
+            return
+        approved = SystemProfile(timezone=profile.timezone if "param.timezone" in drift else None,
+                                 vm_swappiness=profile.vm_swappiness if "param.sysctl.vm.swappiness" in drift else None)
+        with SessionLocal() as session:
+            sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
+            require_sandbox_open(sandbox)
+            used = session.scalar(select(func.count()).select_from(repairs.subquery()))
+            if used >= limit:
+                return
+            op = _record_operation(session, sandbox_id, "profile_repair", {
+                "source": "startup_drift", "attempt": used + 1, "limit": limit, "before": list(drift.values()),
+            })
+            session.commit()
+            op_id = op.id
+        items = apply_system_profile(connector, approved)
+        if any(not item["applied"] or item["measured"] != item["requested"] for item in items):
+            error = "校正后未通过 Guest 实测"
+    except Exception as exc:
+        error = str(exc)[:700]
+        logger.warning("sandbox.profile_repair_failed", extra={"sandbox_id": sandbox_id}, exc_info=True)
+    finally:
+        if connector is not None:
+            connector.close()
+        if op_id is not None:
+            with SessionLocal() as session:
+                op = session.get(SandboxOperation, op_id)
+                _finish_operation(session, op, result={"items": items}, error=error)
+                session.commit()
+
+
 def _refresh_environment_evidence(sandbox_id: int) -> None:
     try:
         collect_guest_facts(sandbox_id)
@@ -523,6 +573,14 @@ def _apply_guest_offline_packages(sandbox_id: int, config: dict | None) -> None:
     _merge_detail(sandbox_id, {"offline_package_application": outcome})
 
 
+def _reproduction_status(comparison: str, configuration: str) -> str:
+    if comparison == "BLOCKED" or configuration == "FAILED":
+        return "BLOCKED"
+    if configuration == "ERROR":
+        return "UNVERIFIED"
+    return comparison
+
+
 def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
     """在 Guest 内实测 P4-05 目标配置是否真正生效（数据盘文件系统 / 运行库包 / 安全策略 / 内核）。
 
@@ -540,6 +598,11 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
         request = _requested_environment(template, plan)
         application = (sandbox.detail or {}).get("system_profile_application") or {}
         offline_application = (sandbox.detail or {}).get("offline_package_application") or {}
+        repairs = session.scalars(select(SandboxOperation).where(SandboxOperation.sandbox_id == sandbox_id,
+                                  SandboxOperation.op_type == "profile_repair").order_by(SandboxOperation.id)).all()
+        repair_history = [{"id": row.id, "state": row.state, "attempt": row.params["attempt"], "before": row.params["before"],
+                           "items": row.result.get("items", []), "error": row.error,
+                           "started_at": row.started_at.isoformat() if row.started_at else None} for row in repairs]
         packages = []
         if request["offline_packages"]:
             profile = OfflinePackageProfile.model_validate(request["offline_packages"])
@@ -717,21 +780,20 @@ def verify_environment_config(sandbox_id: int) -> dict[str, Any]:
         },
         "items": items,
         "system_profile_application": application,
+        "system_profile_repairs": repair_history,
         "offline_package_application": offline_application,
         "measured_at": utcnow().isoformat(),
         "error": error[:1000],
         "note": "配置结论来自 Guest 实测命令输出；FAILED 时复现门禁降为 BLOCKED",
     }
     with SessionLocal() as session:
-        sandbox = session.get(Sandbox, sandbox_id)
-        if sandbox is not None:
+        sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
+        if sandbox is not None and not sandbox_is_closed(sandbox):
             detail = dict(sandbox.detail or {})
             detail["environment_config"] = report
             sandbox.detail = detail
-            if status == "FAILED":
-                sandbox.repro_status = "BLOCKED"
-            elif status == "ERROR":
-                sandbox.repro_status = "UNVERIFIED"
+            comparison = (detail.get("reproduction") or {}).get("status", sandbox.repro_status)
+            sandbox.repro_status = _reproduction_status(comparison, status)
             op_obj = session.get(SandboxOperation, op_id)
             if op_obj is not None:
                 _finish_operation(
@@ -950,8 +1012,9 @@ def collect_guest_facts(sandbox_id: int) -> dict[str, Any]:
         connector.close()
 
     with SessionLocal() as session:
-        sandbox = session.get(Sandbox, sandbox_id)
+        sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
         assert sandbox is not None
+        require_sandbox_open(sandbox)
         project = sandbox.project_id
         from app.models import Customer, Project, User
 
@@ -999,8 +1062,9 @@ def collect_guest_facts(sandbox_id: int) -> dict[str, Any]:
             target_snapshot_id=target_snapshot_id,
             plan_payload=plan_payload,
         )
-        sandbox.repro_status = evaluation["status"]
         detail = dict(sandbox.detail or {})
+        configuration = (detail.get("environment_config") or {}).get("status", "")
+        sandbox.repro_status = _reproduction_status(evaluation["status"], configuration)
         detail["reproduction"] = evaluation
         detail["guest_snapshot_id"] = snapshot.id
         sandbox.detail = detail
@@ -1010,9 +1074,9 @@ def collect_guest_facts(sandbox_id: int) -> dict[str, Any]:
                 SandboxOperation.sandbox_id == sandbox_id, SandboxOperation.state == "RUNNING"
             )
         ):
-            _finish_operation(session, op, result={"snapshot_id": snapshot.id, "status": evaluation["status"]})
+            _finish_operation(session, op, result={"snapshot_id": snapshot.id, "status": sandbox.repro_status})
         session.commit()
-        return {"snapshot_id": snapshot.id, **evaluation}
+        return {"snapshot_id": snapshot.id, **evaluation, "status": sandbox.repro_status, "comparison_status": evaluation["status"]}
 
 
 def _collector_binary(arch: str) -> Path:
@@ -1284,11 +1348,13 @@ def start_sandbox(sandbox_id: int) -> dict[str, Any]:
         sandbox.state = "RUNNING"
         sandbox.ip_address = result.get("ip") or sandbox.ip_address
         environment = (sandbox.detail or {}).get("environment_request") or {}
-        profile_configured = bool(environment.get("system_profile") or environment.get("offline_packages"))
+        profile = environment.get("system_profile") or {}
+        profile_configured = bool(profile or environment.get("offline_packages"))
         _finish_operation(session, op, result=result)
         session.commit()
     _wait_ssh(sandbox_id, timeout=180)
     if profile_configured:
+        _repair_system_profile_on_start(sandbox_id, profile)
         _refresh_environment_evidence(sandbox_id)
     return {"state": "RUNNING"}
 

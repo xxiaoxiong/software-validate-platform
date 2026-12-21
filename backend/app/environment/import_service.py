@@ -146,6 +146,7 @@ def snapshot_to_dict(snapshot: EnvironmentSnapshot, *, include_facts: bool = Fal
         "id": snapshot.id,
         "profile_id": snapshot.profile_id,
         "report_id": snapshot.report_id,
+        "origin": snapshot.origin,
         "schema_version": snapshot.schema_version,
         "tool_version": snapshot.tool_version,
         "collected_at": _iso(snapshot.collected_at),

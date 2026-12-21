@@ -32,6 +32,7 @@ const jobTypes = {
   'deployment.execute': '执行部署', 'deployment.checks': '运行检查', 'report.generate': '生成报告',
   'image.validate': '系统镜像实测', 'node.reconcile': '执行节点对账', 'sandbox.reap': '清理过期沙箱',
   'sandbox.guest_collect': '采集 Guest 事实', 'sandbox.environment_config': '应用环境配置',
+  'sandbox.profile_repair': '启动校正',
 }
 
 export function jobLabel(type) {

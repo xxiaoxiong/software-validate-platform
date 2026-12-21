@@ -7,6 +7,7 @@ Chrome 158 首批浏览器执行包含登录、十个功能入口、环境快照
 |登录|[单行输入布局](../../artifacts/v2/screenshots/before/00-login.jpg)|[表单标签、密码管理和错误反馈](../../artifacts/v2/screenshots/after/1440x900/00-login.jpg)|
 |总览|[统计和原始任务数据](../../artifacts/v2/screenshots/before/01-dashboard.jpg)|[资源准备入口与异常定位](../../artifacts/v2/screenshots/after/1440x900/dashboard.jpg)|
 |验证|[九步平铺](../../artifacts/v2/screenshots/before/04-wizard.jpg)|[四阶段、当前工作区与关联对象](../../artifacts/v2/screenshots/after/1440x900/validation-context.jpg)|
+|预检|密集横向规则表|[阻断与采集依据](../../artifacts/v2/screenshots/precheck-evidence/1440x900/precheck-blocker-evidence.jpg) · [1280 宽度风险状态](../../artifacts/v2/screenshots/precheck-evidence/1280x720/precheck-warning.jpg) · [窄屏未验证状态](../../artifacts/v2/screenshots/precheck-evidence/412x840/precheck-unknown-evidence.jpg)|
 |配方|[产品页只读展示](../../artifacts/v2/screenshots/before/03-product-artifacts.jpg)|[实际创建与编辑为新版本](../../artifacts/v2/screenshots/after/1440x900/recipe-editor.jpg)|
 |部署契约|原产品页输入原始规则|[双列字段、事实字典与固定保存区](../../artifacts/v2/screenshots/after/1440x900/contract-editor.jpg)|
 |兼容性矩阵|运行记录表|[环境×制品矩阵](../../artifacts/v2/screenshots/after/1440x900/compatibility-grid.jpg) · [单元格追溯](../../artifacts/v2/screenshots/after/1440x900/compatibility-cell.jpg)|

@@ -23,6 +23,8 @@ const router = useRouter()
 const tabs = [{ id: 'versions', label: '产品版本' }, { id: 'artifacts', label: '制品' }, { id: 'contracts', label: '部署契约' }, { id: 'recipes', label: '部署配方' },
   { id: 'acceptance', label: '人工验收清单' }, { id: 'history', label: '历史验证' }]
 const canEdit = computed(() => ['admin', 'engineer'].includes(props.user?.role) && ['admin', 'engineer'].includes(props.projectRole))
+const canValidate = computed(() => ['admin', 'engineer', 'delivery'].includes(props.user?.role) &&
+  ['admin', 'engineer', 'delivery'].includes(props.projectRole))
 const tab = ref(tabFromRoute())
 const productFilter = ref('')
 const productDialog = ref(null)
@@ -505,7 +507,9 @@ onMounted(loadAll)
         <button type="button" @click="loadAll"><RefreshCw :size="15" />刷新</button>
         <button v-if="!route.params.productId && canEdit" class="primary" @click="openProductForm()"><Plus :size="16" />新建产品</button>
         <button v-if="route.params.productId && productDetail && canEdit" type="button" @click="openProductForm(productDetail)">编辑产品</button>
-        <button v-if="route.params.productId && productDetail && canEdit" class="primary" @click="versionDialog.showModal()"><Plus :size="16" />新增版本</button>
+        <button v-if="route.params.productId && productDetail && canEdit" :class="{ primary: !activeVersionId }" @click="versionDialog.showModal()"><Plus :size="16" />新增版本</button>
+        <RouterLink v-if="productDetail && activeVersionId && canValidate" class="button primary"
+          :to="{ name: 'wizard', params: { projectId }, query: { new: '1', source_product: selectedProductId, source_version: activeVersionId } }">用此版本发起验证</RouterLink>
       </template>
     </PageHeader>
     <dialog v-if="canEdit" ref="productDialog" class="confirm-dialog" aria-labelledby="product-dialog-title" @cancel.prevent="!savingProduct && productDialog.close()">

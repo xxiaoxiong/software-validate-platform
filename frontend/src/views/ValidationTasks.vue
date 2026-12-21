@@ -4,6 +4,7 @@ import { Plus, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { formatTime } from '../app/presentation'
+import { validationContext } from '../app/validation-context'
 import PageHeader from '../components/ui/PageHeader.vue'
 import DataTable from '../components/ui/DataTable.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
@@ -14,6 +15,7 @@ const route = useRoute()
 const router = useRouter()
 const allowed = role => ['delivery', 'engineer', 'admin'].includes(role)
 const editable = computed(() => allowed(props.projectRole) && allowed(props.user?.role))
+const context = computed(() => validationContext(route.query))
 const dialog = ref(null)
 const title = ref('')
 const error = ref('')
@@ -106,7 +108,7 @@ async function create() {
     const task = await api.createValidationTask(props.projectId, { title: title.value, request_key: requestKey })
     dialog.value.close()
     await router.push({ name: 'validation-task', params: { projectId: props.projectId, taskId: task.id },
-      query: route.query.snapshot ? { snapshot: route.query.snapshot } : {} })
+      query: context.value })
   } catch (failure) {
     formError.value = failure.message
   } finally {
@@ -123,7 +125,7 @@ watch(() => route.fullPath, () => {
 
 onMounted(() => {
   load()
-  if ((route.query.snapshot || route.query.new === '1') && editable.value) open()
+  if ((context.value.snapshot || context.value.source_product || route.query.new === '1') && editable.value) open()
 })
 </script>
 
@@ -183,7 +185,8 @@ onMounted(() => {
     <dialog ref="dialog" class="confirm-dialog" aria-labelledby="validation-dialog-title">
       <form class="dialog-form" @submit.prevent="create">
         <h2 id="validation-dialog-title">新建验证任务</h2>
-        <p v-if="route.query.snapshot" class="muted">将带入快照 #{{ route.query.snapshot }}，请在准备阶段核对。</p>
+        <p v-if="context.snapshot" class="muted">将带入快照 #{{ context.snapshot }}，请在准备阶段核对。</p>
+        <p v-if="context.source_version" class="muted">将带入产品版本 #{{ context.source_version }}，请核对后选择制品、配方及契约。</p>
         <label for="validation-title">任务名称</label><input id="validation-title" v-model.trim="title" maxlength="160" required autofocus />
         <p v-if="formError" class="inline-error" role="alert">{{ formError }}</p>
         <div class="dialog-actions"><button type="button" :disabled="creating" @click="dialog.close()">取消</button>

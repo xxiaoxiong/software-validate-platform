@@ -91,7 +91,7 @@ async function registerNode() {
 }
 
 const imageForm = ref({ name: '', arch: 'x86_64', os_version: '', source: '', license: '', sha256: '', path: '', backend: 'kvm' })
-const templateForm = ref({ name: '', os_image_id: '', backend: 'kvm', vcpu: 2, memory_mb: 2048, disk_gb: 20, cpu_model: '', timezone: '', swappiness: '' })
+const templateForm = ref({ name: '', os_image_id: '', backend: 'kvm', vcpu: 2, memory_mb: 2048, disk_gb: 20, cpu_model: '', timezone: '', swappiness: '', startupRepairs: '' })
 const dataDisk = ref({ fs_type: '', mount_point: '/data', gib: 5 })
 const enforceSelinux = ref(false)
 const offlineForm = ref({ release: '22.04', query: '', artifactId: '', source: '', license: '' })
@@ -346,6 +346,7 @@ async function createTemplate() {
       const systemProfile = { version: 1 }
       if (templateForm.value.timezone.trim()) systemProfile.timezone = templateForm.value.timezone.trim()
       if (templateForm.value.swappiness !== '') systemProfile.vm_swappiness = Number(templateForm.value.swappiness)
+      if (templateForm.value.startupRepairs !== '') systemProfile.startup_repairs = Number(templateForm.value.startupRepairs)
       body.init.system_profile = systemProfile
     }
     if (dataDisk.value.fs_type) body.init.data_disk = { ...dataDisk.value }
@@ -356,7 +357,7 @@ async function createTemplate() {
     }
     const created = await api.createTemplate(props.projectId, body)
     notice.value = `模板 #${created.id} ${created.name} 已创建`
-    templateForm.value = { name: '', os_image_id: '', backend: 'kvm', vcpu: 2, memory_mb: 2048, disk_gb: 20, cpu_model: '', timezone: '', swappiness: '' }
+    templateForm.value = { name: '', os_image_id: '', backend: 'kvm', vcpu: 2, memory_mb: 2048, disk_gb: 20, cpu_model: '', timezone: '', swappiness: '', startupRepairs: '' }
     dataDisk.value = { fs_type: '', mount_point: '/data', gib: 5 }
     await loadTemplates()
   } catch (e) {
@@ -632,6 +633,11 @@ watch(section, value => {
             <label>CPU 型号<input v-model="templateForm.cpu_model" placeholder="按基线自动生成" /></label>
             <label>Guest 时区<input v-model.trim="templateForm.timezone" placeholder="例如 Asia/Shanghai" /></label>
             <label>Guest vm.swappiness<input v-model.number="templateForm.swappiness" type="number" min="0" max="100" placeholder="0–100" /></label>
+            <label>启动后自动校正
+              <select v-model.number="templateForm.startupRepairs" aria-label="启动后自动校正" :disabled="!templateForm.timezone && templateForm.swappiness === ''">
+                <option value="">关闭</option><option :value="1">每个沙箱最多 1 次</option><option :value="2">每个沙箱最多 2 次</option>
+              </select>
+            </label>
             <label>数据盘文件系统<select v-model="dataDisk.fs_type"><option value="">不添加</option><option value="ext4">ext4</option><option value="xfs">XFS</option></select></label>
             <label v-if="dataDisk.fs_type">数据盘大小（GiB）<input v-model.number="dataDisk.gib" type="number" min="1" max="100" /></label>
             <label v-if="dataDisk.fs_type">数据盘挂载点<input v-model.trim="dataDisk.mount_point" maxlength="41" /></label>

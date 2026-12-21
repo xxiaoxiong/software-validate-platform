@@ -7,13 +7,15 @@ import PageHeader from '../components/ui/PageHeader.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 
-const props = defineProps({ projectId: Number })
+const props = defineProps({ projectId: Number, projectRole: String, user: Object })
 const route = useRoute()
 const taskId = Number(route.params.taskId)
 const attemptId = Number(route.params.attemptId)
 const selected = ref(null)
 const attempt = computed(() => selected.value?.attempt)
 const binding = computed(() => attempt.value?.binding)
+const canValidate = computed(() => ['admin', 'engineer', 'delivery'].includes(props.user?.role) &&
+  ['admin', 'engineer', 'delivery'].includes(props.projectRole))
 const loading = ref(false)
 const error = ref('')
 let control
@@ -44,6 +46,9 @@ onBeforeUnmount(() => control?.abort())
       <template #actions>
         <RouterLink v-if="binding" class="button" :to="{ name: 'product-detail', params: { projectId, productId: binding.product_id }, query: { tab: 'history', version: binding.product_version_id } }">返回版本历史</RouterLink>
         <RouterLink class="button" :to="{ name: 'validation-task', params: { projectId, taskId } }">打开当前验证任务</RouterLink>
+        <RouterLink v-if="binding && canValidate" class="button primary"
+          :to="{ name: 'wizard', params: { projectId }, query: { new: '1', snapshot: binding.snapshot_id,
+            source_product: binding.product_id, source_version: binding.product_version_id } }">用此上下文发起验证</RouterLink>
       </template>
     </PageHeader>
     <StatePanel v-if="loading" kind="loading" title="正在读取本次验证尝试" />

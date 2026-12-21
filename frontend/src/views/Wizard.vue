@@ -11,7 +11,8 @@ import DeploymentChecks from '../components/domain/DeploymentChecks.vue'
 import DeploymentDrift from '../components/domain/DeploymentDrift.vue'
 import CompatibilityPrecheck from '../components/domain/CompatibilityPrecheck.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
-import { errorMessage, formatTime, jobLabel } from '../app/presentation'
+import { artifactArchitectures, errorMessage, formatTime, jobLabel } from '../app/presentation'
+import { validationContext } from '../app/validation-context'
 
 const props = defineProps({ projectId: Number, user: Object, projectRole: String })
 const route = useRoute()
@@ -103,6 +104,11 @@ const versionArtifacts = computed(() => {
   if (current?.id === sel.value.artifactId && !artifacts.value.some(row => row.id === current.id)) return [current, ...artifacts.value]
   return artifacts.value
 })
+const selectedArtifact = computed(() => versionArtifacts.value.find(row => row.id === sel.value.artifactId))
+const targetArch = computed(() => normalizeArchitecture(factValue(snapshotDetail.value, 'cpu.arch')))
+const publishedRecipes = computed(() => recipes.value.filter(row => row.state === 'published'))
+const applicableRecipes = computed(() => publishedRecipes.value.filter(row =>
+  !selectedArtifact.value?.deployment_mode || row.mode === selectedArtifact.value.deployment_mode))
 const selectedTemplate = computed(
   () => templates.value.find((t) => t.id === Number(sel.value.templateId)) || null
 )
@@ -119,7 +125,8 @@ const latestCheckRun = computed(() => {
   return deployRun.value.check_runs[0]
 })
 const step2Ready = computed(
-  () => Boolean(sel.value.versionId && sel.value.artifactId && sel.value.recipeId && sel.value.contractId)
+  () => Boolean(sel.value.versionId && selectedArtifact.value &&
+    applicableRecipes.value.some(row => row.id === sel.value.recipeId) && publishedContracts.value.some(row => row.id === sel.value.contractId))
 )
 
 const task = ref(null)
@@ -158,6 +165,24 @@ async function bindAttempt() {
 function factValue(snapshot, key) {
   const item = snapshot && snapshot.summary && snapshot.summary.key_facts ? snapshot.summary.key_facts[key] : null
   return item && item.value !== undefined && item.value !== null ? item.value : ''
+}
+
+function normalizeArchitecture(architecture) {
+  return { amd64: 'x86_64', arm64: 'aarch64' }[architecture] || architecture
+}
+
+function architectureHint(artifact) {
+  const architectures = artifactArchitectures(artifact).map(normalizeArchitecture)
+  if (!architectures.length) return '架构待确认'
+  const names = architectures.join('、')
+  if (targetArch.value && !architectures.includes(targetArch.value)) return `${names} · 与目标架构不同，待预检`
+  return names
+}
+
+function onArtifactChange() {
+  retainedArtifact.value = versionArtifacts.value.find(row => row.id === sel.value.artifactId) || null
+  if (!applicableRecipes.value.some(row => row.id === sel.value.recipeId)) sel.value.recipeId = ''
+  clearDerived()
 }
 
 function jobErrorText(target) {
@@ -349,14 +374,17 @@ function searchArtifacts() {
 async function openSnapshot() {
   error.value = ''
   notice.value = ''
-  if (!sel.value.snapshotId) return
+  const snapshot = Number(sel.value.snapshotId)
+  if (!snapshot) return
   try {
-    snapshotDetail.value = await api.snapshot(props.projectId, Number(sel.value.snapshotId))
+    const data = await api.snapshot(props.projectId, snapshot)
+    if (snapshot !== Number(sel.value.snapshotId)) return
+    snapshotDetail.value = data
     retainedSnapshot.value = snapshotDetail.value
     notice.value = `已加载快照 #${snapshotDetail.value.id}`
     persist()
   } catch (e) {
-    error.value = e.message
+    if (snapshot === Number(sel.value.snapshotId)) error.value = e.message
   }
 }
 
@@ -395,8 +423,7 @@ async function onVersionChange() {
     if (versionId !== Number(sel.value.versionId)) return
     contracts.value = nextContracts
     recipes.value = nextRecipes
-    const published = contracts.value.find((c) => c.state === 'published')
-    if (published) sel.value.contractId = published.id
+    if (publishedContracts.value.length === 1) sel.value.contractId = publishedContracts.value[0].id
   } catch (e) {
     error.value = e.message
   }
@@ -646,10 +673,30 @@ async function restore() {
     task.value = await api.validationTask(props.projectId, taskId)
     attempt.value = task.value.current_attempt
     if (!attempt.value) {
-      const snapshot = Number(route.query.snapshot)
-      if (snapshot) {
-        sel.value.snapshotId = snapshot
-        if (!snapshots.value.some(row => row.id === snapshot)) retainedSnapshot.value = await api.snapshot(props.projectId, snapshot)
+      const context = validationContext(route.query)
+      if (context.snapshot) {
+        try {
+          const candidate = snapshots.value.find(row => row.id === context.snapshot) || await api.snapshot(props.projectId, context.snapshot)
+          if (candidate.origin === 'customer') {
+            retainedSnapshot.value = candidate
+            sel.value.snapshotId = candidate.id
+          }
+        } catch (failure) {
+          if (failure.status !== 404) throw failure
+        }
+      }
+      if (context.source_product && products.value.some(row => row.id === context.source_product)) {
+        sel.value.productId = context.source_product
+        await onProductChange()
+        if (context.source_version && versions.value.some(row => row.id === context.source_version)) {
+          sel.value.versionId = context.source_version
+          await onVersionChange()
+        }
+      }
+      if ((context.snapshot && !sel.value.snapshotId) || (context.source_version && !sel.value.versionId)) {
+        notice.value = '部分来源资产在当前项目不可用，请重新选择。'
+      } else if (sel.value.snapshotId || sel.value.versionId) {
+        notice.value = '已带入来源快照或产品版本，请逐项核对后执行预检。'
       }
       return
     }
@@ -797,13 +844,13 @@ onMounted(async () => {
           <option v-for="v in versions" :key="v.id" :value="v.id">{{ v.version }}</option>
         </select>
         <select v-model.number="sel.artifactId" aria-label="软件制品" :disabled="!sel.versionId || artifactLoading || Boolean(busy || pendingOperation)"
-          @change="retainedArtifact = artifacts.find(a => a.id === sel.artifactId) || retainedArtifact; clearDerived()">
+          @change="onArtifactChange">
           <option value="">选择制品</option>
-          <option v-for="a in versionArtifacts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.kind }} · {{ a.arch }}</option>
+          <option v-for="a in versionArtifacts" :key="a.id" :value="a.id">{{ a.name }} · {{ a.kind }} · {{ architectureHint(a) }}</option>
         </select>
         <select v-model.number="sel.recipeId" aria-label="部署配方" :disabled="!sel.versionId || Boolean(busy || pendingOperation)" @change="clearDerived()">
           <option value="">选择部署配方（部署模式）</option>
-          <option v-for="r in recipes" :key="r.id" :value="r.id">{{ r.name }} · {{ r.mode }} · v{{ r.version }}</option>
+          <option v-for="r in applicableRecipes" :key="r.id" :value="r.id">{{ r.name }} · {{ r.mode }} · v{{ r.version }}</option>
         </select>
       </div>
       <form v-if="sel.versionId" class="row" @submit.prevent="searchArtifacts">
@@ -815,6 +862,8 @@ onMounted(async () => {
           <button type="button" :disabled="artifactLoading || artifactFilters.page * artifactFilters.size >= artifactFilters.total" @click="loadVersionArtifacts(artifactFilters.page + 1)">下一页制品</button>
         </template>
       </form>
+      <p v-if="targetArch" class="muted">客户目标架构 {{ targetArch }}<template v-if="selectedArtifact"> · 制品架构 {{ architectureHint(selectedArtifact) }}</template></p>
+      <p v-if="sel.versionId && !artifactLoading && !artifactFilters.total && !artifactFilters.q" class="muted">此版本还没有已登记制品。</p>
       <div class="row" style="margin-top: 8px">
         <span class="muted">已发布契约</span>
         <select v-model.number="sel.contractId" aria-label="已发布契约" :disabled="Boolean(busy || pendingOperation)" @change="clearDerived()">
@@ -826,7 +875,8 @@ onMounted(async () => {
       <p v-if="sel.versionId && !publishedContracts.length" style="color: var(--warn)">
         该版本没有已发布契约，无法执行兼容性预检；请先在“产品与制品”创建并发布契约。
       </p>
-      <p v-if="sel.versionId && !recipes.length" class="muted">该版本暂无部署配方，无法执行真实部署。</p>
+      <p v-if="sel.versionId && !publishedRecipes.length" class="muted">该版本暂无已发布配方。</p>
+      <p v-else-if="selectedArtifact && !applicableRecipes.length" class="muted">没有与此制品部署方式匹配的已发布配方。</p>
     </div>
 
     <div v-if="activeStep === 3" class="card">

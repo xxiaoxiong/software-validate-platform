@@ -671,6 +671,21 @@ onMounted(async () => {
               :label="{ MATCH: '一致', MISMATCH: '不一致' }[item.status]" /></td>
           </tr></tbody></table>
       </div>
+      <details v-if="sandbox.environment_config.system_profile_repairs?.length" class="offline-log">
+        <summary>启动校正记录（{{ sandbox.environment_config.system_profile_repairs.length }}）</summary>
+        <ol class="offline-actions">
+          <li v-for="repair in sandbox.environment_config.system_profile_repairs" :key="repair.id">
+            <div class="row"><span>尝试 {{ repair.attempt }}</span><StatusBadge :status="repair.state" />
+              <time :datetime="repair.started_at" class="muted">{{ formatTime(repair.started_at) }}</time>
+            </div>
+            <p v-if="repair.error" class="inline-error">{{ repair.error }}</p>
+            <ul><li v-for="item in repair.before" :key="item.key">
+              <code>{{ item.key }}</code> · {{ item.measured }} → {{ repair.items.find(result => result.key === item.key)?.measured ?? '未验证' }}
+              · 目标 {{ item.requested }}
+            </li></ul>
+          </li>
+        </ol>
+      </details>
       <details v-if="sandbox.environment_config.offline_package_application?.status" class="offline-log">
         <summary>离线依赖安装记录</summary>
         <p v-if="sandbox.environment_config.offline_package_application.error" class="inline-error">{{ sandbox.environment_config.offline_package_application.error }}</p>
@@ -694,7 +709,7 @@ onMounted(async () => {
       <h3>目标与实测差异</h3>
       <template v-if="repro">
         <p>
-          门禁结论 <span class="badge" :class="repro.status">{{ repro.status }}</span>
+          快照比较 <StatusBadge :status="repro.status" />
           <span class="muted" v-if="repro.target_snapshot_id">目标快照 #{{ repro.target_snapshot_id }}</span>
           <span class="muted" v-if="repro.guest_snapshot_id">· Guest 快照 #{{ repro.guest_snapshot_id }}</span>
         </p>
