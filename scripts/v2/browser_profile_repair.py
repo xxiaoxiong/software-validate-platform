@@ -9,7 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_workbench import BASE, EVIDENCE, ROOT, login, no_overflow, screenshot
 from guest_profile import wait_job
-from managed_deployment import STAGE, create_assets, post
+from managed_deployment import LAUNCH, STAGE, artifact, create_assets, post
 
 FACT = "param.sysctl.vm.swappiness"
 DRIFT = """
@@ -87,8 +87,12 @@ def exercise(client, page, scope, image, snapshot, version, contract, evidence):
     raw = f"{scope}environment-snapshots/{snapshot}/raw"
     frozen = hashlib.sha256(client.get(raw).raise_for_status().content).hexdigest()
     template = configure_template(page, scope, image)
+    app = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+    recipe = post(client, f"{scope}product-versions/{version}/recipes", name="启动前实测门禁验证", mode="native",
+                  spec={"steps": [{"name": "启动样例", "command": LAUNCH}],
+                        "checks": [{"name": "实际 HTTP", "type": "http", "url": "http://127.0.0.1:18080/"}]})["id"]
     precheck = post(client, scope + "compatibility-runs", snapshot_id=snapshot, product_version_id=version,
-                    contract_version_id=contract)
+                    contract_version_id=contract, artifact_id=app)
     plan = post(client, scope + "reproduction-plans", run_id=precheck["id"])
     post(client, f"{scope}reproduction-plans/{plan['id']}/confirm", note="批准测试 Guest 的限次内存参数校正")
     launch = post(client, scope + "sandboxes", template_id=template, plan_id=plan["id"], name="approved-profile-repair-test", ttl_hours=1)
@@ -115,6 +119,15 @@ def exercise(client, page, scope, image, snapshot, version, contract, evidence):
                                  "image": screenshot(page, "1440x900", "profile-repair-applied")}
 
         set_drift(project, guest, 64)
+        queued = post(client, scope + "deployment-runs", sandbox_id=guest, plan_id=plan["id"], contract_version_id=contract,
+                      artifact_id=app, recipe_id=recipe, diagnostic_mode=False)
+        denied = wait_job(client, queued["job_id"], timeout=150)
+        run_id = queued["deployment_run"]["id"]
+        run = client.get(f"{scope}deployment-runs/{run_id}").raise_for_status().json()
+        assert denied["status"] == "FAILED" and denied["error"]["error_code"] == "ENVIRONMENT_CONFIG_FAILED", denied["error"]
+        assert run["state"] == "FAILED" and run["steps"] == []
+        evidence["deployment_rechecked_and_blocked"] = {"job": queued["job_id"], "run": run_id,
+                                                       "error": denied["error"]["error_code"], "steps": 0}
         latest = restart(client, endpoint)
         blocked, value = measure(latest)
         assert blocked["status"] == "FAILED" and latest["repro_status"] == "BLOCKED" and value == "64"

@@ -194,6 +194,9 @@ def _requested_environment(template: SandboxTemplate, plan: ReproductionPlan | N
             raise ApiError("INVALID_APPARMOR", f"未知 AppArmor 状态: {apparmor}", status_code=400)
     try:
         system_profile = SystemProfile.model_validate(init_cfg.get("system_profile") or plan_spec.get("system_profile") or {})
+        adjustments = (plan.plan or {}).get("controlled_adjustments") if plan is not None else None
+        if adjustments:
+            system_profile = SystemProfile.model_validate({**system_profile.model_dump(exclude_none=True), **adjustments})
     except ValidationError as exc:
         raise ApiError("INVALID_SYSTEM_PROFILE", "时区或 vm.swappiness 不属于受支持配置", status_code=422) from exc
     return {
@@ -308,7 +311,11 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
         if not nodes:
             raise ApiError("NO_NODE", "没有 ONLINE 的执行节点", status_code=409)
         accel = "kvm" if template.backend == "kvm" else "tcg"
+        network_mode, egress = _network_from_config(dict(sandbox.network_config or {}))
+        if accel == "tcg" and network_mode != "isolated":
+            raise ApiError("TCG_NETWORK_UNSUPPORTED", "跨架构诊断沙箱必须使用隔离网络", status_code=409)
         rejected: list[str] = []
+        data_disk_gib = int(env_request["data_disk"].get("gib", 5)) if env_request["data_disk"] else 0
         for node in nodes:
             recorded = node.capabilities or {}
             if os.path.basename(image.path) not in (recorded.get("allowed_images") or []):
@@ -319,6 +326,16 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
                 continue
             try:
                 caps = backend_for(node, accel).capabilities()
+                if caps.allowed_virt is not None and accel not in caps.allowed_virt:
+                    continue
+                if caps.allowed_images is not None and os.path.basename(image.path) not in caps.allowed_images:
+                    continue
+                if any(limit and requested > limit for limit, requested in (
+                    (caps.max_vcpu, template.vcpu), (caps.max_memory_mib, template.memory_mb),
+                    (caps.max_disk_gib, template.disk_gb + data_disk_gib),
+                )):
+                    raise ApiError("CAPACITY_EXCEEDED", "申请资源超过执行节点当前的单实例限制", status_code=409,
+                                   details={"node_id": node.id})
                 if accel == "kvm" and (not caps.kvm or normalize_arch(caps.arch) != normalize_arch(image.arch)):
                     continue
                 if accel == "tcg" and normalize_arch(image.arch) not in {normalize_arch(a) for a in caps.tcg_arches}:
@@ -329,8 +346,7 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
                         continue
                 if accel == "kvm" and config.get("mode") == "model" and config.get("model") not in caps.cpu_models:
                     continue
-                _reserve_resources(session, sandbox, node, template,
-                                   data_disk_gib=int(env_request["data_disk"].get("gib", 5)) if env_request["data_disk"] else 0)
+                _reserve_resources(session, sandbox, node, template, data_disk_gib=data_disk_gib)
                 break
             except ApiError as exc:
                 if len(nodes) == 1 or exc.error_code == "PROJECT_QUOTA_EXCEEDED":
@@ -384,7 +400,6 @@ def create_sandbox(sandbox_id: int, *, job_id: int | None = None, image_probe_no
         sandbox.domain_name = sandbox.domain_name or f"vvp-{sandbox.id}-{secrets.token_hex(3)}"
         sandbox.domain_uuid = sandbox.domain_uuid or str(uuid.uuid4())
         # cloud-init 由 Host Agent 依据类型化参数渲染（不接受平台侧注入的任意脚本）。
-        network_mode, egress = _network_from_config(dict(sandbox.network_config or {}))
         _record_operation(session, sandbox.id, "create", {"node_id": node.id, "backend": accel})
         session.commit()
         sandbox_id_local = sandbox.id
@@ -1202,7 +1217,11 @@ def evaluate_reproduction(
     arm_keys = {"cpu.hwcap", "cpu.model", "cpu.instruction_probe.asimd", "cpu.instruction_probe.aes"}
     arm_keys.update(k for k in target_facts if k.startswith("cpu.instruction_probe."))
     required_arm = [(k, "EXACT", True) for k in sorted(arm_keys)] if arm else []
-    for key, fidelity, critical in [*KEY_FACT_SPECS, *filesystems, *required_arm]:
+    adjustments = (plan_payload or {}).get("controlled_adjustments") or {}
+    profile_keys = {"timezone": "param.timezone", "vm_swappiness": "param.sysctl.vm.swappiness"}
+    controlled = {profile_keys[key]: value for key, value in adjustments.items() if key in profile_keys}
+    controlled_specs = [(key, "CONTROLLED", False) for key in controlled]
+    for key, fidelity, critical in [*KEY_FACT_SPECS, *filesystems, *required_arm, *controlled_specs]:
         t = target_facts.get(key)
         g = guest_facts.get(key)
         t_measured = t is not None and t.status in MEASURED_STATUSES
@@ -1260,7 +1279,10 @@ def evaluate_reproduction(
             entry["reason"] = (entry["reason"] + "；" if entry["reason"] else "") + "EXACT 差异，需人工确认影响"
             degraded.append(key)
         else:
-            entry["reason"] = (entry["reason"] + "；" if entry["reason"] else "") + "受控差异，需人工复核"
+            if key in controlled:
+                entry["reason"] = f"计划批准的 Guest 配置值为 {controlled[key]}，与客户实测值的差异保留供验收复核"
+            else:
+                entry["reason"] = (entry["reason"] + "；" if entry["reason"] else "") + "受控差异，需人工复核"
             degraded.append(key)
         differences.append(entry)
 

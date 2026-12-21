@@ -485,6 +485,8 @@ def create_sandbox_endpoint(
             raise ApiError("NOT_FOUND", "复现计划不存在", status_code=404)
         if plan.state != "CONFIRMED":
             raise ApiError("PLAN_NOT_CONFIRMED", "复现计划未确认，不能创建沙箱", status_code=409)
+        if plan.plan.get("selected_template_id") is not None and plan.plan["selected_template_id"] != template.id:
+            raise ApiError("PLAN_TEMPLATE_MISMATCH", "当前计划固定了环境模板，请使用该模板创建沙箱", status_code=409)
         if ((plan.plan.get("image") or {}).get("match") or {}).get("grade") == "MISMATCH":
             raise ApiError("PLAN_IMAGE_OS_MISMATCH", "镜像实测操作系统与目标不匹配，请准备目标系统镜像并重新规划", status_code=409)
         if plan.os_image_id and plan.os_image_id != image.id:

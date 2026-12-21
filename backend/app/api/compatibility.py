@@ -5,7 +5,7 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from app.audit import record_audit
@@ -21,8 +21,10 @@ from app.models import (
     Product,
     ProductVersion,
     ReproductionPlan,
+    SandboxTemplate,
     utcnow,
 )
+from app.sandbox.provisioning import SystemProfile
 from app.validation import lock_attempt, match_binding
 
 router = APIRouter(tags=["compatibility"])
@@ -48,6 +50,15 @@ class PlanCreate(BaseModel):
 class PlanConfirm(BaseModel):
     note: str = Field(default="", max_length=2000)
     validation_attempt_id: int | None = None
+
+
+class PlanRevision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    validation_attempt_id: int | None = Field(default=None, gt=0)
+    node_id: int | None = Field(default=None, gt=0)
+    template_id: int | None = Field(default=None, gt=0)
+    system_profile: SystemProfile | None = None
+    reason: str = Field(default="", max_length=1000)
 
 
 def contract_to_dict(contract: DeploymentContractVersion) -> dict[str, Any]:
@@ -384,8 +395,10 @@ def confirm_plan(project_id: int, plan_id: int, payload: PlanConfirm, user: Curr
         raise ApiError("NOT_FOUND", "复现计划不存在", status_code=404)
     if plan.state == "CONFIRMED":
         return plan_to_dict(plan)
+    if plan.state not in {"DRAFT", "DRAFT_MANUAL_REVIEW"}:
+        raise ApiError("PLAN_NOT_CURRENT", "此计划已被替换，请确认当前版本", status_code=409)
     blocking = plan_review_reasons(plan)
-    if blocking and not payload.note.strip():
+    if (blocking or (plan.plan or {}).get("controlled_adjustments")) and not payload.note.strip():
         raise ApiError(
             "PLAN_BLOCKING_REQUIRES_ACK",
             "计划存在阻断项/偏离项，确认时必须填写确认说明（说明为何仍继续以及后续处理）",
@@ -407,3 +420,40 @@ def confirm_plan(project_id: int, plan_id: int, payload: PlanConfirm, user: Curr
     )
     session.commit()
     return plan_to_dict(plan)
+
+
+@router.post("/projects/{project_id}/reproduction-plans/{plan_id}/revise", status_code=201)
+def revise_plan(project_id: int, plan_id: int, payload: PlanRevision, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    attempt = lock_attempt(session, project_id, payload.validation_attempt_id, parent=("plan_id", plan_id))
+    previous = session.get(ReproductionPlan, plan_id, with_for_update=True)
+    if previous is None or previous.project_id != project_id:
+        raise ApiError("NOT_FOUND", "复现计划不存在", status_code=404)
+    if previous.state not in {"DRAFT", "DRAFT_MANUAL_REVIEW"}:
+        raise ApiError("PLAN_NOT_EDITABLE", "只有当前未确认的复现计划可重新生成", status_code=409)
+    template = session.get(SandboxTemplate, payload.template_id) if payload.template_id is not None else None
+    if payload.template_id is not None and (template is None or template.project_id != project_id):
+        raise ApiError("NOT_FOUND", "当前项目找不到所选环境模板", status_code=404)
+    profile = payload.system_profile
+    if profile is not None and profile.startup_repairs is not None:
+        raise ApiError("PLAN_INVALID_ADJUSTMENT", "复现计划只允许调整时区与 vm.swappiness", status_code=422)
+    adjustments = profile.model_dump(exclude_none=True, exclude={"version"}) if profile is not None else {}
+    reason = payload.reason.strip()
+    if adjustments and not reason:
+        raise ApiError("PLAN_ADJUSTMENT_REASON_REQUIRED", "受控参数调整需填写原因和适用范围", status_code=422)
+    run = session.get(CompatibilityRun, previous.run_id)
+    snapshot = session.get(EnvironmentSnapshot, previous.snapshot_id)
+    version = session.get(ProductVersion, previous.product_version_id)
+    assert run is not None and snapshot is not None and version is not None
+    revised = build_plan(session, project_id=project_id, run=run, snapshot=snapshot, product_version=version,
+                         created_by=user.id, preferred_node_id=payload.node_id, template=template,
+                         adjustments=adjustments, adjustment_reason=reason)
+    revised.plan = {**revised.plan, "supersedes_plan_id": previous.id}
+    previous.state = "SUPERSEDED"
+    if attempt:
+        attempt.plan_id = revised.id
+    record_audit(session, action="plan.revise", user=user, project_id=project_id, object_type="reproduction_plan",
+                 object_id=revised.id, detail={"previous_plan_id": previous.id, "selected_node_id": revised.plan["selected_node_id"],
+                                               "template_id": payload.template_id, "controlled_adjustments": adjustments})
+    session.commit()
+    return plan_to_dict(revised)

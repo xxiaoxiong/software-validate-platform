@@ -269,6 +269,7 @@ export const api = {
   plans: (projectId) => get(`/projects/${projectId}/reproduction-plans`),
   plan: (projectId, id) => get(`/projects/${projectId}/reproduction-plans/${id}`),
   createPlan: (projectId, body) => post(`/projects/${projectId}/reproduction-plans`, body),
+  revisePlan: (projectId, id, body) => post(`/projects/${projectId}/reproduction-plans/${id}/revise`, body),
   confirmPlan: (projectId, id, note, attemptId) => post(`/projects/${projectId}/reproduction-plans/${id}/confirm`, {
     note: note || '', validation_attempt_id: attemptId,
   }),

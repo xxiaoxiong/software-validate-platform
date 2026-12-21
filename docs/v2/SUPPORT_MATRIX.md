@@ -24,7 +24,7 @@
 |---|---|---|
 |架构与 CPU 指令|可执行|节点提供 KVM、TCG 和基线允许表。真实 Guest 记录 CPU 特性可见性与指令结果。关键基线缺失时计划阻断，隔离跨架构维持诊断范围。[CPU 样本](../../artifacts/v2/test-evidence/cpu-baselines.json)|
 |系统和内核|部分|系统镜像使用登记摘要，核验启动后的系统及内核。不同系统阻断，内核实际差异进入计划和部署门禁。核验由合法基础镜像提供，受控更换内核仍待完成。[镜像校验](../../artifacts/v2/test-evidence/browser-image.json) · [计划与实机结果](../../artifacts/v2/test-evidence/planned-profile.json)|
-|时区与 sysctl|可执行|从快照形成版本化计划，Guest 执行并复测时区、`vm.swappiness`，记录请求、应用、测量和命令退出。失败为 BLOCKED，经启动复核实际值。[样本](../../artifacts/v2/test-evidence/guest-system-profile.json) · [失败门禁](../../artifacts/v2/test-evidence/planned-profile.json)|
+|时区与 sysctl|可执行|从快照形成版本化计划，Guest 执行并复测时区、`vm.swappiness`，记录请求、应用、测量和命令退出。失败为 BLOCKED，经启动复核实际值。经批准的非关键调整在报告中保留客户目标与 Guest 实测，关键参数调整被拒绝。[样本](../../artifacts/v2/test-evidence/guest-system-profile.json) · [失败门禁](../../artifacts/v2/test-evidence/planned-profile.json) · [双节点与归档实测](../../artifacts/v2/test-evidence/browser-reproduction-revision.json)|
 |数据盘与挂载|部分|支持一块独立数据盘和一个挂载点。使用 `findmnt` 和 `lsblk` 记录设备、文件系统和容量；实际 XFS 在重启和重置后再次测量。多挂载和客户权限组合待验证。[ext4](../../artifacts/v2/test-evidence/planned-profile.json) · [5 GiB XFS](../../artifacts/v2/test-evidence/offline-deb-provisioning.json)|
 |容器运行时及依赖|部分|隔离 Ubuntu KVM 实测固定摘要的 Docker 27.5.1 和 Compose，Ubuntu KVM 实测 22.04 与 24.04 AMD64 固定 DEB，Rocky KVM 实测 9.9 官方签名 RPM。ARM64 DEB 安装、公司签名资产和更多 Docker 版本仍待实测。[离线 Docker](../../artifacts/v2/test-evidence/browser-recipe-inputs.json) · [DEB](../../artifacts/v2/test-evidence/offline-deb-provisioning.json) · [RPM](../../artifacts/v2/test-evidence/rocky-9.9-rpm.json)|
 |系统库和语言运行时|只可观测|采集器和契约可读 glibc 等已采集事实，原生样例使用系统提供的 Python。未建立受控替换系统库和语言包的资产与回退机制。[原生样例](../../artifacts/v2/test-evidence/browser-validation.json)|

@@ -73,6 +73,46 @@
     "capacity": {"type": "object", "additionalProperties": true},
     "node_capabilities": {"type": "object", "additionalProperties": true},
     "selected_node_id": {"type": ["integer", "null"]},
+    "fixed_node": {"type": "boolean"},
+    "selected_template_id": {"type": ["integer", "null"]},
+    "supersedes_plan_id": {"type": "integer", "minimum": 1},
+    "node_candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "backend", "eligible"],
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": "string"},
+          "backend": {"enum": ["kvm", "tcg"]},
+          "eligible": {"type": "boolean"},
+          "image_grade": {"enum": ["EXACT", "APPROXIMATE", "MISMATCH", "UNVERIFIED"]}
+        }
+      }
+    },
+    "template_candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "image_id", "backend", "node_ids"],
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": "string"},
+          "image_id": {"type": "integer"},
+          "backend": {"enum": ["kvm", "tcg"]},
+          "node_ids": {"type": "array", "items": {"type": "integer"}, "uniqueItems": true}
+        }
+      }
+    },
+    "controlled_adjustments": {
+      "type": "object",
+      "properties": {
+        "timezone": {"type": "string", "maxLength": 100, "pattern": "^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$"},
+        "vm_swappiness": {"type": "integer", "minimum": 0, "maximum": 100}
+      },
+      "additionalProperties": false
+    },
+    "adjustment_reason": {"type": "string", "maxLength": 1000},
     "compatible_node_ids": {"type": "array", "items": {"type": "integer"}, "uniqueItems": true},
     "environment_spec": {
       "type": "object",

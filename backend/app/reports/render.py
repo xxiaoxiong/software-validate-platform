@@ -120,8 +120,8 @@ TEMPLATE = """<!DOCTYPE html>
 
 <h2>10. 环境漂移</h2>
 <p>状态：{{ report.drift.status }}；共 {{ report.drift.changes|length }} 项变化。</p>
-{% if report.drift.unexpected %}<table><tr><th>事实</th><th>部署前</th><th>部署后</th></tr>
-{% for d in report.drift.unexpected %}<tr><td>{{ d.fact_key }}</td><td>{{ d.before }}</td><td>{{ d.after }}</td></tr>{% endfor %}</table>{% endif %}
+{% if report.drift.changes %}<table><tr><th>事实</th><th>部署前</th><th>部署后</th><th>分类</th></tr>
+{% for d in report.drift.changes %}<tr><td>{{ d.fact_key }}</td><td>{{ d.before }}</td><td>{{ d.after }}</td><td>{{ '预期变化' if d.expected else '非预期变化' }}</td></tr>{% endfor %}</table>{% endif %}
 
 <h2>11. 未验证范围与建议</h2>
 <ul>{% for item in report.limitations %}<li>{{ item }}</li>{% endfor %}</ul>

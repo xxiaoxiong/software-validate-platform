@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.compatibility.cpu import detect_baseline, normalize_arch, qemu_cpu_config
+from app.errors import ApiError
 from app.models import (
     CompatibilityRun,
     EnvironmentFact,
@@ -22,6 +23,7 @@ from app.models import (
     OSImage,
     ProductVersion,
     ReproductionPlan,
+    SandboxTemplate,
 )
 
 FIDELITY_BY_KIND = {
@@ -161,6 +163,7 @@ def _image_rank(image: OSImage, target: dict[str, str], node_id: int | None) -> 
     wanted = target["version_id"]
     declared_match = not wanted or declared_version == wanted or declared_version.startswith(f"{wanted}.")
     return (match["grade"] == "MISMATCH", not image.verified, match["grade"] != "EXACT",
+            node_id is not None and match["verified_node_id"] != node_id,
             not declared_match, match["grade"] == "APPROXIMATE", image.id)
 
 
@@ -177,7 +180,7 @@ def _node_backend(node: ExecutionNode, arch: str) -> str:
     return ""
 
 
-def _node_routes(session, nodes, project_id, arch, target, required_baseline):
+def _node_routes(session, nodes, project_id, arch, target, required_baseline, *, chosen_image=None):
     """Pair each node with a bootable image and CPU capability reported by that same node."""
     routes = []
     for node in nodes:
@@ -185,12 +188,61 @@ def _node_routes(session, nodes, project_id, arch, target, required_baseline):
         if not backend:
             continue
         capabilities = node.capabilities or {}
-        image, registered = _pick_image(session, project_id, arch, target, capabilities.get("allowed_images"), node.id)
+        allowed_images = capabilities.get("allowed_images") or []
+        if chosen_image:
+            image = chosen_image
+            registered = os.path.basename(image.path) in allowed_images
+        else:
+            image, registered = _pick_image(session, project_id, arch, target, allowed_images, node.id)
         baseline = resolve_cpu_baseline(arch, required_baseline, capabilities.get("allowed_cpu_baselines", []))
         grade = _image_match(image, target, node.id)["grade"] if image else "UNVERIFIED"
-        feasible = bool(image and image.verified and registered and grade != "MISMATCH" and baseline["exact"] is not False)
+        feasible = bool(image and normalize_arch(image.arch) == arch and image.verified and registered and
+                        grade != "MISMATCH" and baseline["exact"] is not False)
         routes.append((node, backend, image, registered, baseline, feasible, grade))
     return sorted(routes, key=lambda row: (not row[5], row[1] != "kvm", row[6] != "EXACT", row[0].id))
+
+
+def _image_verified_on(image: OSImage | None, node: ExecutionNode) -> bool:
+    proof = (image.verification or {}) if image else {}
+    return bool(image and image.verified and proof.get("method") == "agent_boot"
+                and proof.get("actual_sha256") == image.sha256 and proof.get("node_id") == node.id)
+
+
+def _template_network(template: SandboxTemplate) -> str:
+    config = template.network or {}
+    if config.get("allowlist") or config.get("egress"):
+        return "allowlist"
+    return str(config.get("mode") or "isolated")
+
+
+def _template_fits(template: SandboxTemplate, node: ExecutionNode, mode: str, image: OSImage | None) -> bool:
+    if image is None or mode != template.backend or image.id != template.os_image_id or not _image_verified_on(image, node):
+        return False
+    network = _template_network(template)
+    if network not in {"isolated", "allowlist"} or (mode == "tcg" and network != "isolated"):
+        return False
+    caps = node.capabilities or {}
+    limits = caps.get("limits") or {}
+    return all(not limit or requested <= limit for limit, requested in (
+        (limits.get("max_vcpu"), template.vcpu),
+        (limits.get("max_memory_mb"), template.memory_mb),
+        (limits.get("max_disk_gb") or caps.get("disk_free_gib"), template.disk_gb),
+        (caps.get("max_disk_gib"), template.disk_gb),
+    ))
+
+
+def _plan_templates(session, project_id, nodes, arch, target, baseline):
+    templates = session.scalars(select(SandboxTemplate).where(SandboxTemplate.project_id == project_id).order_by(SandboxTemplate.id)).all()
+    images = {image.id: image for image in session.scalars(select(OSImage).where(
+        OSImage.id.in_({template.os_image_id for template in templates}),
+        (OSImage.project_id == project_id) | (OSImage.project_id.is_(None)),
+    ))}
+    routes = {image.id: _node_routes(session, nodes, project_id, arch, target, baseline, chosen_image=image) for image in images.values()}
+    return [{"id": template.id, "name": template.name, "image_id": template.os_image_id, "backend": template.backend,
+             "vcpu": template.vcpu, "memory_mb": template.memory_mb, "disk_gb": template.disk_gb,
+             "network": _template_network(template),
+             "node_ids": [node.id for node, mode, image, _, _, feasible, _ in routes.get(template.os_image_id, [])
+                          if feasible and _template_fits(template, node, mode, image)]} for template in templates]
 
 
 def resolve_cpu_baseline(arch: str, required: str | None, allowed: list[str]) -> dict[str, Any]:
@@ -333,6 +385,10 @@ def build_plan(
     snapshot: EnvironmentSnapshot,
     product_version: ProductVersion,
     created_by: int | None,
+    preferred_node_id: int | None = None,
+    template: SandboxTemplate | None = None,
+    adjustments: dict[str, Any] | None = None,
+    adjustment_reason: str = "",
 ) -> ReproductionPlan:
     facts = list(session.scalars(select(EnvironmentFact).where(EnvironmentFact.snapshot_id == snapshot.id)).all())
     arch_fact = _key_fact(facts, "cpu.arch")
@@ -354,6 +410,15 @@ def build_plan(
     required_baseline = detect_baseline(target_arch, visible_flags) if target_arch else None
     candidates = _node_routes(session, nodes, project_id, target_arch, target_os, required_baseline)
     selected = candidates[0] if candidates else None
+    if template is not None:
+        template_image = session.get(OSImage, template.os_image_id)
+        routes = _node_routes(session, nodes, project_id, target_arch, target_os, required_baseline, chosen_image=template_image)
+        selected = next((row for row in routes if row[5] and (preferred_node_id is None or row[0].id == preferred_node_id)
+                         and _template_fits(template, row[0], row[1], row[2])), None)
+    elif preferred_node_id is not None:
+        selected = next((row for row in candidates if row[0].id == preferred_node_id and row[5] and _image_verified_on(row[2], row[0])), None)
+    if (template is not None or preferred_node_id is not None) and not selected:
+        raise ApiError("PLAN_CANDIDATE_UNAVAILABLE", "节点与模板的组合未能同时满足镜像实测、架构、后端、网络与资源要求", status_code=409)
     if selected:
         node, backend, image, image_on_node, baseline_info, feasible, _ = selected
         route = "L2" if backend == "kvm" else "L3"
@@ -461,6 +526,16 @@ def build_plan(
     if route == "L4":
         blocking.append("NO_EXECUTION_BACKEND")
 
+    environment = build_environment_spec(facts)
+    if adjustments:
+        critical = {(item.evidence or {}).get("fact_key") for item in run.items if item.severity == "blocker" and item.result != "NOT_APPLICABLE"}
+        keys = {"timezone": "param.timezone", "vm_swappiness": "param.sysctl.vm.swappiness"}
+        if any(keys[key] in critical for key in adjustments):
+            raise ApiError("PLAN_CRITICAL_OVERRIDE", "部署契约中的关键目标值不允许调整", status_code=409)
+        deviations.append({"id": "CONTROLLED_PROFILE", "severity": "warn", "message": adjustment_reason})
+        environment["source_system_profile"] = environment["system_profile"]
+        environment["system_profile"] = {"version": 1, **environment["system_profile"], **adjustments}
+
     plan_payload = {
         "route": route,
         "route_reason": route_reason,
@@ -490,11 +565,19 @@ def build_plan(
         },
         "node_capabilities": caps,
         "selected_node_id": selected[0].id if selected else None,
+        "fixed_node": preferred_node_id is not None or template is not None,
+        "selected_template_id": template.id if template else None,
+        "node_candidates": [{"id": node.id, "name": node.name, "backend": mode, "image_id": disk.id if disk else None,
+                             "image_grade": grade, "eligible": fits and _image_verified_on(disk, node), "baseline": cpu.get("selected", "")}
+                            for node, mode, disk, _, cpu, fits, grade in candidates],
+        "template_candidates": _plan_templates(session, project_id, nodes, target_arch, target_os, required_baseline),
+        "controlled_adjustments": adjustments or {},
+        "adjustment_reason": adjustment_reason if adjustments else "",
         "compatible_node_ids": [
             candidate.id for candidate, mode, node_image, _, _, fits, _ in candidates
             if fits and mode == backend and node_image is not None and image is not None and node_image.id == image.id
-        ],
-        "environment_spec": build_environment_spec(facts),
+        ] if preferred_node_id is None and template is None else [selected[0].id],
+        "environment_spec": environment,
         "deviations": deviations,
         "items": items,
         "blocking_reasons": sorted(set(blocking)),
@@ -521,7 +604,7 @@ def build_plan(
         product_version_id=product_version.id,
         os_image_id=image.id if image else None,
         route=route,
-        state="DRAFT" if not blocking else "DRAFT_MANUAL_REVIEW",
+        state="DRAFT_MANUAL_REVIEW" if blocking or adjustments else "DRAFT",
         plan=plan_payload,
         items=items,
         created_by=created_by,

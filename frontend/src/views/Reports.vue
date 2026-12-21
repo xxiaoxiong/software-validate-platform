@@ -8,6 +8,7 @@ import PageHeader from '../components/ui/PageHeader.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import DataTable from '../components/ui/DataTable.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
+import DeploymentDrift from '../components/domain/DeploymentDrift.vue'
 
 const props = defineProps({ projectId: Number })
 const route = useRoute()
@@ -168,11 +169,16 @@ watch(() => [props.projectId, selection.value, page.value, filters.value], load,
       <section v-if="current.content?.reproduction?.differences?.length" class="surface">
         <header class="section-heading"><h2>复现差异</h2></header>
         <DataTable label="报告复现差异">
-          <thead><tr><th scope="col">事实</th><th scope="col">目标环境</th><th scope="col">Guest 实测</th><th scope="col">结论</th></tr></thead>
+          <thead><tr><th scope="col">事实</th><th scope="col">目标环境</th><th scope="col">Guest 实测</th><th scope="col">精度</th><th scope="col">结论</th></tr></thead>
           <tbody><tr v-for="(row, index) in current.content.reproduction.differences" :key="index">
-            <td><code>{{ row.fact_key }}</code></td><td>{{ row.target ?? '未知' }}</td><td>{{ row.guest ?? '未知' }}</td><td><StatusBadge :status="row.status" /></td>
+            <th scope="row"><code>{{ row.fact_key }}</code></th><td>{{ row.target ?? '未知' }}</td><td>{{ row.guest ?? '未知' }}</td>
+            <td>{{ row.fidelity === 'CONTROLLED' ? '受控差异' : (row.fidelity || '未记录') }}</td><td><StatusBadge :status="row.status" /></td>
           </tr></tbody>
         </DataTable>
+      </section>
+      <section v-if="current.content?.drift?.status" class="surface">
+        <header class="section-heading"><h2>环境漂移</h2></header>
+        <DeploymentDrift :drift="current.content.drift" />
       </section>
       <section v-if="current.content?.limitations?.length" class="surface">
         <header class="section-heading"><h2>未验证范围</h2></header>

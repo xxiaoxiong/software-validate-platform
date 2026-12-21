@@ -41,6 +41,11 @@ class BackendCapabilities:
     cpu_models: list[str] = field(default_factory=list)
     cpu_baselines: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    allowed_images: list[str] | None = None
+    allowed_virt: list[str] | None = None
+    max_vcpu: int = 0
+    max_memory_mib: int = 0
+    max_disk_gib: int = 0
 
 
 @dataclass
@@ -135,6 +140,11 @@ class LibvirtBackend(ExecutionBackend):
             cpu_models=list(info.get("cpu_named_models_supported", info.get("cpu_named_models_sample", []))),
             cpu_baselines=baselines,
             notes=notes,
+            allowed_images=allowed.get("allowed_images"),
+            allowed_virt=allowed.get("allowed_virt"),
+            max_vcpu=int(allowed.get("max_vcpu") or 0),
+            max_memory_mib=int(allowed.get("max_memory_mib") or 0),
+            max_disk_gib=int(allowed.get("max_disk_gib") or 0),
         )
 
     def build_request(self, spec: SandboxSpec) -> dict[str, Any]:

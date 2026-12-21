@@ -10,12 +10,14 @@ import DeploymentSteps from '../components/domain/DeploymentSteps.vue'
 import DeploymentChecks from '../components/domain/DeploymentChecks.vue'
 import DeploymentDrift from '../components/domain/DeploymentDrift.vue'
 import CompatibilityPrecheck from '../components/domain/CompatibilityPrecheck.vue'
+import ReproductionControls from '../components/domain/ReproductionControls.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import { artifactArchitectures, errorMessage, formatTime, jobLabel } from '../app/presentation'
 import { validationContext } from '../app/validation-context'
 
 const props = defineProps({ projectId: Number, user: Object, projectRole: String })
 const route = useRoute()
+const canConfirmPlan = computed(() => ['admin', 'engineer'].includes(props.user?.role) && ['admin', 'engineer'].includes(props.projectRole))
 
 const STEPS = [
   { key: 1, title: '选择客户快照' },
@@ -112,6 +114,12 @@ const applicableRecipes = computed(() => publishedRecipes.value.filter(row =>
 const selectedTemplate = computed(
   () => templates.value.find((t) => t.id === Number(sel.value.templateId)) || null
 )
+const compatibleTemplates = computed(() => templates.value.filter(row => {
+  const fixed = plan.value?.plan?.selected_template_id
+  const image = plan.value?.os_image_id
+  const backend = plan.value?.plan?.backend
+  return (!fixed || row.id === fixed) && (!image || row.os_image_id === image) && (!backend || row.backend === backend)
+}))
 const templateImage = computed(() => {
   if (!selectedTemplate.value) return null
   return images.value.find((i) => i.id === selectedTemplate.value.os_image_id) || null
@@ -495,18 +503,38 @@ async function confirmPlan() {
   error.value = ''
   notice.value = ''
   if (!plan.value) return
-  const blocking = (plan.value.plan && plan.value.plan.blocking_reasons) || []
-  if (blocking.length && !confirmNote.value.trim()) {
+  const blocking = plan.value.plan?.blocking_reasons || []
+  if ((blocking.length || Object.keys(plan.value.plan?.controlled_adjustments || {}).length) && !confirmNote.value.trim()) {
     error.value = '计划存在阻断项/偏离项，确认时必须填写确认说明'
     return
   }
   busy.value = '正在确认复现计划…'
   try {
     plan.value = await api.confirmPlan(props.projectId, plan.value.id, confirmNote.value, attempt.value?.id)
+    if (plan.value.plan?.selected_template_id) sel.value.templateId = plan.value.plan.selected_template_id
     notice.value = `计划 #${plan.value.id} 已确认（${plan.value.confirmed_at}）`
     persist()
   } catch (e) {
     await recoverWorkflowConflict(e)
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function revisePlan(values) {
+  if (busy.value || pendingOperation.value || !plan.value) return
+  error.value = ''
+  notice.value = ''
+  busy.value = '正在核对节点与模板并重新生成计划…'
+  try {
+    const revised = await api.revisePlan(props.projectId, plan.value.id, { ...values, validation_attempt_id: attempt.value?.id })
+    clearDerived('sandbox')
+    plan.value = revised
+    confirmNote.value = ''
+    sel.value.templateId = revised.plan?.selected_template_id || ''
+    notice.value = `复现计划 #${revised.id} 已生成，请核对并确认当前版本。`
+  } catch (failure) {
+    await recoverWorkflowConflict(failure)
   } finally {
     busy.value = ''
   }
@@ -720,7 +748,7 @@ async function restore() {
       sandbox.value, deployRun.value] = loaded.slice(1, 8)
     retainedSnapshot.value = snapshotDetail.value
     retainedArtifact.value = loaded[9]
-    if (sandbox.value) sel.value.templateId = sandbox.value.template_id
+    if (sandbox.value || plan.value?.plan?.selected_template_id) sel.value.templateId = sandbox.value?.template_id || plan.value.plan.selected_template_id
     if (loaded[8]) {
       const report = loaded[8]
       reportInfo.value = { report_id: report.id, version: report.version, verdict: report.verdict, sha256: report.sha256 }
@@ -896,7 +924,7 @@ onMounted(async () => {
       <h3>4. 复现计划与确认</h3>
       <div class="row">
         <button class="primary" :disabled="!compatRun || !!busy" @click="makePlan">生成复现计划</button>
-        <span class="muted" v-if="plan">计划 #{{ plan.id }} · 状态 {{ plan.state }} · 路由 {{ plan.route }}</span>
+        <span v-if="plan" class="row">计划 #{{ plan.id }} <StatusBadge :status="plan.state" /></span>
       </div>
       <div v-if="plan">
         <h4>目标环境差异</h4>
@@ -938,13 +966,13 @@ onMounted(async () => {
             <tr>
               <td>资源容量</td>
               <td>在线节点 {{ (((plan.plan || {}).capacity || {}).online_nodes) }} · 最大域数 {{ (((plan.plan || {}).capacity || {}).max_domains) }}</td>
-              <td class="muted">节点能力同步时间 {{ (((plan.plan || {}).capacity || {}).capabilities_synced_at) || '未同步' }}</td>
+              <td class="muted">节点能力同步时间 {{ plan.plan?.capacity?.capabilities_synced_at ? formatTime(plan.plan.capacity.capabilities_synced_at, { includeSeconds: true }) : '未同步' }}</td>
             </tr>
           </table>
         </div>
 
-        <h4>偏离项</h4>
-        <div v-if="((plan.plan || {}).deviations || []).length" style="overflow-x: auto">
+        <h4 v-if="plan.plan?.deviations?.length">偏离项</h4>
+        <div v-if="plan.plan?.deviations?.length" style="overflow-x: auto">
           <table>
             <tr><th>ID</th><th>等级</th><th>说明</th></tr>
             <tr v-for="(d, idx) in (plan.plan || {}).deviations" :key="idx">
@@ -954,16 +982,15 @@ onMounted(async () => {
             </tr>
           </table>
         </div>
-        <p v-else class="muted">无偏离项</p>
+        <div v-if="plan.plan?.blocking_reasons?.length" class="surface">
+          <h4>阻断原因</h4>
+          <ul class="evidence-list">
+            <li v-for="reason in plan.plan.blocking_reasons" :key="reason">{{ reason }}</li>
+          </ul>
+        </div>
 
-        <h4>阻断原因</h4>
-        <p v-if="((plan.plan || {}).blocking_reasons || []).length" style="color: var(--fail)">
-          {{ ((plan.plan || {}).blocking_reasons || []).join(', ') }}
-        </p>
-        <p v-else class="muted">无阻断原因</p>
-
-        <h4>不可复现/待确认项</h4>
-        <div style="overflow-x: auto">
+        <h4 v-if="plan.items?.length">不可复现与待确认项</h4>
+        <div v-if="plan.items?.length" style="overflow-x: auto">
           <table>
             <tr><th>规则</th><th>结论</th><th>保真度</th><th>目标值</th><th>实际值</th><th>不可复现说明</th></tr>
             <tr v-for="item in plan.items" :key="item.rule_id">
@@ -980,23 +1007,25 @@ onMounted(async () => {
         <h4>节点与 Guest 系统配置</h4>
         <dl class="resource-strip">
           <div><dt>选定节点</dt><dd>{{ plan.plan?.selected_node_id ? '#' + plan.plan.selected_node_id : '未选定' }}</dd></div>
-          <div><dt>候选节点</dt><dd>{{ plan.plan?.compatible_node_ids?.join(', ') || '无满足记录' }}</dd></div>
+          <div><dt>允许执行的节点</dt><dd>{{ plan.plan?.compatible_node_ids?.map(id => '#' + id).join(', ') || '无满足记录' }}</dd></div>
           <div><dt>目标时区</dt><dd>{{ plan.plan?.environment_spec?.system_profile?.timezone || '未请求' }}</dd></div>
           <div><dt>vm.swappiness</dt><dd>{{ plan.plan?.environment_spec?.system_profile?.vm_swappiness ?? '未请求' }}</dd></div>
         </dl>
+        <ReproductionControls :plan="plan" :busy="Boolean(busy || pendingOperation)" :editable="canConfirmPlan" @revise="revisePlan" />
         <h4>确认计划</h4>
-        <div v-if="plan.state !== 'CONFIRMED'">
-          <p class="muted">存在阻断项/偏离项时，确认说明为必填（说明为何仍继续以及后续处理）。</p>
+        <div v-if="plan.state !== 'CONFIRMED' && canConfirmPlan">
+          <p class="muted">存在阻断原因或受控参数调整时，请填写确认说明。</p>
           <div class="row">
-            <input v-model="confirmNote" placeholder="确认说明" style="flex: 1; min-width: 320px" />
+            <input v-model="confirmNote" aria-label="确认说明" placeholder="确认说明" style="flex: 1 1 14rem; min-width: 0" />
             <button class="primary" :disabled="!!busy" @click="confirmPlan">确认计划</button>
           </div>
         </div>
-        <div v-else>
+        <div v-else-if="plan.state === 'CONFIRMED'">
           <p>已确认 · {{ plan.confirmed_at }}</p>
           <p class="muted">确认说明：{{ plan.confirm_note || '（未填写）' }}</p>
           <button @click="go(5)">下一步：创建沙箱</button>
         </div>
+        <p v-else class="muted">等待项目工程师确认计划。</p>
       </div>
       <p v-else class="muted">尚未生成复现计划。</p>
     </div>
@@ -1007,7 +1036,7 @@ onMounted(async () => {
       <div class="row">
         <select v-model.number="sel.templateId" aria-label="沙箱模板" :disabled="Boolean(busy || pendingOperation || sandbox)" @change="clearDerived('sandbox')" style="min-width: 320px">
           <option value="">选择环境模板</option>
-          <option v-for="t in templates" :key="t.id" :value="t.id">{{ t.name }} · {{ t.backend }} · {{ t.vcpu }}c/{{ t.memory_mb }}MiB/{{ t.disk_gb }}GiB · {{ t.cpu_model || '自动基线' }}</option>
+          <option v-for="t in compatibleTemplates" :key="t.id" :value="t.id">{{ t.name }} · {{ t.backend }} · {{ t.vcpu }}c/{{ t.memory_mb }}MiB/{{ t.disk_gb }}GiB · {{ t.cpu_model || '自动基线' }}</option>
         </select>
         <input v-model="sel.sandboxName" :disabled="Boolean(busy || pendingOperation || sandbox)" placeholder="沙箱名称（可选）" />
         <input v-model.number="sel.ttlHours" :disabled="Boolean(busy || pendingOperation || sandbox)" type="number" min="1" max="720" style="width: 90px" />
