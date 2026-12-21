@@ -381,6 +381,23 @@ async function deleteSandbox() {
   runOperation('删除沙箱', () => api.deleteSandbox(props.projectId, props.sandboxId), { timeoutMs: 900000 })
 }
 
+async function revokeEgress() {
+  if (busy.value || !await confirmAction('沙箱将切换为默认隔离，已有出站连接也会受到限制。', {
+    title: '撤销出站放行', confirmLabel: '确认撤销',
+  })) return
+  busy.value = '撤销出站放行'
+  error.value = ''
+  try {
+    const result = await api.revokeSandboxEgress(props.projectId, props.sandboxId)
+    sandbox.value.network_config = result.network_config
+    notice.value = '执行节点已应用默认隔离。'
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    busy.value = ''
+  }
+}
+
 async function loadFiles(path) {
   const revision = ++listingRevision
   readingRevision++
@@ -590,7 +607,22 @@ onMounted(async () => {
             <td>资源</td>
             <td>{{ res.vcpu || '-' }} vCPU · {{ res.memory_mb || '-' }} MiB 内存 · {{ res.disk_gb || '-' }} GiB 磁盘</td>
           </tr>
-          <tr><td>网络策略</td><td>{{ JSON.stringify(sandbox.network_config || {}) }}</td></tr>
+          <tr>
+            <td>网络策略</td>
+            <td>
+              <div class="row">
+                <span>{{ sandbox.network_config?.mode === 'allowlist' ? '按登记地址和端口放行' : '默认隔离' }}</span>
+                <button v-if="canUseTerminal && sandbox.backend === 'kvm' && sandbox.network_config?.mode === 'allowlist'"
+                  type="button" :disabled="!!busy || !['RUNNING', 'STOPPED'].includes(sandbox.state)" @click="revokeEgress">撤销出站放行</button>
+              </div>
+              <ul v-if="sandbox.network_config?.allowlist?.length" class="evidence-list">
+                <li v-for="(rule, index) in sandbox.network_config.allowlist" :key="index">
+                  <code>{{ typeof rule === 'string' ? rule : rule.cidr }}</code>
+                  · {{ rule.ports?.length ? rule.ports.join('、') : '全部端口' }}
+                </li>
+              </ul>
+            </td>
+          </tr>
           <tr><td>创建时间</td><td>{{ formatTime(sandbox.created_at) }}</td></tr>
           <tr><td>过期时间</td><td>{{ formatTime(sandbox.expires_at) }}</td></tr>
           <tr><td>清理状态</td><td>{{ sandbox.cleanup_status || '-' }}</td></tr>

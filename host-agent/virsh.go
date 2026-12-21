@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -14,9 +15,14 @@ var regexpFeatureNames = regexp.MustCompile(`<feature policy='[a-z]+' name='([a-
 
 // runCmd 执行固定命令（参数由 Agent 内部生成，不接受调用方传入的命令或参数）。
 func runCmd(timeout time.Duration, name string, args ...string) (string, error) {
+	return runCmdInput(timeout, nil, name, args...)
+}
+
+func runCmdInput(timeout time.Duration, input io.Reader, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = input
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb

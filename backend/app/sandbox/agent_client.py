@@ -141,6 +141,9 @@ class HostAgentClient:
         # reset 会重建 overlay 并等待 IP（Agent 侧最多 300s）。
         return self.call("POST", f"/v1/domains/{name}/reset", timeout=timeout)
 
+    def revoke_domain_egress(self, name: str, sandbox_identity: str) -> dict[str, Any]:
+        return self.call("POST", f"/v1/domains/{name}/revoke-egress", {"sandbox_id": sandbox_identity}, timeout=75)
+
     def delete_domain(self, name: str) -> dict[str, Any]:
         return self.call("DELETE", f"/v1/domains/{name}")
 

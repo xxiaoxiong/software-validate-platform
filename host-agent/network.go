@@ -12,7 +12,7 @@ import (
 
 // iptRaw 直接执行 iptables -t <table> <args...>。
 func iptRaw(table string, args ...string) (string, error) {
-	full := append([]string{"-t", table}, args...)
+	full := append([]string{"--wait", "15", "-t", table}, args...)
 	return runCmd(30*time.Second, "iptables", full...)
 }
 
@@ -38,10 +38,6 @@ func ensureChain(table, chain string) error {
 	return nil
 }
 
-func flushChain(table, chain string) {
-	_, _ = iptRaw(table, "-F", chain)
-}
-
 func deleteChain(table, chain string) {
 	_, _ = iptRaw(table, "-F", chain)
 	_, _ = iptRaw(table, "-X", chain)
@@ -49,10 +45,10 @@ func deleteChain(table, chain string) {
 
 func isolationChain(rec *domainRecord) string { return "VVP-" + rec.Bridge }
 
-func hostIPv4Addresses() []string {
+func hostIPv4Addresses() ([]string, error) {
 	out, err := runCmd(20*time.Second, "ip", "-4", "-o", "addr", "show")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	addrs := []string{}
 	for _, line := range strings.Split(out, "\n") {
@@ -69,11 +65,15 @@ func hostIPv4Addresses() []string {
 			}
 		}
 	}
-	return addrs
+	return addrs, nil
 }
 
-// ensureIsolation 重建该沙箱的隔离链（幂等：先 flush 再按当前配置写入）。
+// ensureIsolation 在一个 filter 事务中替换该沙箱的入站与出站规则。
 func ensureIsolation(rec *domainRecord, cfg NetworkConfig, node *nodeState) error {
+	addresses, err := hostIPv4Addresses()
+	if err != nil {
+		return err
+	}
 	if err := ensureChain("filter", "VVP-ISO"); err != nil {
 		return err
 	}
@@ -91,102 +91,62 @@ func ensureIsolation(rec *domainRecord, cfg NetworkConfig, node *nodeState) erro
 		}
 	}
 	chain := isolationChain(rec)
-	if err := ensureChain("filter", chain); err != nil {
-		return err
+	ingress := chain + "-IN"
+	replies := chain + "-REPLY"
+	var rules strings.Builder
+	fmt.Fprintf(&rules, "*filter\n:%s - [0:0]\n:%s - [0:0]\n:%s - [0:0]\n", chain, ingress, replies)
+	add := func(target string, rule ...string) {
+		fmt.Fprintf(&rules, "-A %s %s\n", target, strings.Join(rule, " "))
 	}
-	flushChain("filter", chain)
-	if !iptRuleExists("filter", "VVP-ISO", "-i", rec.Bridge, "-j", chain) {
-		if _, err := iptRule("filter", "-I", "VVP-ISO", "-i", rec.Bridge, "-j", chain); err != nil {
-			return err
+	// Guest 发起的连接每个包都按当前 allowlist 检查。保留平台主动建立的连接回包。
+	reply := []string{"-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "--ctdir", "REPLY", "-j", "ACCEPT"}
+	add(chain, reply...)
+	add(chain, "-d", subnetCIDR(rec, node), "-j", "ACCEPT")
+	add(chain, "-d", node.Config.SubnetPrefix+".0.0/16", "-j", "DROP")
+	for _, addr := range addresses {
+		if !strings.HasPrefix(addr, node.Config.SubnetPrefix+".") {
+			add(chain, "-d", addr, "-j", "DROP")
 		}
 	}
-
-	add := func(rule ...string) error {
-		_, err := iptRule("filter", "-A", chain, rule...)
-		return err
-	}
-	if err := add("-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"); err != nil {
-		return err
-	}
-	if err := add("-d", subnetCIDR(rec, node), "-j", "ACCEPT"); err != nil {
-		return err
-	}
-	// 其他 Guest 子网一律丢弃（跨沙箱隔离）
-	if err := add("-d", node.Config.SubnetPrefix+".0.0/16", "-j", "DROP"); err != nil {
-		return err
-	}
-	// 宿主管理地址始终不可达
-	for _, addr := range hostIPv4Addresses() {
-		if strings.HasPrefix(addr, node.Config.SubnetPrefix+".") {
-			continue
-		}
-		if err := add("-d", addr, "-j", "DROP"); err != nil {
-			return err
-		}
-	}
-	if err := add("-d", "169.254.0.0/16", "-j", "DROP"); err != nil {
-		return err
-	}
-	if err := add("-d", "224.0.0.0/4", "-j", "DROP"); err != nil {
-		return err
-	}
+	add(chain, "-d", "169.254.0.0/16", "-j", "DROP")
+	add(chain, "-d", "224.0.0.0/4", "-j", "DROP")
 	if cfg.Mode == "allowlist" {
 		for _, rule := range cfg.Egress {
 			args := []string{"-d", rule.CIDR}
+			response := []string{"-s", rule.CIDR}
 			if len(rule.Ports) > 0 {
 				portList := make([]string, 0, len(rule.Ports))
 				for _, p := range rule.Ports {
 					portList = append(portList, fmt.Sprintf("%d", p))
 				}
-				args = append(args, "-p", "tcp", "-m", "multiport", "--dports", strings.Join(portList, ","))
+				ports := strings.Join(portList, ",")
+				args = append(args, "-p", "tcp", "-m", "multiport", "--dports", ports)
+				response = append(response, "-p", "tcp", "-m", "multiport", "--sports", ports)
 			}
-			args = append(args, "-j", "ACCEPT")
-			if err := add(args...); err != nil {
-				return err
-			}
+			add(chain, append(args, "-j", "ACCEPT")...)
+			add(replies, append(response, "-j", "ACCEPT")...)
 		}
 	}
-	if err := add("-j", "DROP"); err != nil {
-		return err
-	}
-	return ensureIngressIsolation(rec)
-}
+	add(chain, "-j", "DROP")
+	add(replies, "-j", "DROP")
 
-// ensureIngressIsolation 限制 Guest 只能访问宿主机的 DHCP/DNS，
-// 避免 Guest 直接触达节点上的管理端口（libvirt/docker/Agent 等）。
-func ensureIngressIsolation(rec *domainRecord) error {
-	chain := "VVP-" + rec.Bridge + "-IN"
-	if err := ensureChain("filter", chain); err != nil {
-		return err
+	// 管理链只接收平台主动连接的回复和 Guest 的 DHCP、DNS、ICMP。
+	add(ingress, reply...)
+	add(ingress, "-p", "udp", "-m", "multiport", "--dports", "53,67,68", "-j", "ACCEPT")
+	add(ingress, "-p", "tcp", "--dport", "53", "-j", "ACCEPT")
+	add(ingress, "-p", "icmp", "-j", "ACCEPT")
+	add(ingress, "-j", "DROP")
+	if !iptRuleExists("filter", "VVP-ISO", "-i", rec.Bridge, "-j", chain) {
+		fmt.Fprintf(&rules, "-I VVP-ISO -i %s -j %s\n", rec.Bridge, chain)
 	}
-	flushChain("filter", chain)
-	// 必须放行宿主主动发起连接的回落流量（例如平台通过 SSH 管理 Guest），
-	// 否则 Guest 的回包会被 DROP，表现为“连接超时”。
-	if err := add2(chain, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"); err != nil {
-		return err
+	if !iptRuleExists("filter", "VVP-ISO", "-o", rec.Bridge, "-m", "conntrack", "--ctdir", "REPLY", "-j", replies) {
+		fmt.Fprintf(&rules, "-I VVP-ISO -o %s -m conntrack --ctdir REPLY -j %s\n", rec.Bridge, replies)
 	}
-	if err := add2(chain, "-p", "udp", "-m", "multiport", "--dports", "53,67,68", "-j", "ACCEPT"); err != nil {
-		return err
+	if !iptRuleExists("filter", "INPUT", "-i", rec.Bridge, "-j", ingress) {
+		fmt.Fprintf(&rules, "-I INPUT 1 -i %s -j %s\n", rec.Bridge, ingress)
 	}
-	if err := add2(chain, "-p", "tcp", "--dport", "53", "-j", "ACCEPT"); err != nil {
-		return err
-	}
-	if err := add2(chain, "-p", "icmp", "-j", "ACCEPT"); err != nil {
-		return err
-	}
-	if err := add2(chain, "-j", "DROP"); err != nil {
-		return err
-	}
-	if !iptRuleExists("filter", "INPUT", "-i", rec.Bridge, "-j", chain) {
-		if _, err := iptRule("filter", "-I", "INPUT", "1", "-i", rec.Bridge, "-j", chain); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func add2(chain string, rule ...string) error {
-	_, err := iptRule("filter", "-A", chain, rule...)
+	rules.WriteString("COMMIT\n")
+	_, err = runCmdInput(35*time.Second, strings.NewReader(rules.String()), "iptables-restore", "--noflush", "--wait", "15")
 	return err
 }
 
@@ -244,6 +204,8 @@ func removeRelayRule(rec *domainRecord, hostPort int) {
 func teardownIsolation(rec *domainRecord) {
 	_, _ = iptRule("nat", "-D", "POSTROUTING", "-o", rec.Bridge, "-m", "conntrack", "--ctstate", "DNAT", "-j", "MASQUERADE")
 	chain := isolationChain(rec)
+	_, _ = iptRule("filter", "-D", "VVP-ISO", "-o", rec.Bridge, "-m", "conntrack", "--ctdir", "REPLY", "-j", chain+"-REPLY")
+	deleteChain("filter", chain+"-REPLY")
 	inChain := chain + "-IN"
 	_, _ = iptRule("filter", "-D", "INPUT", "-i", rec.Bridge, "-j", inChain)
 	deleteChain("filter", inChain)
@@ -296,7 +258,7 @@ func cleanupIsolationRules(rec *domainRecord) error {
 		for _, line := range strings.Split(out, "\n") {
 			for _, field := range strings.Fields(line) {
 				switch strings.Trim(field, `"`) {
-				case rec.Name, rec.Bridge, isolationChain(rec), isolationChain(rec) + "-IN":
+				case rec.Name, rec.Bridge, isolationChain(rec), isolationChain(rec) + "-IN", isolationChain(rec) + "-REPLY":
 					return fmt.Errorf("域 %s 的 %s 表仍有隔离或中继规则", rec.Name, table)
 				}
 			}
@@ -316,6 +278,7 @@ func pruneIsolationChains(node *nodeState) []string {
 	for _, rec := range node.Domains {
 		active[isolationChain(rec)] = true
 		active[isolationChain(rec)+"-IN"] = true
+		active[isolationChain(rec)+"-REPLY"] = true
 	}
 	node.mu.Unlock()
 	orphans := []string{}

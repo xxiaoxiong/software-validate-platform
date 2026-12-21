@@ -111,6 +111,8 @@ func (h *handler) domainRoute(w http.ResponseWriter, r *http.Request, name, acti
 		h.stopDomain(w, r, name)
 	case "reset":
 		h.resetDomain(w, r, name)
+	case "revoke-egress":
+		h.revokeDomainEgress(w, r, name)
 	case "snapshot":
 		h.snapshotDomain(w, r, name)
 	case "restore":
@@ -309,7 +311,7 @@ func (h *handler) createDomain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "DEFINE_FAILED", err.Error(), nil)
 		return
 	}
-	if err := ensureIsolation(rec, req.Network, h.node); err != nil {
+	if err := h.refreshDomainIsolation(rec); err != nil {
 		cleanup()
 		writeError(w, http.StatusInternalServerError, "ISOLATION_FAILED", err.Error(), nil)
 		return
@@ -393,7 +395,7 @@ func (h *handler) simpleAction(w http.ResponseWriter, r *http.Request, name, act
 		return
 	}
 	if action == "start" {
-		if err := ensureIsolation(rec, rec.Policy, h.node); err != nil {
+		if err := h.refreshDomainIsolation(rec); err != nil {
 			writeError(w, http.StatusInternalServerError, "ISOLATION_FAILED", err.Error(), nil)
 			return
 		}
@@ -417,6 +419,53 @@ func (h *handler) simpleAction(w http.ResponseWriter, r *http.Request, name, act
 		}
 	}
 	writeJSON(w, http.StatusOK, h.summary(rec))
+}
+
+func (h *handler) refreshDomainIsolation(rec *domainRecord) error {
+	h.node.mu.Lock()
+	defer h.node.mu.Unlock()
+	if h.node.Domains[rec.Name] != rec {
+		return fmt.Errorf("沙箱记录已变化")
+	}
+	return ensureIsolation(rec, rec.Policy, h.node)
+}
+
+func (h *handler) revokeDomainEgress(w http.ResponseWriter, r *http.Request, name string) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "只支持 POST", nil)
+		return
+	}
+	var req struct {
+		SandboxID string `json:"sandbox_id"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
+		return
+	}
+	h.node.mu.Lock()
+	defer h.node.mu.Unlock()
+	rec := h.node.Domains[name]
+	if rec == nil || req.SandboxID == "" || rec.SandboxID != req.SandboxID {
+		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", "未登记的沙箱", nil)
+		return
+	}
+	if rec.Virt != "kvm" {
+		writeError(w, http.StatusConflict, "INVALID_MODE", "此操作仅适用于 KVM Guest", nil)
+		return
+	}
+	previous := rec.Policy
+	rec.Policy = NetworkConfig{Mode: "isolated"}
+	if err := h.node.persistRecordsLocked(); err != nil {
+		rec.Policy = previous
+		writeError(w, http.StatusInternalServerError, "STATE_SAVE_FAILED", err.Error(), nil)
+		return
+	}
+	// Keep the narrowed policy on disk if applying it fails so a restart cannot reopen the allowlist.
+	if err := ensureIsolation(rec, rec.Policy, h.node); err != nil {
+		writeError(w, http.StatusInternalServerError, "ISOLATION_FAILED", err.Error(), nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"name": name, "sandbox_id": rec.SandboxID, "mode": rec.Policy.Mode})
 }
 
 func (h *handler) stopDomain(w http.ResponseWriter, r *http.Request, name string) {
@@ -477,7 +526,7 @@ func (h *handler) resetDomain(w http.ResponseWriter, r *http.Request, name strin
 			return
 		}
 	}
-	if err := ensureIsolation(rec, rec.Policy, h.node); err != nil {
+	if err := h.refreshDomainIsolation(rec); err != nil {
 		writeError(w, http.StatusInternalServerError, "ISOLATION_FAILED", err.Error(), nil)
 		return
 	}

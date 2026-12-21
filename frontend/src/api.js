@@ -289,6 +289,9 @@ export const api = {
   startSandbox: (projectId, id) => post(`/projects/${projectId}/sandboxes/${id}/start`),
   stopSandbox: (projectId, id) => post(`/projects/${projectId}/sandboxes/${id}/stop`),
   resetSandbox: (projectId, id) => post(`/projects/${projectId}/sandboxes/${id}/reset`),
+  revokeSandboxEgress: (projectId, id) => request(`/projects/${projectId}/sandboxes/${id}/egress/revoke`, {
+    method: 'POST', timeoutMs: 85000,
+  }),
   snapshotSandbox: (projectId, id, body) => post(`/projects/${projectId}/sandboxes/${id}/snapshots`, body),
   listFiles: (projectId, id, path) => get(`/projects/${projectId}/sandboxes/${id}/files?path=${encodeURIComponent(path || '/home/vvp')}`),
   readFile: (projectId, id, path) => get(`/projects/${projectId}/sandboxes/${id}/files/content?path=${encodeURIComponent(path)}`),

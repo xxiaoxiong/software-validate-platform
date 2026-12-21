@@ -9,7 +9,7 @@ import time
 import httpx
 
 from guest_profile import wait_job
-from managed_deployment import API, EVIDENCE, NODE, ROOT, STAGE, post
+from managed_deployment import API, EVIDENCE, NODE, ROOT, STAGE, create_assets, post
 
 sys.path.insert(0, str(ROOT / "scripts/p8"))
 from at14_clean_guest_deploy import Guest  # noqa: E402
@@ -48,9 +48,7 @@ def main():
     assert docker("inspect", NODE, "--format", '{{index .Config.Labels "vvp.owner"}}') == "vvp-v2-recovery"
     os.environ["VVP_BACKEND_CONTAINER"] = "vvpv2recovery-backend-1"
     os.environ["VVP_NODE_CONTAINER"] = NODE
-    key = json.loads(STAGE.read_text(encoding="utf8"))["admin"]
-    binding = json.loads((EVIDENCE / "transfer-resource-peaks/binding.json").read_text(encoding="utf8"))
-    scope = f"projects/{binding['project_id']}/"
+    settings = json.loads(STAGE.read_text(encoding="utf8"))
     result = {"tests": {}, "cleanup_jobs": []}
     service = docker("run", "-d", "--rm", "--name", SERVICE, "--label", "vvp.owner=vvp-v2-recovery",
                      "--network", NETWORK, "--read-only", "--cap-drop=ALL", "--mount",
@@ -65,41 +63,48 @@ def main():
             assert docker("exec", NODE, "python3", "-c", command) == "200"
         result["both_fixture_ports_live_from_node"] = True
         with httpx.Client(base_url=API, timeout=45, trust_env=False) as client:
-            session = post(client, "auth/login", username="admin", password=key)
+            session = post(client, "auth/login", username="admin", password=settings["admin"])
             client.headers["Authorization"] = "Bearer " + session["access_token"]
-            images = client.get(scope + "os-images").raise_for_status().json()
-            image = next(row for row in images if row["name"] == "ubuntu-22.04-amd64" and row["verified"])
-            rules = [{"cidr": f"{address}/32", "ports": [18080]}]
-            for mode, config in (("isolated", []), ("allowlist", rules)):
-                created = make_guest(client, scope, image["id"], mode, config)
-                path = f"{scope}sandboxes/{created['sandbox']['id']}"
-                try:
-                    assert wait_job(client, created["job_id"])["status"] == "SUCCEEDED"
-                    box = client.get(path).raise_for_status().json()
-                    assert box["network_config"]["mode"] == mode
-                    allowed = check_guest(box, address, 18080)
-                    other = check_guest(box, address, 18081)
-                    assert (allowed["http_status"] == 200) == (mode == "allowlist")
-                    assert other["http_status"] is None
-                    result["tests"][mode] = {"sandbox": box["id"], "primary_port": allowed, "alternate_port": other}
-                    if mode == "allowlist":
-                        for action in ("stop", "start"):
-                            lifecycle = post(client, f"{path}/{action}")
-                            assert wait_job(client, lifecycle["job_id"])["status"] == "SUCCEEDED"
+            scope, template, _, _, _, probe = create_assets(client, settings)
+            result.update(project=scope, image_probe=probe)
+            try:
+                images = client.get(scope + "sandbox-templates").raise_for_status().json()
+                image_id = next(row["os_image_id"] for row in images if row["id"] == template)
+                rules = [{"cidr": f"{address}/32", "ports": [18080]}]
+                for mode, config in (("isolated", []), ("allowlist", rules)):
+                    created = make_guest(client, scope, image_id, mode, config)
+                    path = f"{scope}sandboxes/{created['sandbox']['id']}"
+                    try:
+                        assert wait_job(client, created["job_id"])["status"] == "SUCCEEDED"
                         box = client.get(path).raise_for_status().json()
-                        recovered = check_guest(box, address, 18080)
-                        denied = check_guest(box, address, 18081)
-                        assert recovered["http_status"] == 200 and denied["http_status"] is None
-                        result["tests"]["after_restart"] = {"allowed": recovered, "denied": denied}
-                finally:
-                    job = client.delete(path).raise_for_status().json()["job_id"]
-                    assert wait_job(client, job)["status"] == "SUCCEEDED"
-                    assert client.get(path).raise_for_status().json()["cleanup_status"] == "DONE"
-                    result["cleanup_jobs"].append(job)
+                        assert box["network_config"]["mode"] == mode
+                        allowed = check_guest(box, address, 18080)
+                        other = check_guest(box, address, 18081)
+                        assert (allowed["http_status"] == 200) == (mode == "allowlist")
+                        assert other["http_status"] is None
+                        result["tests"][mode] = {"sandbox": box["id"], "primary_port": allowed, "alternate_port": other}
+                        if mode == "allowlist":
+                            for action in ("stop", "start"):
+                                lifecycle = post(client, f"{path}/{action}")
+                                assert wait_job(client, lifecycle["job_id"])["status"] == "SUCCEEDED"
+                            box = client.get(path).raise_for_status().json()
+                            recovered = check_guest(box, address, 18080)
+                            denied = check_guest(box, address, 18081)
+                            assert recovered["http_status"] == 200 and denied["http_status"] is None
+                            result["tests"]["after_restart"] = {"allowed": recovered, "denied": denied}
+                    finally:
+                        job = client.delete(path).raise_for_status().json()["job_id"]
+                        assert wait_job(client, job)["status"] == "SUCCEEDED"
+                        assert client.get(path).raise_for_status().json()["cleanup_status"] == "DONE"
+                        result["cleanup_jobs"].append(job)
+            finally:
+                result["project_archived"] = client.patch(scope.rstrip("/"), json={"archived": True}).raise_for_status().json()["archived"]
     finally:
         assert docker("inspect", service, "--format", '{{index .Config.Labels "vvp.owner"}}') == "vvp-v2-recovery"
         docker("stop", service)
-    (EVIDENCE / "guest-egress-matrix.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf8")
+    output = EVIDENCE / os.environ.get("VVP_EGRESS_EVIDENCE", "guest-egress-matrix.json")
+    assert output.resolve().parent == EVIDENCE.resolve()
+    (output).write_text(json.dumps({"status": "PASS", **result}, indent=2) + "\n", encoding="utf8")
     print("Default denial, exact endpoint allowlist, wrong-port denial, and policy after Guest restart verified")
 
 

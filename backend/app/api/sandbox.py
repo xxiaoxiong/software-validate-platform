@@ -46,6 +46,7 @@ from app.models import (
     ValidationTask,
     utcnow,
 )
+from app.sandbox.agent_client import HostAgentClient
 from app.sandbox.guest import GUEST_TEXT_LIMIT, check_guest_path, guest_directory_breadcrumbs
 from app.sandbox.offline_packages import OfflinePackageProfile, bind_offline_packages
 from app.sandbox.provisioning import SystemProfile
@@ -587,6 +588,36 @@ def stop_sandbox_endpoint(project_id: int, sandbox_id: int, user: CurrentUser, s
 def reset_sandbox_endpoint(project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
     return _queue_lifecycle_action(session, project_id, sandbox_id, user, "sandbox.reset", 600)
+
+
+@router.post("/projects/{project_id}/sandboxes/{sandbox_id}/egress/revoke")
+def revoke_sandbox_egress(project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    sandbox = session.scalar(select(Sandbox).where(Sandbox.project_id == project_id, Sandbox.id == sandbox_id).with_for_update())
+    if sandbox is None:
+        raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+    require_sandbox_open(sandbox)
+    if sandbox.backend != "kvm" or sandbox.state not in {"RUNNING", "STOPPED"}:
+        raise ApiError("INVALID_STATE", "撤销出站放行需要已创建的 KVM 沙箱", status_code=409)
+    if active := _active_lifecycle_job(session, project_id, sandbox_id):
+        raise ApiError("SANDBOX_OPERATION_ACTIVE", "请等待当前沙箱操作结束后重试", status_code=409,
+                       details={"job_id": active.id})
+    node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
+    if node is None or not sandbox.domain_name:
+        raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
+    identity = f"sbx-{sandbox.id}"
+    receipt = HostAgentClient(node).revoke_domain_egress(sandbox.domain_name, identity)
+    if receipt.get("mode") != "isolated" or receipt.get("sandbox_id") != identity or receipt.get("name") != sandbox.domain_name:
+        raise ApiError("ISOLATION_UNCONFIRMED", "执行节点未确认该沙箱已应用默认隔离", status_code=502)
+    current = dict(sandbox.network_config or {})
+    new = {**current, "mode": "isolated", "allowlist": []}
+    new.pop("egress", None)
+    if current != new:
+        sandbox.network_config = new
+        record_audit(session, action="sandbox.egress_revoke", user=user, project_id=project_id,
+                     object_type="sandbox", object_id=sandbox_id, detail={"previous": current, "mode": "isolated"})
+    session.commit()
+    return {"network_config": new}
 
 
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/snapshots")

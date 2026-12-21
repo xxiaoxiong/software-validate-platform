@@ -31,6 +31,7 @@
 - Chrome 在不同 KVM Guest 对原生和 Docker 离线样例完成实机部署、应用验证、固定清单签验和报告下载。两份报告为 `PASS_IN_SCOPE`。同一原生部署的三个版次依次保留实际预览失败、只完成一项必测、完整签验，历史摘要逐一核对。另一原生样例失败后用相同制品的新配方重新部署，保留先前失败版本。[测试证据](TEST_EVIDENCE.md)
 - 验收可关联同项目制品。Chrome 从实际 Guest 取证，上传并关联截图，签验后重新下载核对摘要。报告和审计保留证据引用、操作者与选测跳过原因。第四版归档通过 Chrome A4 打印检查，前三版摘要保持。[签验实测](../../artifacts/v2/test-evidence/browser-acceptance-evidence.json) · [四版归档与打印](../../artifacts/v2/test-evidence/browser-acceptance-archive/result.json)
 - 同一次 KVM 部署归档 22 版报告并实测组合筛选、切换版本和分页回退。首版 HTML 在后续归档完成后仍匹配原摘要。常见问题可打开报告所关联的固定历史尝试。[报告和知识实测](../../artifacts/v2/test-evidence/browser-product-history.json)
+- KVM 执行节点以单次事务更新沙箱网络策略。真实 DNS 改址未扩大放行范围，Chrome 撤销后已有连接的请求与回包以及新连接都阻断。SSH、独立源应用预览和重启后隔离均通过实测。[网络实测](../../artifacts/v2/test-evidence/browser-egress-revocation.json) · [规则事务](https://man7.org/linux/man-pages/man8/iptables-restore.8.html) · [连接方向](https://man7.org/linux/man-pages/man8/iptables-extensions.8.html)
 - 独立空项目在正常界面完成节点、镜像、模板、环境快照、产品资产、原生部署和报告。服务端核对最终任务仍引用了界面创建的同组资产。工程样例三版报告、操作录像和摘要保存在项目目录。[完整记录](../../artifacts/v2/test-evidence/browser-empty-native-delivery.json) · [样例报告](../../artifacts/v2/test-evidence/browser-empty-delivery-reports/report-3-v3.html)
 - 1 GiB、5 GiB 实测浏览器断点续传、流式下载和 Guest SFTP 往返。SHA-256 一致，四阶段记录内存、缓存和磁盘峰值，浏览器取消和重试通过。并发 1、2、4 的 KVM 沙箱均实际启动并清理，节点按 8 vCPU 配额拒绝超额请求。[测试证据](TEST_EVIDENCE.md)
 - Guest 文件页实测 Chrome 直传 1 GiB，刷新后按已获确认分片续传，不产生项目制品。实际 Guest 收据与分段下载摘要一致。下载在同一页面以 206 续接，源文件发生变化时返回 412。Guest 已清理。[直传与续接实测](../../artifacts/v2/test-evidence/browser-guest-download-resume.json)
@@ -55,7 +56,7 @@
 
 ## 启动及回退
 
-当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`，前端由现有网关提供。升级前已校验 PostgreSQL 自定义格式备份，升级后控制面和 Worker 健康，网关已提供新前端。当前迁移头为 `e1b72af937c4`。[本机工作台](http://127.0.0.1:8088/) · [本机迁移](../../artifacts/v2/test-evidence/guest-transfers-local-head.log)
+当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`。最新出站撤销版本已更新网关静态资源、后端、Worker 和专用执行节点，复核了本机管理员登录。数据库迁移头为 `e1b72af937c4`，升级前已校验 PostgreSQL 自定义格式备份。[本机工作台](http://127.0.0.1:8088/) · [本机迁移](../../artifacts/v2/test-evidence/revocable-egress-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
 
 回退须保留数据库和制品一致备份。原前端入口副本保存在 artifacts/v2/frontend-v1-index.html，本机旧镜像标签为 vvp/platform-backend:v1-local-restore。独立 Compose 栈已验证从 V1 迁移头 `d4e6f8a1b2c3` 升级到 V2 `b709a64fd812`，恢复升级前数据库快照并回退旧镜像。先在隔离库验证数据和制品恢复，再安排目标环境回退。[演练结果](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json)
 
