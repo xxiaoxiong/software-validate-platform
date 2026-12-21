@@ -4,6 +4,7 @@ import secrets
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,6 +25,7 @@ class Settings(BaseSettings):
     # 本地制品存储
     storage_root: str = "var/storage"
     max_upload_bytes: int = 20 * 1024**3
+    project_upload_pending_bytes: int = Field(default=0, ge=0)  # 0 disables the project limit.
     chunk_size: int = 8 * 1024 * 1024
     upload_session_ttl_seconds: int = 24 * 3600
     # 磁盘告警阈值：剩余空间低于该值（字节）时 /metrics 输出 low_space=1 并写告警日志

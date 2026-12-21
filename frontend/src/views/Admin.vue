@@ -59,6 +59,7 @@ const sections = [
 const settingsGroups = [
   { id: 'storage', title: '制品与存储', fields: [
     ['max_upload_bytes', '单文件上传上限', 'bytes'], ['chunk_size', '分片大小', 'bytes'],
+    ['project_upload_pending_bytes', '项目上传暂存配额', 'optional-bytes'],
     ['upload_session_ttl_seconds', '上传会话有效期', 'seconds'], ['disk_alert_free_bytes', '磁盘剩余空间告警阈值', 'bytes'],
   ] },
   { id: 'execution', title: '任务与执行节点', fields: [
@@ -207,7 +208,8 @@ async function refreshSettings() {
 }
 
 function settingValue(value, unit) {
-  if (unit !== 'bytes') return value + { seconds: ' 秒', times: ' 次', characters: ' 个字符' }[unit]
+  if (unit === 'optional-bytes' && !value) return '未启用'
+  if (!['bytes', 'optional-bytes'].includes(unit)) return value + { seconds: ' 秒', times: ' 次', characters: ' 个字符' }[unit]
   const [scale, suffix] = [[1024 ** 3, 'GiB'], [1024 ** 2, 'MiB'], [1024, 'KiB'], [1, 'B']]
     .find(([factor]) => value >= factor) || [1, 'B']
   return `${new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(value / scale)} ${suffix}`

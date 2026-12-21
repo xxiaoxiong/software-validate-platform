@@ -11,6 +11,8 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 
 from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
@@ -18,11 +20,11 @@ from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
 from app.execution.checks import CHECK_TYPES, validate_check_definition
 from app.execution.recipe_inputs import recipe_asset_entries, recipe_step_credentials
-from app.models import Artifact, DeploymentRecipe, Product, ProductVersion, utcnow
+from app.models import Artifact, DeploymentRecipe, Product, ProductVersion, UploadSession, User, utcnow
 from app.product.analysis import analyze_file, normalize_arch
 from app.product.history import product_version_summaries, version_history
 from app.storage.local import storage
-from app.storage.uploads import find_upload, prepare_upload, remove_staging, upload_status
+from app.storage.uploads import find_upload, prepare_upload, remove_staging, upload_status, upload_storage_write
 
 router = APIRouter(tags=["products"])
 logger = logging.getLogger(__name__)
@@ -236,36 +238,64 @@ async def upload_chunk(
     user: CurrentUser,
     session: DbSession,
 ) -> dict:
-    ensure_project_access(session, user, project_id, "engineer")
-    upload = find_upload(session, project_id, user.id, session_id, lock=True)
-    if upload.state != "UPLOADING":
-        raise ApiError("INVALID_STATE", f"上传会话状态 {upload.state} 不允许写入", status_code=409)
-    max_index = (upload.size_bytes + upload.chunk_size - 1) // upload.chunk_size - 1
-    if index < 0 or index > max_index:
-        raise ApiError("INVALID_CHUNK", f"分片序号越界（0..{max_index}）", status_code=400)
-    expected = min(upload.chunk_size, upload.size_bytes - index * upload.chunk_size)
+    owner_id = user.id
+    expected = await run_in_threadpool(_read_chunk_size, session, user, project_id, session_id, index)
     data = bytearray()
-    async for block in request.stream():
-        if len(data) + len(block) > expected:
-            raise ApiError("INVALID_CHUNK", "分片长度超过声明大小", status_code=400)
-        data.extend(block)
+    try:
+        async for block in request.stream():
+            if len(data) + len(block) > expected:
+                raise ApiError("INVALID_CHUNK", "分片长度超过声明大小", status_code=400)
+            data.extend(block)
+    except ClientDisconnect as failure:
+        raise ApiError("UPLOAD_DISCONNECTED", "连接已中断，当前分片可重试", status_code=400) from failure
     if len(data) != expected:
         raise ApiError(
             "INVALID_CHUNK",
             f"分片长度不符：期望 {expected} 字节，实际 {len(data)}",
             status_code=400,
         )
+    return await run_in_threadpool(_store_chunk, session, owner_id, project_id, session_id, index, data)
+
+
+def _chunk_size(upload: UploadSession, index: int) -> int:
+    if upload.state != "UPLOADING":
+        raise ApiError("INVALID_STATE", f"上传会话状态 {upload.state} 不允许写入", status_code=409)
+    max_index = (upload.size_bytes + upload.chunk_size - 1) // upload.chunk_size - 1
+    if index < 0 or index > max_index:
+        raise ApiError("INVALID_CHUNK", f"分片序号越界（0..{max_index}）", status_code=400)
+    return min(upload.chunk_size, upload.size_bytes - index * upload.chunk_size)
+
+
+def _read_chunk_size(session: DbSession, owner: User, project_id: int, session_id: str, index: int) -> int:
+    ensure_project_access(session, owner, project_id, "engineer")
+    size = _chunk_size(find_upload(session, project_id, owner.id, session_id), index)
+    session.commit()  # Release the connection while the request body is still arriving.
+    return size
+
+
+def _store_chunk(session: DbSession, owner_id: int, project_id: int, session_id: str, index: int, data: bytearray) -> dict:
+    owner = session.get(User, owner_id, populate_existing=True)
+    if owner is None or not owner.is_active:
+        raise ApiError("UNAUTHORIZED", "账号不存在或已禁用", status_code=401)
+    ensure_project_access(session, owner, project_id, "engineer")
+    upload = find_upload(session, project_id, owner_id, session_id, lock=True)
+    _chunk_size(upload, index)
+    chunks = set(upload.received_chunks or [])
+    offset = index * upload.chunk_size
     try:
-        storage.append_chunk(upload.temp_path, index * upload.chunk_size, data)
+        if index in chunks:
+            if not storage.chunk_matches(upload.temp_path, offset, data):
+                raise ApiError("CHUNK_CONFLICT", "已接收的分片内容与重试请求不同", status_code=409)
+        else:
+            with upload_storage_write():
+                storage.append_chunk(upload.temp_path, offset, data)
     except FileNotFoundError as failure:
         raise ApiError("UPLOAD_DATA_LOST", "上传暂存文件缺失，请重新上传", status_code=409) from failure
-    chunks = sorted(set(list(upload.received_chunks or []) + [index]))
-    upload.received_chunks = chunks
-    upload.received_bytes = sum(
-        min(upload.chunk_size, upload.size_bytes - i * upload.chunk_size) for i in chunks
-    )
+    if index not in chunks:
+        upload.received_chunks = sorted(chunks | {index})
+        upload.received_bytes += len(data)
     session.commit()
-    return {"index": index, "received_chunks": chunks, "received_bytes": upload.received_bytes}
+    return {"index": index, "received_chunks": upload.received_chunks, "received_bytes": upload.received_bytes}
 
 
 @router.get("/projects/{project_id}/artifacts/upload-sessions/{session_id}")
@@ -312,13 +342,16 @@ def complete_upload(
     if payload.sha256 and upload.sha256_declared and payload.sha256.lower() != upload.sha256_declared:
         raise ApiError("CHECKSUM_MISMATCH", "完成请求中的 SHA-256 与创建会话时声明不同", status_code=422)
     try:
+        if storage.object_path(upload.temp_path).stat().st_size != upload.size_bytes:
+            raise ApiError("UPLOAD_DATA_LOST", "上传暂存文件长度与声明不符，请重新上传", status_code=409)
         actual_sha = storage.hash_file(upload.temp_path)
     except FileNotFoundError as exc:
         raise ApiError("UPLOAD_DATA_LOST", "上传暂存文件缺失，请重新上传", status_code=409) from exc
     declared = upload.sha256_declared or payload.sha256
     if declared and declared.lower() != actual_sha:
-        storage.delete(upload.temp_path)
         upload.state = "ABORTED"
+        session.commit()
+        remove_staging(upload)
         session.commit()
         raise ApiError("CHECKSUM_MISMATCH", "SHA-256 校验失败，已丢弃上传内容", status_code=422)
 
@@ -337,7 +370,8 @@ def complete_upload(
 
     target_rel = storage.artifact_relative(project_id, upload.filename, upload_id=upload.id)
     analysis = analyze_file(str(storage.object_path(upload.temp_path)), kind, upload.filename)
-    storage.link_upload(upload.temp_path, target_rel)
+    with upload_storage_write():
+        storage.link_upload(upload.temp_path, target_rel)
     artifact = Artifact(
         project_id=project_id,
         product_version_id=payload.product_version_id,

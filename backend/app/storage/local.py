@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO
 
@@ -61,6 +62,11 @@ class LocalStorage:
             os.fsync(fh.fileno())
         return os.path.getsize(path)
 
+    def chunk_matches(self, relative: str, offset: int, data: bytes) -> bool:
+        with self._resolve(relative).open("rb") as stream:
+            stream.seek(offset)
+            return stream.read(len(data)) == data
+
     def hash_file(self, relative: str) -> str:
         path = self._resolve(relative)
         h = hashlib.sha256()
@@ -80,6 +86,13 @@ class LocalStorage:
         except FileExistsError:
             if not dst.samefile(src):
                 raise
+
+    def discard_upload_link(self, temp_relative: str, target_relative: str) -> None:
+        src = self._resolve(temp_relative)
+        dst = self._resolve(target_relative)
+        with suppress(FileNotFoundError):
+            if dst.samefile(src):
+                dst.unlink()
 
     def artifact_relative(self, project_id: int, filename: str, *, upload_id: str) -> str:
         return f"artifacts/p{project_id}/{uuid.UUID(upload_id).hex}-{safe_filename(filename)}"

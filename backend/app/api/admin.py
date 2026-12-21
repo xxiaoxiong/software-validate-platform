@@ -382,6 +382,7 @@ def platform_settings(user: CurrentUser) -> dict:
     return {
         "storage": {
             "max_upload_bytes": settings.max_upload_bytes,
+            "project_upload_pending_bytes": settings.project_upload_pending_bytes,
             "chunk_size": settings.chunk_size,
             "upload_session_ttl_seconds": settings.upload_session_ttl_seconds,
             "disk_alert_free_bytes": settings.disk_alert_free_bytes,

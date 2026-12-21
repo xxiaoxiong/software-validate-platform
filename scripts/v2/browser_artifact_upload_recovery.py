@@ -75,10 +75,10 @@ with SessionLocal() as session:
     return json.loads(result.stdout)
 
 
-def complete_retry(page, pane, digest, session=None):
+def complete_retry(page, pane, digest, session=None, button="重试上传"):
     pattern = re.compile(r"/upload-sessions/([^/]+)/complete$")
     with page.expect_response(lambda res: pattern.search(res.url) and (not session or session in res.url), timeout=90_000) as complete:
-        pane.get_by_role("button", name="重试上传", exact=True).click()
+        pane.get_by_role("button", name=button, exact=True).click()
     assert complete.value.status == 201, complete.value.json()
     asset = complete.value.json()
     assert asset["sha256"] == digest and asset["size_bytes"] == ARCHIVE.stat().st_size
@@ -125,11 +125,16 @@ def verify(client, settings, evidence):
             first, fault, acknowledged = interrupted(page, pane, 1, status)
             assert 0 < acknowledged < ARCHIVE.stat().st_size
             page.unroute(fault)
+            page.reload()
+            pane.get_by_label("选择制品文件", exact=True).set_input_files(ARCHIVE)
+            bind(versions[0])
             requests = []
             page.on("request", lambda req: requests.append(req.url) if CHUNK.search(req.url) else None)
-            same, asset = complete_retry(page, pane, digest, first)
+            same, asset = complete_retry(page, pane, digest, first, button="上传")
             assert same == first and requests and all(CHUNK.search(url).group(2) != "0" for url in requests)
+            assert observed_sessions == {first}
             evidence["real_chunk_retry"] = {"file_sha256": digest, "initial_session": first, "resumed_session": same, "artifact": asset,
+                                             "page_reloaded_and_file_reselected": True,
                                              "acknowledged_bytes": acknowledged, "missing_chunks": len(requests)}
 
             pane.get_by_label("选择制品文件", exact=True).set_input_files(ARCHIVE)

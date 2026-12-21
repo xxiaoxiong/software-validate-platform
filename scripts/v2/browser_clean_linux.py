@@ -95,6 +95,9 @@ def main():
             settings = loaded.value.json()
             assert settings["storage"]["disk_alert_free_bytes"] == 5 * 1024**3
             expect(page.get_by_role("region", name="制品与存储")).to_contain_text("5 GiB")
+            if os.environ.get("AT14_UPLOAD_RELIABILITY") == "1":
+                assert settings["storage"]["project_upload_pending_bytes"] == 0
+                expect(page.get_by_role("region", name="制品与存储")).to_contain_text("项目上传暂存配额")
             no_overflow(page)
             result["packaged_storage_settings"] = settings["storage"]
             checks["packaged_platform_settings_show_effective_config"] = True
