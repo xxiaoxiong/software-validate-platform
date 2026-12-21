@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import SessionLocal
 from app.errors import ApiError
-from app.execution.adapters import StepFailure, StepResult, adapter_for, ensure_offline_network
+from app.execution.adapters import StepFailure, StepResult, adapter_for, ensure_diagnostic_scope, ensure_offline_network
 from app.execution.checks import collect_key_facts, compare_drift, run_checks
 from app.execution.live_output import LiveDeploymentOutput, redact_log
 from app.execution.recipe_inputs import resolve_recipe_assets, resolve_recipe_credentials
@@ -158,6 +158,7 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         if sandbox.state != "RUNNING":
             raise ApiError("SANDBOX_NOT_RUNNING", f"沙箱状态 {sandbox.state} 不可部署", status_code=409)
         diagnostic_mode = bool((run.result or {}).get("diagnostic_mode"))
+        ensure_diagnostic_scope(sandbox, diagnostic_mode)
         if run.state != "QUEUED":
             raise ApiError("REPLAY_DENIED", "部署已经开始或结束，禁止重放", status_code=409)
         assets = resolve_recipe_assets(recipe.spec or {})

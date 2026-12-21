@@ -23,6 +23,11 @@ def ensure_offline_network(sandbox: Sandbox, recipe: DeploymentRecipe) -> None:
         raise ApiError("OFFLINE_NETWORK_REQUIRED", "离线配方需要隔离网络模式的 Guest", status_code=409)
 
 
+def ensure_diagnostic_scope(sandbox: Sandbox, diagnostic_mode: bool) -> None:
+    if sandbox.backend == "tcg" and not diagnostic_mode:
+        raise ApiError("TCG_DIAGNOSTIC_REQUIRED", "TCG 沙箱只允许明确选择诊断运行", status_code=409)
+
+
 @dataclass
 class StepResult:
     name: str

@@ -14,6 +14,7 @@ import ReproductionControls from '../components/domain/ReproductionControls.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import { artifactArchitectures, errorMessage, formatTime, jobLabel } from '../app/presentation'
 import { validationContext } from '../app/validation-context'
+import { confirmAction } from '../app/confirm'
 
 const props = defineProps({ projectId: Number, user: Object, projectRole: String })
 const route = useRoute()
@@ -91,7 +92,6 @@ const confirmNote = ref('')
 const sandbox = ref(null)
 const deployRun = ref(null)
 const reportInfo = ref(null)
-const diagnosticOk = ref(false)
 
 
 const publishedContracts = computed(() => contracts.value.filter((c) => c.state === 'published'))
@@ -125,9 +125,25 @@ const templateImage = computed(() => {
   return images.value.find((i) => i.id === selectedTemplate.value.os_image_id) || null
 })
 const repro = computed(() => (sandbox.value && sandbox.value.detail && sandbox.value.detail.reproduction) || null)
-const diagnosticRequired = computed(() => sandbox.value?.repro_status !== 'VERIFIED' ||
-  Boolean(plan.value?.plan?.blocking_reasons?.length) ||
-  !['PASS', 'PASS_WITH_RISK'].includes(compatRun.value?.summary?.conclusion))
+const canDeploy = computed(() => ['delivery', 'engineer', 'admin'].includes(props.user?.role) &&
+  ['delivery', 'engineer', 'admin'].includes(props.projectRole) &&
+  (sandbox.value?.backend !== 'tcg' || props.user?.role === 'admin'))
+const formalBlockers = computed(() => {
+  if (!sandbox.value) return []
+  const reasons = []
+  if (sandbox.value.backend === 'tcg') reasons.push({ message: 'TCG 只支持隔离功能诊断。' })
+  if (plan.value?.state !== 'CONFIRMED') reasons.push({ message: '请核对并确认当前复现计划。', step: 4, action: '查看计划' })
+  if ((plan.value?.plan?.blocking_reasons || []).length || !['PASS', 'PASS_WITH_RISK'].includes(compatRun.value?.summary?.conclusion)) {
+    reasons.push({ message: '关键预检项仍有阻断或未知证据。', step: 3, action: '查看预检' })
+  }
+  if (!['VERIFIED', 'DEGRADED'].includes(sandbox.value.repro_status) || !sandbox.value.detail?.guest_snapshot_id) {
+    reasons.push({ message: '当前沙箱缺少可用于正式部署的 Guest 实测结论。', step: 5, action: '查看实测' })
+  }
+  if (!recipes.value.find(recipe => recipe.id === Number(sel.value.recipeId))?.spec?.checks?.length) {
+    reasons.push({ message: '所选配方需要登记自动检查。', step: 2, action: '查看配方' })
+  }
+  return reasons
+})
 const latestCheckRun = computed(() => {
   if (!deployRun.value || !deployRun.value.check_runs || !deployRun.value.check_runs.length) return null
   return deployRun.value.check_runs[0]
@@ -232,7 +248,6 @@ function clearDerived(stage = 'analysis') {
   sandbox.value = null
   deployRun.value = null
   reportInfo.value = null
-  diagnosticOk.value = false
   job.value = null
   persist()
 }
@@ -581,8 +596,8 @@ async function createSandbox() {
   }
 }
 
-async function createDeployment() {
-  if (busy.value || pendingOperation.value) return
+async function createDeployment(diagnostic = false) {
+  if (busy.value || pendingOperation.value || !canDeploy.value || deployRun.value) return
   error.value = ''
   notice.value = ''
   if (!sandbox.value || sandbox.value.state !== 'RUNNING') {
@@ -593,8 +608,15 @@ async function createDeployment() {
     error.value = '缺少制品或部署配方，无法部署'
     return
   }
-  if (diagnosticRequired.value && !diagnosticOk.value) {
-    error.value = '当前证据仅支持诊断运行，请确认诊断范围后执行。'
+  if (diagnostic) {
+    const guestId = sandbox.value.id
+    const currentAttempt = attempt.value?.id
+    const accepted = await confirmAction('本次运行仅验证沙箱内的实际部署和功能检查。报告将保留诊断范围，无法提交正式签验。', {
+      title: '确认诊断运行', confirmLabel: '确认并运行',
+    })
+    if (!accepted || sandbox.value?.id !== guestId || attempt.value?.id !== currentAttempt || busy.value || pendingOperation.value || deployRun.value) return
+  } else if (formalBlockers.value.length) {
+    error.value = '请先处理正式部署的阻断项。'
     return
   }
   busy.value = '正在执行部署（步骤在 Guest 内真实执行）…'
@@ -606,7 +628,7 @@ async function createDeployment() {
       recipe_id: Number(sel.value.recipeId),
       plan_id: plan.value ? plan.value.id : undefined,
       contract_version_id: sel.value.contractId ? Number(sel.value.contractId) : undefined,
-      diagnostic_mode: diagnosticRequired.value
+      diagnostic_mode: diagnostic
     }
     const data = await api.createDeployment(props.projectId, body)
     deployRun.value = data.deployment_run
@@ -1090,13 +1112,27 @@ onMounted(async () => {
     <div v-if="activeStep === 6" class="card">
       <h3>6. 执行部署</h3>
       <p class="muted">部署按配方在实际 Guest 内执行。步骤结束后可查看其脱敏输出。</p>
-      <div class="row">
-        <span v-if="sandbox">沙箱 #{{ sandbox.id }} · {{ sandbox.state }} · 门禁 {{ sandbox.repro_status }}</span>
-        <label class="row" v-if="sandbox && diagnosticRequired">
-          <input v-model="diagnosticOk" type="checkbox" />
-          <span class="muted">我确认以诊断模式执行（该结论不可作为目标环境合格依据）</span>
-        </label>
-        <button class="primary" :disabled="!!busy || !sandbox || sandbox.state !== 'RUNNING'" @click="createDeployment">执行部署</button>
+      <div v-if="sandbox" class="row">
+        <span>沙箱 #{{ sandbox.id }}</span><StatusBadge :status="sandbox.state" /><StatusBadge :status="sandbox.repro_status" />
+      </div>
+      <div v-if="!deployRun && sandbox" class="deployment-mode">
+        <p v-if="sandbox.state !== 'RUNNING'" class="muted">沙箱运行后可提交部署。</p>
+        <template v-else-if="formalBlockers.length">
+          <section class="surface" aria-labelledby="formal-blockers-title">
+            <header class="section-heading"><h4 id="formal-blockers-title">正式部署受限</h4></header>
+            <ul class="evidence-list">
+              <li v-for="reason in formalBlockers" :key="reason.message">{{ reason.message }}
+                <button v-if="reason.step" type="button" class="text-button" @click="go(reason.step)">{{ reason.action }}</button>
+              </li>
+            </ul>
+          </section>
+          <button v-if="canDeploy" type="button" :disabled="Boolean(busy || pendingOperation)" @click="createDeployment(true)">仅运行诊断</button>
+        </template>
+        <template v-else>
+          <p v-if="sandbox.repro_status === 'DEGRADED'" class="muted">已记录复现差异。正式部署开始前会再次核对 Guest，报告将保留差异证据。</p>
+          <button v-if="canDeploy" type="button" class="primary" :disabled="Boolean(busy || pendingOperation)" @click="createDeployment(false)">执行部署</button>
+        </template>
+        <p v-if="!canDeploy" class="muted">当前账号没有本次部署权限。</p>
       </div>
       <div v-if="deployRun">
         <p style="margin-top: 12px">
@@ -1173,3 +1209,9 @@ onMounted(async () => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.deployment-mode { display: grid; gap: var(--space-3); margin-block: var(--space-3); }
+.deployment-mode > button { justify-self: start; }
+.deployment-mode .evidence-list .text-button { margin-inline-start: var(--space-2); }
+</style>

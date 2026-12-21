@@ -50,9 +50,15 @@ def error(response, code):
     assert status == 409 and response.json()["error_code"] == code, detail[:350]
 
 
-def verify_report(client, page, scope, guest, revision, owner, binding, controlled, evidence):
-    launched = post(client, scope + "deployment-runs", sandbox_id=guest, plan_id=revision, **owner,
-                    **{key: binding[key] for key in ("artifact_id", "recipe_id", "contract_version_id")})
+def verify_report(client, page, scope, guest, controlled, evidence):
+    page.get_by_role("button", name="下一步：执行部署", exact=True).click(timeout=30_000)
+    expect(page.get_by_text(re.compile("已记录复现差异"))).to_be_visible()
+    expect(page.get_by_role("button", name="仅运行诊断", exact=True)).to_have_count(0)
+    with page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith("/deployment-runs")) as started:
+        page.get_by_role("button", name="执行部署", exact=True).last.click()
+    assert started.value.status == 202, started.value.text()[:300]
+    launched = started.value.json()
+    assert started.value.request.post_data_json["diagnostic_mode"] is False
     run = launched["deployment_run"]["id"]
     job = wait_job(client, launched["job_id"], timeout=240)
     assert job["status"] == "SUCCEEDED", job.get("error")
@@ -184,7 +190,7 @@ def inspect_and_create(client, page, scope, task, owner, plan, primary, second, 
                         snapshot_unchanged=source_digest, actual_swappiness=swappiness["measured"], guest=guest,
                         controlled_difference={"target": controlled["target"], "guest": controlled["guest"], "fidelity": controlled["fidelity"]},
                         unavailable_pair="PLAN_CANDIDATE_UNAVAILABLE", wrong_template="PLAN_TEMPLATE_MISMATCH")
-        verify_report(client, page, scope, guest, revision, owner, binding, controlled, evidence)
+        verify_report(client, page, scope, guest, controlled, evidence)
     finally:
         removed = client.delete(f"{scope}sandboxes/{guest}").raise_for_status().json()
         assert wait_job(client, removed["job_id"], timeout=210)["status"] == "SUCCEEDED"

@@ -104,8 +104,12 @@ try:
                   spec={"observe_seconds":15, "steps": [{"name": "start-arm", "command": cmd}], "checks": [
                       {"type": "systemd", "name": "service", "service": "arm-check.service"},
                       {"type": "http", "name": "http", "url": "http://127.0.0.1:18080/", "status": 200}]})
-    run = post(p+"deployment-runs", sandbox_id=sid, artifact_id=artifact["id"], recipe_id=recipe["id"],
-               plan_id=plan["id"], diagnostic_mode=True)
+    deployment = {"sandbox_id": sid, "artifact_id": artifact["id"], "recipe_id": recipe["id"], "plan_id": plan["id"]}
+    if os.environ.get("REQUIRE_TCG_DIAGNOSTIC") == "1":
+        formal = client.post(p+"deployment-runs", json={**deployment, "diagnostic_mode": False})
+        assert formal.status_code == 409 and formal.json()["error_code"] == "TCG_DIAGNOSTIC_REQUIRED"
+        save("tcg-submission-gate", {"status": formal.status_code, "code": formal.json()["error_code"]})
+    run = post(p+"deployment-runs", **deployment, diagnostic_mode=True)
     wait(run["job_id"])
     detail = client.get(p+f"deployment-runs/{run['deployment_run']['id']}").raise_for_status().json()
     save("deployment", detail)

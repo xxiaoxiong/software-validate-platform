@@ -91,7 +91,7 @@ for f in arm-app.py arm-report.json tcg_api_inner.py; do docker cp "$f" vvp-back
 docker exec arm-lab systemctl is-active vvp-agent
 """, timeout=700)
     save("setup.txt", setup)
-    inner_ids = ""
+    inner_ids = " -e REQUIRE_TCG_DIAGNOSTIC=1" if os.environ.get("VVP_TEST_TCG_DEPLOYMENT_GATE") == "1" else ""
     if browser_mode:
         sys.path.insert(0, str(ROOT / "scripts/v2"))
         from browser_tcg_image import exercise_image_probe
@@ -104,7 +104,7 @@ docker exec arm-lab systemctl is-active vvp-agent
             tunnel = start_tunnel(browser_guest.client.get_transport(), port, "127.0.0.1", 8088)
             image_probe = exercise_image_probe(f"http://127.0.0.1:{port}", admin, agent, arm_hash, EVID)
             save("browser-image-proof.json", image_probe)
-            inner_ids = f" -e PROBED_NODE_ID={image_probe['node']['id']} -e PROBED_IMAGE_ID={image_probe['image']}"
+            inner_ids += f" -e PROBED_NODE_ID={image_probe['node']['id']} -e PROBED_IMAGE_ID={image_probe['image']}"
         finally:
             if tunnel is not None:
                 tunnel.close()

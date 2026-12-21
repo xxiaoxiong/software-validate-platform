@@ -14,7 +14,7 @@ from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access, ensure_project_capability
 from app.errors import ApiError
-from app.execution.adapters import ensure_offline_network
+from app.execution.adapters import ensure_diagnostic_scope, ensure_offline_network
 from app.execution.checks import check_name
 from app.jobs.queue import enqueue
 from app.models import (
@@ -185,6 +185,7 @@ def create_deployment_run(
         if recipe.created_by != user.id:
             raise ApiError("TCG_RECIPE_DENIED", "仅允许管理员执行本人审核登记的配方", status_code=403)
         get_settings().require_tcg_trust(artifact.sha256)
+    ensure_diagnostic_scope(sandbox, payload.diagnostic_mode)
     if artifact.product_version_id != recipe.product_version_id:
         raise ApiError("INVALID_REQUEST", "制品与配方不属于同一产品版本", status_code=400)
     if artifact.deployment_mode and artifact.deployment_mode != recipe.mode:

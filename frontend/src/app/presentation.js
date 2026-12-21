@@ -50,6 +50,7 @@ const sandboxStageLabels = {
 }
 
 export function jobStage(job) {
+  if (job.status === 'SUCCEEDED') return '任务结束'
   return sandboxStageLabels[job.stage] || (finishedJobs.has(job.status) ? '任务结束' : (stageLabels[job.stage] || job.stage || '—'))
 }
 
