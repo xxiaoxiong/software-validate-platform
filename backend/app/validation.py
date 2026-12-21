@@ -78,7 +78,7 @@ def lock_attempt(
     candidate = session.get(ValidationAttempt, attempt_id)
     if candidate is None:
         raise ApiError("NOT_FOUND", "验证尝试不存在", status_code=404)
-    task = session.get(ValidationTask, candidate.task_id, with_for_update=True)
+    task = session.get(ValidationTask, candidate.task_id, with_for_update=True, populate_existing=True)
     if task is None or task.project_id != project_id:
         raise ApiError("NOT_FOUND", "验证尝试不存在", status_code=404)
     attempt = session.get(ValidationAttempt, attempt_id, with_for_update=True, populate_existing=True)

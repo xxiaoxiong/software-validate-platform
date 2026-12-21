@@ -29,9 +29,10 @@ $adminPassword | Set-Content "$lab/admin.password" -Encoding ascii
     "VVP_COMPOSE_PROJECT=$project", 'VVP_API_PORT=18200', 'VVP_PG_PORT=55436',
     "VVP_PG_VOLUME=$project-pgdata", "VVP_STORAGE_VOLUME=$project-tmpfs",
     "VVP_NETWORK_NAME=$project-control", 'VVP_NET_SUBNET=172.29.151.0/24',
-    'VVP_BACKEND_IMAGE=vvp/platform-backend:upload-reliability-candidate',
+    'VVP_BACKEND_IMAGE=vvp/platform-backend:upload-observability-candidate',
     'VVP_MAX_UPLOAD_BYTES=6291456', 'VVP_PROJECT_UPLOAD_PENDING_BYTES=7340032',
-    'VVP_CHUNK_SIZE=1048576', 'VVP_UPLOAD_SESSION_TTL_SECONDS=20', 'VVP_REAP_INTERVAL_SECONDS=2'
+    'VVP_CHUNK_SIZE=1048576', 'VVP_UPLOAD_SESSION_TTL_SECONDS=20', 'VVP_REAP_INTERVAL_SECONDS=2',
+    'VVP_DISK_ALERT_FREE_BYTES=2097152'
 ) | Set-Content $envFile -Encoding ascii
 @'
 volumes:

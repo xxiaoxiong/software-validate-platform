@@ -15,6 +15,7 @@ LAB = ROOT / "artifacts/v2/upload-lab"
 EVIDENCE = ROOT / "artifacts/v2/test-evidence/upload-reliability.json"
 BASE = "http://127.0.0.1:18200/api/v1/"
 BACKEND = "vvpuploadreliability-backend-1"
+HOST = "http://127.0.0.1:18200"
 MIB = 1024**2
 
 
@@ -33,6 +34,11 @@ def check_active_chunks(client, path, indices, bytes_count):
     assert state["received_bytes"] == bytes_count, state
 
 
+def metrics(client):
+    response = client.get(HOST + "/metrics").raise_for_status()
+    return dict(line.rsplit(" ", 1) for line in response.text.splitlines())
+
+
 def check_disconnected_chunk(client, path, payload):
     headers = (f"PUT /api/v1/{path}/chunks/0 HTTP/1.1\r\nHost: 127.0.0.1:18200\r\n"
                f"Authorization: {client.headers['Authorization']}\r\nContent-Length: {len(payload)}\r\n\r\n")
@@ -46,6 +52,9 @@ def check_disconnected_chunk(client, path, payload):
 
 
 def check_space_failure(client, path, payload):
+    before = metrics(client)
+    assert before["vvp_storage_alert_threshold_bytes"] == str(2 * MIB)
+    assert before["vvp_storage_low_space"] == "0"
     code = """
 import json, os
 from pathlib import Path
@@ -61,6 +70,10 @@ print(json.dumps({'mount_bytes': space.f_blocks * space.f_frsize, 'free_bytes': 
 """
     disk = json.loads(run_backend("python", "-c", code))
     try:
+        low = metrics(client)
+        assert low["vvp_storage_low_space"] == "1" and int(low["vvp_storage_volume_free_bytes"]) == disk["free_bytes"]
+        assert metrics(client)["vvp_storage_low_space"] == "1"
+        assert client.get(HOST + "/readyz").raise_for_status().json()["status"] == "ready"
         response = client.put(path + "/chunks/1", content=payload)
         assert_error(response, 507, "UPLOAD_STORAGE_FULL")
         check_active_chunks(client, path, [0], MIB)
@@ -71,6 +84,17 @@ print(json.dumps({'mount_bytes': space.f_blocks * space.f_frsize, 'free_bytes': 
         run_backend("rm", "/var/lib/vvp/storage/upload-reliability-filler")
     retry = client.put(path + "/chunks/1", content=payload).raise_for_status().json()
     assert retry["received_chunks"] == [0, 1] and retry["received_bytes"] == 2 * MIB
+    recovered = metrics(client)
+    assert recovered["vvp_storage_low_space"] == "0"
+    timestamp = "vvp_storage_objects_sample_timestamp_seconds"
+    assert before[timestamp] == low[timestamp] == recovered[timestamp]
+    assert any(key.startswith("vvp_worker_up{") and value == "1" for key, value in recovered.items())
+    logs = subprocess.check_output(["docker", "logs", BACKEND], cwd=ROOT, timeout=20, text=True, stderr=subprocess.STDOUT)
+    warnings = [json.loads(line) for line in logs.splitlines() if '"message": "storage.low_space"' in line]
+    assert len(warnings) == 1 and warnings[0]["free_bytes"] == disk["free_bytes"] and warnings[0]["threshold_bytes"] == 2 * MIB
+    disk["low_space_metrics"] = [int(row["vvp_storage_low_space"]) for row in (before, low, recovered)]
+    disk["object_sample_timestamp_seconds"] = float(before[timestamp])
+    disk["warning_count"] = len(warnings)
     return disk
 
 
@@ -202,6 +226,14 @@ def main():
         with httpx.Client(base_url=BASE, timeout=12, trust_env=False) as client:
             login = client.post("auth/login", json={"username": "admin", "password": password}).raise_for_status().json()
             client.headers["Authorization"] = "Bearer " + login["access_token"]
+            for _ in range(10):
+                observed = metrics(client)
+                if "vvp_storage_objects_sample_timestamp_seconds" in observed:
+                    assert time.time() - float(observed["vvp_storage_objects_sample_timestamp_seconds"]) < 10
+                    break
+                time.sleep(0.2)
+            else:
+                raise TimeoutError("The object storage sample did not complete in the background")
             exercise(client, content, digest, evidence)
         evidence["status"] = "PASS"
     finally:

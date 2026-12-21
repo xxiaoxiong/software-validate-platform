@@ -206,6 +206,17 @@ function snapshotChanged() {
   clearDerived()
 }
 
+async function recoverWorkflowConflict(failure) {
+  if (!['STALE_ATTEMPT', 'STALE_REVISION', 'IDEMPOTENCY_CONFLICT', 'ATTEMPT_RUNNING'].includes(failure.code)) {
+    error.value = failure.message
+    return
+  }
+  pendingOperation.value = null
+  clearDerived()
+  await restore()
+  if (!error.value) notice.value = '任务状态已更新，已载入当前尝试。可从验证任务查看历史运行。'
+}
+
 async function followOperation(data, kind, resourceId, options) {
   pendingOperation.value = { id: data.job_id, kind, resourceId }
   job.value = { id: data.job_id }
@@ -420,7 +431,7 @@ async function runCompatibility() {
     notice.value = `兼容性分析 #${compatRun.value.id} 完成，结论 ${compatRun.value.summary.conclusion}`
     persist()
   } catch (e) {
-    error.value = e.message
+    await recoverWorkflowConflict(e)
   } finally {
     busy.value = ''
   }
@@ -445,7 +456,7 @@ async function makePlan() {
     notice.value = `复现计划 #${plan.value.id} 已生成，路由 ${plan.value.route}`
     persist()
   } catch (e) {
-    error.value = e.message
+    await recoverWorkflowConflict(e)
   } finally {
     busy.value = ''
   }
@@ -467,7 +478,7 @@ async function confirmPlan() {
     notice.value = `计划 #${plan.value.id} 已确认（${plan.value.confirmed_at}）`
     persist()
   } catch (e) {
-    error.value = e.message
+    await recoverWorkflowConflict(e)
   } finally {
     busy.value = ''
   }
@@ -508,7 +519,7 @@ async function createSandbox() {
       notice.value = `沙箱 #${sandbox.value.id} 创建完成，复现门禁 ${sandbox.value.repro_status}`
     }
   } catch (e) {
-    error.value = e.message
+    await recoverWorkflowConflict(e)
   } finally {
     busy.value = ''
   }
@@ -554,7 +565,7 @@ async function createDeployment() {
       notice.value = `部署运行 #${deployRun.value.id} 结束，状态 ${deployRun.value.state}`
     }
   } catch (e) {
-    error.value = e.message
+    await recoverWorkflowConflict(e)
   } finally {
     busy.value = ''
   }

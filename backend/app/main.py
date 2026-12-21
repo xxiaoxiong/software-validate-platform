@@ -6,7 +6,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import func, select, text
@@ -16,7 +16,7 @@ from app.config import get_settings
 from app.db import SessionLocal, engine
 from app.errors import install_error_handlers
 from app.models import ExecutionNode, Job, Sandbox, WorkerHeartbeat, utcnow
-from app.observability import bind_trace, setup_logging
+from app.observability import StorageObjectMetrics, bind_trace, setup_logging
 
 START_TIME = time.time()
 logger = logging.getLogger("app.api")
@@ -41,6 +41,7 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    storage_objects = StorageObjectMetrics()
     settings.validated_secret()
     setup_logging()
     app = FastAPI(
@@ -100,7 +101,7 @@ def create_app() -> FastAPI:
         return {"status": "ready"}
 
     @app.get("/metrics", response_class=PlainTextResponse)
-    def metrics() -> str:
+    def metrics(background_tasks: BackgroundTasks) -> str:
         lines: list[str] = []
         with SessionLocal() as session:
             pool = engine.pool
@@ -157,13 +158,17 @@ def create_app() -> FastAPI:
             lines.append(f"vvp_uptime_seconds {int(time.time() - START_TIME)}")
         settings = get_settings()
         storage_path = settings.storage_path
+        if storage_objects.due():
+            background_tasks.add_task(storage_objects.collect, storage_path)
+        sample = storage_objects.sample
+        if sample is not None:
+            lines.append(f"vvp_storage_objects_bytes {sample[0]}")
+            lines.append(f"vvp_storage_objects_sample_timestamp_seconds {sample[1]:.3f}")
         try:
             usage = shutil.disk_usage(storage_path)
             lines.append(f"vvp_storage_volume_used_bytes {usage.used}")
             lines.append(f"vvp_storage_volume_free_bytes {usage.free}")
             lines.append(f"vvp_storage_volume_total_bytes {usage.total}")
-            size = sum(p.stat().st_size for p in storage_path.rglob("*") if p.is_file())
-            lines.append(f"vvp_storage_objects_bytes {size}")
             low_space = 1 if usage.free < settings.disk_alert_free_bytes else 0
             lines.append(f"vvp_storage_alert_threshold_bytes {settings.disk_alert_free_bytes}")
             lines.append(f"vvp_storage_low_space {low_space}")

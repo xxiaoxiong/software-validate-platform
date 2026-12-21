@@ -15,6 +15,7 @@ import os
 import time
 from contextvars import ContextVar
 from pathlib import Path
+from threading import Lock
 
 trace_id_var: ContextVar[str] = ContextVar("vvp_trace_id", default="")
 job_id_var: ContextVar[int | None] = ContextVar("vvp_job_id", default=None)
@@ -31,7 +32,42 @@ _EXTRA_FIELDS = (
     "event",
     "action",
     "node_id",
+    "free_bytes",
+    "threshold_bytes",
 )
+
+
+class StorageObjectMetrics:
+    """Sample stored file lengths without making a scrape wait for a directory walk."""
+
+    def __init__(self, interval: float = 60) -> None:
+        self.interval = interval
+        self.sample: tuple[int, float] | None = None
+        self._next_sample = 0.0
+        self._sampling = Lock()
+
+    def due(self) -> bool:
+        return time.monotonic() >= self._next_sample and not self._sampling.locked()
+
+    def collect(self, root: Path) -> None:
+        if not self._sampling.acquire(blocking=False):
+            return
+        try:
+            if time.monotonic() < self._next_sample:
+                return
+            self._next_sample = time.monotonic() + self.interval
+            total = 0
+            for path in root.rglob("*"):
+                try:
+                    if path.is_file():
+                        total += path.stat().st_size
+                except FileNotFoundError:
+                    continue
+            self.sample = total, time.time()
+        except OSError:
+            logging.getLogger(__name__).warning("storage.object_sample_failed", exc_info=True)
+        finally:
+            self._sampling.release()
 
 
 class JsonFormatter(logging.Formatter):
