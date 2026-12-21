@@ -26,6 +26,7 @@
 - 环境快照与主机档案共用系统摘要、九域事实和逐项采集证据。Chrome 与 Edge 核对原始 JSON 下载摘要及项目票据，服务端记录读取审计。[详情实测](../../artifacts/v2/test-evidence/browser-snapshot-detail.json)
 - PostgreSQL 验证任务和历史尝试、资产与摘要绑定、任务 ID 联合事务保存。报告按版本归档，验收人来自登录身份，必测项与签名固定。
 - 两个 Chrome 标签从同一验证任务同时准备新尝试。旧标签遇到修订冲突后载入当前尝试，首轮计划、实际 KVM 部署和报告仍可从历史打开。并发提交只创建一个沙箱和一次部署，测试后已清理。[多标签实测](../../artifacts/v2/test-evidence/browser-validation-concurrency.json)
+- 预检优先呈现实测阻断、未验证及风险，逐条展开事实来源、判定和修复建议。关键未知要求人工复核，正式部署被拒绝。Chrome 进入诊断后，在真实 KVM Guest 完成 HTTP 验证，报告保持 `INCOMPLETE`。[预检工作区与门禁实测](../../artifacts/v2/test-evidence/browser-precheck-evidence.json)
 - 实际 Guest PTY、一次性终端票据、分块浏览器 SHA-256、分片续传、Guest 配置与多节点的同节点能力匹配。Chrome 完成文件上传与下载、独立源预览、连续两次停止与启动、重置和删除。[沙箱工作区实测](../../artifacts/v2/test-evidence/browser-guest.json)
 - 沙箱清单支持按名称、编号、运行状态和后端从服务端筛查。Chrome 验证历史沙箱回溯原任务、诊断创建、查看者菜单和真实 KVM 启停清理。[清单实测](../../artifacts/v2/test-evidence/browser-sandbox-inventory.json)
 - Chrome 和 Edge 在实际 Guest 核对了全屏后的 PTY 尺寸、中文粘贴、选区复制、ANSI 与 Ctrl+C。终端断开后可建立新会话，切页关闭会话。[终端实测](../../artifacts/v2/test-evidence/browser-terminal-controls.json)

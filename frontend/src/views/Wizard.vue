@@ -9,8 +9,9 @@ import JobActivity from '../components/domain/JobActivity.vue'
 import DeploymentSteps from '../components/domain/DeploymentSteps.vue'
 import DeploymentChecks from '../components/domain/DeploymentChecks.vue'
 import DeploymentDrift from '../components/domain/DeploymentDrift.vue'
+import CompatibilityPrecheck from '../components/domain/CompatibilityPrecheck.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
-import { errorMessage, jobLabel } from '../app/presentation'
+import { errorMessage, formatTime, jobLabel } from '../app/presentation'
 
 const props = defineProps({ projectId: Number, user: Object, projectRole: String })
 const route = useRoute()
@@ -110,6 +111,9 @@ const templateImage = computed(() => {
   return images.value.find((i) => i.id === selectedTemplate.value.os_image_id) || null
 })
 const repro = computed(() => (sandbox.value && sandbox.value.detail && sandbox.value.detail.reproduction) || null)
+const diagnosticRequired = computed(() => sandbox.value?.repro_status !== 'VERIFIED' ||
+  Boolean(plan.value?.plan?.blocking_reasons?.length) ||
+  !['PASS', 'PASS_WITH_RISK'].includes(compatRun.value?.summary?.conclusion))
 const latestCheckRun = computed(() => {
   if (!deployRun.value || !deployRun.value.check_runs || !deployRun.value.check_runs.length) return null
   return deployRun.value.check_runs[0]
@@ -537,9 +541,8 @@ async function createDeployment() {
     error.value = '缺少制品或部署配方，无法部署'
     return
   }
-  const gate = sandbox.value.repro_status
-  if (gate !== 'VERIFIED' && !diagnosticOk.value) {
-    error.value = `复现门禁为 ${gate}，如需继续请勾选“以诊断模式执行”`
+  if (diagnosticRequired.value && !diagnosticOk.value) {
+    error.value = '当前证据仅支持诊断运行，请确认诊断范围后执行。'
     return
   }
   busy.value = '正在执行部署（步骤在 Guest 内真实执行）…'
@@ -551,7 +554,7 @@ async function createDeployment() {
       recipe_id: Number(sel.value.recipeId),
       plan_id: plan.value ? plan.value.id : undefined,
       contract_version_id: sel.value.contractId ? Number(sel.value.contractId) : undefined,
-      diagnostic_mode: gate !== 'VERIFIED'
+      diagnostic_mode: diagnosticRequired.value
     }
     const data = await api.createDeployment(props.projectId, body)
     deployRun.value = data.deployment_run
@@ -828,57 +831,16 @@ onMounted(async () => {
 
     <div v-if="activeStep === 3" class="card">
       <h3>3. 静态兼容性预检</h3>
-      <p class="muted">预检基于客户快照事实与已发布契约规则，结论为 L1 静态预检，不等于部署通过。</p>
+      <p class="muted">根据客户快照和已发布契约执行 L1 静态预检。</p>
       <div class="row">
-        <button class="primary" :disabled="!sel.snapshotId || !sel.versionId || !sel.contractId || !!busy" @click="runCompatibility">
+        <button :class="{ primary: !compatRun }" :disabled="!sel.snapshotId || !sel.versionId || !sel.contractId || !!busy" @click="runCompatibility">
           执行兼容性预检
         </button>
-        <span class="muted" v-if="compatRun">分析 #{{ compatRun.id }} · 引擎 {{ compatRun.engine_version }} · {{ compatRun.created_at }}</span>
+        <span class="muted" v-if="compatRun">分析 #{{ compatRun.id }} · 引擎 {{ compatRun.engine_version }} · {{ formatTime(compatRun.created_at, { includeSeconds: true }) }}</span>
       </div>
-      <div v-if="compatRun">
-        <p style="margin-top: 12px">
-          结论 <span class="badge" :class="compatRun.summary.conclusion">{{ compatRun.summary.conclusion }}</span>
-          <span class="muted">共 {{ compatRun.summary.total }} 条规则</span>
-        </p>
-        <div class="grid">
-          <div class="kpi" v-for="(count, key) in compatRun.summary.counts" :key="key">
-            <span class="muted">{{ key }}</span><b>{{ count }}</b>
-          </div>
-        </div>
-        <p v-if="(compatRun.summary.blocker_failed || []).length" style="color: var(--fail)">
-          阻断项：{{ compatRun.summary.blocker_failed.join(', ') }}
-        </p>
-        <p v-if="(compatRun.summary.blocker_unverified || []).length" style="color: var(--warn)">
-          关键未验证项：{{ compatRun.summary.blocker_unverified.join(', ') }}
-        </p>
-        <p v-if="(compatRun.summary.warnings_failed || []).length" style="color: var(--warn)">
-          告警失败项：{{ compatRun.summary.warnings_failed.join(', ') }}
-        </p>
-        <p class="muted">
-          验证路由：
-          <template v-if="compatRun.summary.conclusion === 'BLOCKED'">静态预检阻断，禁止进入目标环境复现与部署，只能另建诊断/整改任务</template>
-          <template v-else-if="compatRun.summary.conclusion === 'UNVERIFIED'">关键项未验证，需人工复核后才能生成复现计划</template>
-          <template v-else>可生成复现计划，具体 L2/L3/L4 路由由执行节点真实能力计算</template>
-        </p>
-        <div style="overflow-x: auto">
-          <table>
-            <tr><th>规则</th><th>结论</th><th>严重度</th><th>期望</th><th>实测</th><th>判定器</th><th>原因</th><th>整改建议</th></tr>
-            <tr v-for="item in compatRun.items" :key="item.rule_id">
-              <td>{{ item.rule_id }}<br /><span class="muted">{{ item.title }}</span></td>
-              <td><span class="badge" :class="item.result">{{ item.result }}</span></td>
-              <td>{{ item.severity }}</td>
-              <td class="muted">{{ item.expected }}</td>
-              <td class="muted">{{ item.actual }}</td>
-              <td class="muted">{{ item.comparator }}</td>
-              <td class="muted">{{ item.reason }}</td>
-              <td class="muted">{{ item.remediation }}</td>
-            </tr>
-          </table>
-        </div>
-        <div class="row" style="margin-top: 12px">
-          <button :disabled="compatRun.summary.conclusion === 'BLOCKED'" @click="go(4)">下一步：生成复现计划</button>
-        </div>
-      </div>
+      <CompatibilityPrecheck v-if="compatRun" :run="compatRun">
+        <button class="primary" :disabled="compatRun.summary.conclusion === 'BLOCKED' || !!busy" @click="go(4)">下一步：生成复现计划</button>
+      </CompatibilityPrecheck>
       <p v-else class="muted">尚未执行预检。</p>
     </div>
 
@@ -1053,7 +1015,7 @@ onMounted(async () => {
       <p class="muted">部署按配方在实际 Guest 内执行。步骤结束后可查看其脱敏输出。</p>
       <div class="row">
         <span v-if="sandbox">沙箱 #{{ sandbox.id }} · {{ sandbox.state }} · 门禁 {{ sandbox.repro_status }}</span>
-        <label class="row" v-if="sandbox && sandbox.repro_status !== 'VERIFIED'">
+        <label class="row" v-if="sandbox && diagnosticRequired">
           <input v-model="diagnosticOk" type="checkbox" />
           <span class="muted">我确认以诊断模式执行（该结论不可作为目标环境合格依据）</span>
         </label>

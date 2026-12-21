@@ -281,7 +281,15 @@ def get_run(project_id: int, run_id: int, user: CurrentUser, session: DbSession)
     return run_to_dict(run)
 
 
+def plan_review_reasons(plan: ReproductionPlan) -> list[str]:
+    reasons = set((plan.plan or {}).get("blocking_reasons", []))
+    reasons.update(item["rule_id"] for item in (plan.items or [])
+                   if item.get("severity") == "blocker" and item.get("result") == "UNVERIFIED" and item.get("rule_id"))
+    return sorted(reasons)
+
+
 def plan_to_dict(plan: ReproductionPlan) -> dict[str, Any]:
+    reasons = plan_review_reasons(plan)
     return {
         "id": plan.id,
         "run_id": plan.run_id,
@@ -289,8 +297,8 @@ def plan_to_dict(plan: ReproductionPlan) -> dict[str, Any]:
         "product_version_id": plan.product_version_id,
         "os_image_id": plan.os_image_id,
         "route": plan.route,
-        "state": plan.state,
-        "plan": plan.plan,
+        "state": "DRAFT_MANUAL_REVIEW" if plan.state == "DRAFT" and reasons else plan.state,
+        "plan": {**(plan.plan or {}), "blocking_reasons": reasons},
         "items": plan.items,
         "confirm_note": plan.confirm_note,
         "confirmed_at": plan.confirmed_at.isoformat() if plan.confirmed_at else None,
@@ -376,7 +384,7 @@ def confirm_plan(project_id: int, plan_id: int, payload: PlanConfirm, user: Curr
         raise ApiError("NOT_FOUND", "复现计划不存在", status_code=404)
     if plan.state == "CONFIRMED":
         return plan_to_dict(plan)
-    blocking = (plan.plan or {}).get("blocking_reasons", [])
+    blocking = plan_review_reasons(plan)
     if blocking and not payload.note.strip():
         raise ApiError(
             "PLAN_BLOCKING_REQUIRES_ACK",

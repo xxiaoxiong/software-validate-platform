@@ -390,6 +390,9 @@ def build_plan(
         if item.severity == "blocker" and item.result == "FAIL":
             entry["not_reproducible"] = "关键硬性不满足：不得在本目标环境宣称合格，仅可另建诊断/整改任务"
             blocking.append(item.rule_id)
+        elif item.severity == "blocker" and item.result == "UNVERIFIED":
+            entry["not_reproducible"] = "关键事实缺少实测证据，需人工复核"
+            blocking.append(item.rule_id)
         elif fidelity == "EXCLUDED":
             entry["not_reproducible"] = "经论证不适用的硬件特性，记录为不适用/未验证"
         items.append(entry)

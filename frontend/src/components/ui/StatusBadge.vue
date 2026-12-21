@@ -12,6 +12,7 @@ const states: Record<string, [string, Kind]> = {
   FAIL: ['失败', 'bad'], ERROR: ['错误', 'bad'], BLOCKED: ['阻断', 'bad'], CHECKS_FAILED: ['检查失败', 'bad'],
   TIMED_OUT: ['已超时', 'bad'], NEEDS_MANUAL_RECOVERY: ['需人工恢复', 'warn'], INCOMPLETE: ['未完成', 'warn'],
   CONDITIONAL: ['有条件通过', 'warn'], DEGRADED: ['存在复现差异', 'warn'], RISK: ['有风险', 'warn'], WARNING: ['需关注', 'warn'],
+  PASS_WITH_RISK: ['通过，有风险', 'warn'], NOT_APPLICABLE: ['不适用', 'neutral'],
   STABLE: ['稳定', 'good'], DRIFT_DETECTED: ['存在漂移', 'warn'], UNKNOWN: ['未知', 'neutral'],
   SKIP: ['已跳过', 'neutral'],
   DRAFT: ['待确认', 'pending'], DRAFT_MANUAL_REVIEW: ['需人工核对', 'warn'], CONFIRMED: ['已确认', 'good'], SIGNED: ['已签验', 'good'],
