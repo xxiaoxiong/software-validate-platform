@@ -7,10 +7,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PROGRESS = ROOT / "docs/v2/PROGRESS.md"
+DELIVERY = ROOT / "docs/v2/FINAL_DELIVERY.md"
+TASKBOOK = ROOT / "docs/software-validate-platform_Codex改造任务书_v2.0.md"
 OUT = ROOT / "artifacts/v2/acceptance-index.json"
 V1 = ROOT / "artifacts/test-evidence/p8-acceptance/acceptance-index.json"
 V2_EVIDENCE = ROOT / "artifacts/v2/test-evidence"
 ROW = re.compile(r"^\|(V2-\d{2})\|([A-Z_]+)\|([^|]+)\|([^|]+)\|$", re.MULTILINE)
+PHASE_ROW = re.compile(r"^\|(R[0-6]-\d{2}|11\.1 [^|]+|11\.2 [^|]+|12\.1 [^|]+)\|([A-Z_]+)\|([^|]+)\|([^|]+)\|$", re.MULTILINE)
+TASKBOOK_ITEM = re.compile(r"^- \[[ xX]\] (R[0-6]-\d{2})\b", re.MULTILINE)
+GATE_ROW = re.compile(r"^\|([ABC]) ([^|]+)\|([A-Z_]+)\|([^|]+)\|$", re.MULTILINE)
 LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 STATUSES = {"PASS", "FAIL", "BLOCKED", "TODO", "IN_PROGRESS"}
 
@@ -27,9 +32,9 @@ def file_reference(path):
     return result
 
 
-def read_v2():
+def ledger_items(pattern):
     items = []
-    for item, status, detail, links in ROW.findall(PROGRESS.read_text(encoding="utf8")):
+    for item, status, detail, links in pattern.findall(PROGRESS.read_text(encoding="utf8")):
         if status not in STATUSES:
             raise ValueError(f"Unknown acceptance status for {item}")
         evidence = [file_reference((PROGRESS.parent / path).resolve()) for path in LINK.findall(links)]
@@ -37,6 +42,23 @@ def read_v2():
             status = "FAIL"
             detail += "；索引未找到通过所需的证据文件"
         items.append({"id": item, "status": status, "detail": detail, "evidence": evidence})
+    return items
+
+
+def read_phases():
+    rows = ledger_items(PHASE_ROW)
+    numbered = [row["id"] for row in rows if row["id"].startswith("R")]
+    taskbook = (TASKBOOK_ITEM.findall(TASKBOOK.read_text(encoding="utf8")) if TASKBOOK.is_file() else
+                [f"R{phase}-{item:02}" for phase, count in enumerate((4, 8, 34, 13, 11, 8, 20)) for item in range(1, count + 1)])
+    if numbered != taskbook or [row["id"].split()[0] for row in rows if not row["id"].startswith("R")] != ["11.1", "11.2", "12.1"]:
+        raise ValueError("The numbered ledger does not match the R0–R7 task baseline")
+    return [{"id": f"R{phase}", "items": [row for row in rows if (
+        row["id"].startswith(f"R{phase}-") or (phase == 7 and not row["id"].startswith("R"))
+    )]} for phase in range(8)]
+
+
+def read_v2():
+    items = ledger_items(ROW)
     if [row["id"] for row in items] != [f"V2-{number:02}" for number in range(1, 20)]:
         raise ValueError("Expected exactly V2-01 through V2-19 in the progress ledger")
     return items
@@ -70,7 +92,7 @@ def regression_evidence(item):
         "AT-11": ("template-report-regression.json", "browser-evidence-views.json"),
         "AT-12": ("recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json", "recovery-enospc.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
-        "AT-14": ("clean-linux-e1-upload-jammy/result.json", "clean-linux-e1-upload-noble/result.json"),
+        "AT-14": ("clean-linux-e1-validation-context-jammy-retry/result.json", "clean-linux-e1-validation-context-noble/result.json"),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
     evidence = [file_reference(path) for path in paths]
@@ -140,15 +162,23 @@ def regression_evidence(item):
 def main():
     v2 = read_v2()
     v1 = read_v1()
+    phases = read_phases()
+    gates = [{"id": gate, "title": title, "status": status, "detail": detail}
+             for gate, title, status, detail in GATE_ROW.findall(DELIVERY.read_text(encoding="utf8"))]
+    if [gate["id"] for gate in gates] != ["A", "B", "C"] or any(gate["status"] not in STATUSES for gate in gates):
+        raise ValueError("Expected A, B and C delivery gates")
+    requirements = [item for phase in phases for item in phase["items"]]
     report = {"generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-              "ledger": file_reference(PROGRESS), "v2": v2, "v1_regression": v1,
+              "ledger": file_reference(PROGRESS), "taskbook": file_reference(TASKBOOK), "delivery": file_reference(DELIVERY),
+              "phases": phases, "phase_summary": {status: sum(row["status"] == status for row in requirements) for status in sorted(STATUSES)},
+              "gates": gates, "v2": v2, "v1_regression": v1,
               "summary": {status: sum(row["status"] == status for row in v2) for status in sorted(STATUSES)}}
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
     print(json.dumps(report["summary"], ensure_ascii=False))
-    if any(row["status"] == "FAIL" for row in v2):
+    if any(row["status"] == "FAIL" for row in [*v2, *requirements, *gates]):
         return 1
-    return 0 if all(row["status"] == "PASS" for row in v2) and all(
+    return 0 if all(row["status"] == "PASS" for row in [*v2, *requirements, *gates]) and all(
         row["v2_full_regression_status"] == "PASS" for row in v1) else 2
 
 

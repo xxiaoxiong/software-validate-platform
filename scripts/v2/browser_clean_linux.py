@@ -35,7 +35,7 @@ def check_oci(page, nav, archive, destination):
     expect(details).to_contain_text("OCI 镜像布局")
     no_overflow(page)
     page.screenshot(path=destination / "clean-workbench-oci.jpg", quality=87, animations="disabled")
-    return {"sha256": artifact["sha256"], "architectures": artifact["analysis"]["architectures"]}
+    return {"sha256": artifact["sha256"], "architectures": artifact["analysis"]["architectures"], "version_id": version}
 
 
 def check_recipe_draft(page, destination):
@@ -63,6 +63,24 @@ def check_recipe_draft(page, destination):
     no_overflow(page)
     page.screenshot(path=destination / "clean-workbench-recipe.jpg", quality=87, animations="disabled")
     return {"recipe_id": published["id"], "state": published["state"]}
+
+
+def check_asset_context(page, destination, version, snapshot):
+    page.get_by_role("link", name="用此版本发起验证", exact=True).click()
+    form = page.get_by_role("dialog", name="新建验证任务", exact=True)
+    expect(form).to_contain_text(f"产品版本 #{version}")
+    form.get_by_label("任务名称", exact=True).fill("离线部署后的版本来源核对")
+    with page.expect_response(re.compile(r"/validation-tasks$")) as created:
+        form.get_by_role("button", name="创建并准备资产", exact=True).click()
+    assert created.value.status == 201 and created.value.json()["revision"] == 0
+    page.get_by_label("客户环境快照", exact=True).select_option(str(snapshot))
+    page.get_by_role("button", name="加载快照事实", exact=True).click()
+    page.get_by_role("button", name="下一步：产品与制品", exact=True).click()
+    expect(page.get_by_label("产品版本", exact=True)).to_have_value(str(version))
+    expect(page.get_by_label("软件制品", exact=True)).to_have_value("")
+    no_overflow(page)
+    page.screenshot(path=destination / "clean-workbench-version-context.jpg", quality=87, animations="disabled")
+    return {"task_id": created.value.json()["id"], "version_id": version, "snapshot_id": snapshot}
 
 
 def main():
@@ -137,13 +155,14 @@ def main():
         with page.expect_response("**/environment-reports/import") as imported:
             dialog.get_by_role("button", name="导入报告").click()
         assert imported.value.status in (200, 201)
+        imported_snapshot = imported.value.json()["id"]
         result["fact_count"] = imported.value.json()["summary"]["fact_count"]
         assert result["fact_count"] > 0
         expect(dialog).to_be_hidden()
         expect(page.get_by_text("报告已导入", exact=True)).to_be_visible()
         page.screenshot(path=destination / "clean-workbench-import.jpg", quality=87, animations="disabled")
         if os.environ.get("AT14_SNAPSHOT_DETAIL") == "1":
-            snapshot = imported.value.json()["id"]
+            snapshot = imported_snapshot
             page.get_by_role("link", name="查看快照", exact=True).click()
             expect(page.get_by_role("heading", name=f"环境快照 #{snapshot}", exact=True)).to_be_visible()
             expect(page.get_by_role("region", name="关键环境信息")).to_be_visible()
@@ -163,6 +182,10 @@ def main():
             assert archive, "Recipe verification needs the product version prepared for OCI verification"
             result["packaged_recipe"] = check_recipe_draft(page, destination)
             checks["packaged_recipe_draft_reopened_and_published"] = True
+        if os.environ.get("AT14_ASSET_CONTEXT") == "1":
+            assert archive, "Asset context verification needs the actual product version prepared by OCI verification"
+            result["packaged_asset_context"] = check_asset_context(page, destination, result["packaged_oci_analysis"]["version_id"], imported_snapshot)
+            checks["packaged_validation_starts_from_asset_version"] = True
         assert not errors, errors
         browser.close()
     result.update(status="PASS", detail="Packaged workbench opened through local SSH forwarding after the Guest reboot")

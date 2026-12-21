@@ -98,7 +98,7 @@
 |V1 Guest 配置、容器及部署失败回归|scripts/v2/planned_guest_profile.py 和 scripts/p5/deployment_evidence.py，独立 PostgreSQL、Worker 和 KVM 节点|[实际复现](../../artifacts/v2/test-evidence/planned-profile.json)记录内核、ext4 与 AppArmor 实测、OS 发行版阻断及内核近似差异。[部署结果](../../artifacts/v2/test-evidence/v1-deployment-regression/result.json) 13 项通过，含 Docker 版本、预期漂移、原生与 Docker 检查、缺依赖、端口冲突、服务退出、错误健康端点、缺离线包及修正后新运行。逐步输出见同目录的 `*-run.json`，两台 Guest 及独立测试栈均已清理|
 |V1 同模板重建与报告关联|scripts/v2/template_report_regression.py|[重建与报告](../../artifacts/v2/test-evidence/template-report-regression.json)从模板 1 和同一制品核对出 Guest 96、97 与各自计划、清理及历史报告。报告 9、10、11 重新下载并核对摘要，最终报告回溯到任务、预检、复现计划、Guest、自动部署和两份实际快照|
 |已清理沙箱的迟到动作|scripts/v2/template_report_regression.py --repair-historical-guest|[历史终态复测](../../artifacts/v2/test-evidence/historical-sandbox-state.json)根据实际 libvirt 域确认为已删除，启动、停止、重置及快照均返回 409。重复删除成功且原操作记录保持。对应 PostgreSQL 回归和完整源码检查共 95 个后端测试通过|
-|强制验收索引|scripts/v2/acceptance_index.py|artifacts/v2/acceptance-index.json。0 全部通过，1 有失败，2 未完成或有明确阻塞。历史 AT 结果不计本轮回归通过|
+|强制验收索引|scripts/v2/acceptance_index.py|[结构化验收](../../artifacts/v2/acceptance-index.json)覆盖 R0～R7 逐项、V2 场景、V1 回归及 A/B/C 停止条件。返回 0 表示全部通过，1 表示有失败，2 表示未完成或阻塞。历史 AT 结果不计本轮回归通过|
 
 ## 发行依赖核对
 

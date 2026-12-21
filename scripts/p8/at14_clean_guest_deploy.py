@@ -139,7 +139,7 @@ def check(name: str, ok: bool, note: str = "") -> bool:
 
 
 class Guest:
-    def __init__(self, sandbox: dict) -> None:
+    def __init__(self, sandbox: dict, *, files: bool = True) -> None:
         from app.sandbox.guest import pin_host_key, private_key_path
 
         sid = int(sandbox["id"])
@@ -189,7 +189,8 @@ class Guest:
         try:
             self.client.connect(host, port=port, username="vvp", sock=sock, pkey=key,
                                 timeout=20, banner_timeout=15, auth_timeout=20, allow_agent=False, look_for_keys=False)
-            self.sftp = self.client.open_sftp()
+            if files:
+                self.sftp = self.client.open_sftp()
         except Exception:
             self.close()
             raise
@@ -271,9 +272,16 @@ def start_tunnel(transport: Any, local_port: int, remote_host: str, remote_port:
                         if not data:
                             break
                         self.client.sendall(data)
+            except (EOFError, OSError, paramiko.SSHException):
+                # A browser may close an idle connection or cancel a request during navigation.
+                pass
             finally:
-                chan.close()
-                self.client.close()
+                try:
+                    chan.close()
+                except (EOFError, OSError, paramiko.SSHException):
+                    pass
+                finally:
+                    self.client.close()
 
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -949,15 +957,19 @@ def main() -> int:
         if os.environ.get("AT14_WEB", "1") == "1":
             tunnel_port = int(os.environ.get("AT14_WEB_PORT", "18088"))
             browser_script = os.environ.get("AT14_BROWSER_SCRIPT", str(ROOT / "scripts/p6/browser_acceptance.py"))
-            tunnel = start_tunnel(guest.client.get_transport(), tunnel_port, "127.0.0.1", 8088)
+            browser_guest = Guest(sandbox, files=False)
             try:
-                completed = subprocess.run(
-                    [os.environ.get("VVP_BROWSER_PYTHON", sys.executable), browser_script, str(EVID), "web-e2e"],
-                    env={**os.environ, "VVP_TEST_PAGE": f"http://127.0.0.1:{tunnel_port}/", "VVP_ADMIN_PASSWORD": ADMIN_PASSWORD},
-                    timeout=180, check=False,
-                )
+                tunnel = start_tunnel(browser_guest.client.get_transport(), tunnel_port, "127.0.0.1", 8088)
+                try:
+                    completed = subprocess.run(
+                        [os.environ.get("VVP_BROWSER_PYTHON", sys.executable), browser_script, str(EVID), "web-e2e"],
+                        env={**os.environ, "VVP_TEST_PAGE": f"http://127.0.0.1:{tunnel_port}/", "VVP_ADMIN_PASSWORD": ADMIN_PASSWORD},
+                        timeout=180, check=False,
+                    )
+                finally:
+                    tunnel.close()
             finally:
-                tunnel.close()
+                browser_guest.close()
             if completed.returncode == 0:
                 web_result = json.loads((EVID / "web-e2e-result.json").read_text(encoding="utf-8"))
             else:
