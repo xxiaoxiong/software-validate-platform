@@ -554,7 +554,10 @@ watch(section, value => {
               <td>{{ image.format }}</td>
               <td class="muted">{{ image.path }}</td>
               <td>
-                <span class="badge" :class="image.verified ? 'PENDING' : 'DEGRADED'">{{ image.verification?.method === 'agent_boot' ? '系统验证记录' : image.verified ? '历史人工记录' : '未验证' }}</span>
+                <span class="badge" :class="image.verified ? 'PENDING' : 'DEGRADED'">{{ image.verification?.method === 'agent_boot' ? '系统验证记录' : image.verification?.method === 'invalidated_agent_boot' ? '实测证据已失效' : image.verified ? '历史人工记录' : '未验证' }}</span>
+                <div v-if="image.verification?.method === 'invalidated_agent_boot'" class="muted">
+                  {{ image.verification.reason === 'IMAGE_DIGEST_MISMATCH' ? '节点文件摘要与登记不一致' : '节点上缺少登记镜像或格式已变化' }} · 实测任务 #{{ image.verification.job_id }}
+                </div>
                 <div class="muted" v-if="image.verification">{{ image.verification.note }}</div>
               </td>
               <td>

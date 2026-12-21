@@ -239,7 +239,7 @@ def verify_image(
 ) -> dict:
     """由实测结果标记镜像可用：必须提供节点返回的实测证据摘要。"""
     ensure_project_access(session, user, project_id, "engineer")
-    image = session.get(OSImage, image_id)
+    image = session.get(OSImage, image_id, with_for_update=True)
     if image is None or image.project_id not in (None, project_id):
         raise ApiError("NOT_FOUND", "镜像不存在", status_code=404)
     if image.project_id != project_id and user.role != "admin":
@@ -251,8 +251,8 @@ def verify_image(
     ):
         raise ApiError("IMAGE_EVIDENCE_REQUIRED", "需提供启动、SSH、采集实测结果与证据路径", status_code=422)
     body = {"verified": True}
-    if (image.verification or {}).get("method") == "agent_boot":
-        raise ApiError("SYSTEM_EVIDENCE_FIXED", "镜像已有系统实测证据", status_code=409)
+    if (image.verification or {}).get("method") in {"agent_boot", "invalidated_agent_boot"}:
+        raise ApiError("SYSTEM_EVIDENCE_FIXED", "镜像已有系统实测记录，请使用执行节点重新实测", status_code=409)
     image.verified = True
     evidence = payload
     image.verification = {

@@ -9,6 +9,7 @@
 |125% 等效工作区、长标题和长队列|scripts/v2/browser_visual_density.py|test-evidence/browser-visual-density.json，三尺寸 36 张基础图，十组文字色对及焦点恢复，实际队列 192 条中翻阅 60 条|
 |真实资产准备|scripts/v2/browser_assets.py|test-evidence/browser-assets.json，真实采集报告、契约草稿编辑与发布摘要、版本及配方历史|
 |系统镜像实测|scripts/v2/browser_image.py|test-evidence/browser-image.json，任务 134 在节点 1 校验实际镜像摘要、启动 Ubuntu KVM、实测快照 77 并清理|
+|节点镜像字节变化及重新验证|scripts/v2/image_probe_invalidation.py|仅在临时节点修改镜像副本。真实摘要不一致导致 #235 失败，原证明和任务保留，人工补录无法恢复信任。Chrome 显示失效任务与实际原因。恢复原摘要后 #236 另启动 Guest 并生成新快照，测试 Guest 已清理。[实际变更与恢复](../../artifacts/v2/test-evidence/image-probe-invalidation.json)|
 |真实 KVM 沙箱工作区|scripts/v2/browser_guest.py|test-evidence/browser-guest.json，Guest 204 实际快照、PTY、重放拒绝、终端会话限额、文件 SHA-256、独立源预览与刷新、两轮停止与启动、重置后文件消失、实际删除及覆盖盘清理|
 |验证证据界面|scripts/v2/browser_evidence_views.py|test-evidence/browser-evidence-views.json。实际矩阵单元格、未知组合，问题记录写入、编辑、复制和证据跳转|
 |项目角色与配额|scripts/v2/browser_admin.py|test-evidence/browser-admin.json。管理员与三个不同项目角色通过 Chrome 实测，临时账号停用，项目沙箱 0 配额在实际 Worker 准入时拒绝并清理|
