@@ -15,6 +15,7 @@
 - Chrome 实测暂停节点准入后已有 Guest 继续可用，新建任务被拒绝，恢复后实际启动了新的 KVM Guest。审计即时刷新并从服务端分页。平台设置展示生效的存储、执行和访问配置，访问受管理员权限约束。[管理实测](../../artifacts/v2/test-evidence/browser-node-admission.json)
 - Chrome 和 Edge 分别用 23 条实际节点对账任务核对服务端组合筛选、第二页恢复、复制编号和断网重试。在真实请求延迟期间切换项目，会取消上一项目的请求。对账记录对应发起项目，普通成员无法读取平台级任务详情与事件流。[Chrome](../../artifacts/v2/test-evidence/browser-job-center-chrome.json) · [Edge](../../artifacts/v2/test-evidence/browser-job-center-msedge.json)
 - Chrome 158 和 Edge 159 在三种窗口尺寸下使用原生 125% 缩放。每款浏览器通过 8 组检查，记录 37 张完整可视区截图，页面错误为 0。已目视复核部署列表和任务时间线。[Chrome](../../artifacts/v2/test-evidence/knowledge-release-chrome/browser-workbench.json) · [Edge](../../artifacts/v2/test-evidence/knowledge-release-msedge/browser-workbench.json)
+- 已逐份复核本机项目的 23 份报告归档。下载字节、结构化内容和收录结论一致。10 份范围内通过的记录具备五阶段、签验与源证据字段，另有 7 份未完成和 6 份失败。[归档复核](../../artifacts/v2/test-evidence/report-live-archive-audit.json)
 - 常见问题的关键字、标签、创建顺序及页码随链接保留。长标题在列表限行，详情显示完整内容，窄屏直接展开详情，关闭后恢复列表焦点。Chrome 和 Edge 在独立项目各读取 53 条落库记录并实测第 4 页回跳、真实写入、取消与确认删除、跨项目 404 和断网重试。[Chrome](../../artifacts/v2/test-evidence/browser-knowledge-workspace-chrome.json) · [Edge](../../artifacts/v2/test-evidence/browser-knowledge-workspace-msedge.json)
 - 客户环境导入和筛选、产品版本与制品、可视化配方、发布契约及验收清单。浏览器操作由实际接口完成。
 - Chrome 完成契约规则 JSON 下载和导入，比较已发布版本的新增、移除和字段变更。真实快照复测全部 21 个比较器，旧版发布摘要保持。[契约实测](../../artifacts/v2/test-evidence/browser-contract-versions.json)
