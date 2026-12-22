@@ -100,13 +100,25 @@ def verify_empty_deployment_workspace(page, nav, project_id, destination):
     expect(page.get_by_label("部署编号", exact=True)).to_have_value("1")
     with page.expect_response(re.compile(rf"/projects/{project_id}/deployment-runs\?.*deployment_id=1")) as query:
         page.get_by_role("button", name="查找部署", exact=True).click()
-    assert query.value.status == 200 and query.value.json()["total"] == 0
+    assert query.value.status == 200
+    matches = query.value.json()["total"]
+    assert matches == 0
     expect(page.get_by_text("暂无匹配的部署运行", exact=True)).to_be_visible()
     page.reload()
     expect(page.get_by_text("暂无匹配的部署运行", exact=True)).to_be_visible()
     expect(page.get_by_label("部署编号", exact=True)).to_have_value("1")
+    status = page.evaluate(
+        """async (url) => {
+          const headers = { Authorization: 'Bearer ' + localStorage.getItem('vvp_token') }
+          const response = await fetch(url, { headers })
+          return response.status
+        }""",
+        f"/api/v1/projects/{project_id}/deployment-runs?deployment_id=2147483648",
+    )
+    assert status == 422
     no_overflow(page)
     page.screenshot(path=destination / "clean-workbench-deployment-filter.jpg", quality=87, animations="disabled")
+    return {"project_id": project_id, "exact_id": 1, "matches": matches, "out_of_range_status": status}
 
 
 def check_oci(page, nav, archive, destination):
@@ -298,7 +310,7 @@ def main():
             verify_empty_report_workspace(page, nav, result["project_id"], destination)
             checks["packaged_report_workspace_filters_empty_project"] = True
         if os.environ.get("AT14_DEPLOYMENT_WORKSPACE") == "1":
-            verify_empty_deployment_workspace(page, nav, result["project_id"], destination)
+            result["packaged_deployment_workspace"] = verify_empty_deployment_workspace(page, nav, result["project_id"], destination)
             checks["packaged_deployment_workspace_persists_exact_search"] = True
         assert not errors, errors
         browser.close()

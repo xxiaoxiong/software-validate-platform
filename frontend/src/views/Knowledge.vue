@@ -52,19 +52,26 @@ const selected = computed(() => routeNumber(route.query.note))
 let listRequest
 let detailRequest
 let linksRequest
+let pendingNoteFocus = null
 
 function changeList(values) {
   return router.push({ query: { ...listQuery.value, note: selected.value || undefined, ...values } })
 }
 
 async function closeDetail() {
-  const trigger = listElement.value?.querySelector('[aria-current="true"]')
+  const noteId = selected.value
   await changeList({ note: undefined })
   await nextTick()
-  const target = trigger?.isConnected ? trigger : queryInput.value
+  if (!currentProject() || selected.value) return
+  const trigger = findNoteLink(noteId)
+  pendingNoteFocus = !trigger && loading.value ? noteId : null
+  const target = trigger || queryInput.value
   target?.focus()
 }
 
+function findNoteLink(noteId) {
+  return listElement.value?.querySelector(`[data-note-id="${noteId}"]`)
+}
 async function load() {
   listRequest?.abort()
   listRequest = new AbortController()
@@ -193,14 +200,22 @@ function search() {
 const currentProject = () => route.name === 'knowledge' && Number(route.params.projectId) === props.projectId
 watch([keyword, tag, sort, page], () => {
   if (!currentProject()) return
+  pendingNoteFocus = null
   Object.assign(filters, { q: keyword.value, tag: tag.value })
   load()
 }, { immediate: true })
 watch(selected, noteId => {
   if (!currentProject()) return
+  if (noteId) pendingNoteFocus = null
   loadDetail(noteId)
   if (noteId) nextTick(() => detailHeading.value?.focus())
 }, { immediate: true })
+watch(loading, active => {
+  if (active || !pendingNoteFocus) return
+  const noteId = pendingNoteFocus
+  pendingNoteFocus = null
+  if (currentProject() && !selected.value && document.activeElement === queryInput.value) findNoteLink(noteId)?.focus()
+}, { flush: 'post' })
 onBeforeUnmount(() => {
   listRequest?.abort()
   detailRequest?.abort()
@@ -218,7 +233,8 @@ onBeforeUnmount(() => {
     <section class="surface" aria-labelledby="knowledge-title">
       <header class="section-heading"><h2 id="knowledge-title">问题记录</h2><span class="muted">{{ total }} 条</span></header>
       <form class="toolbar knowledge-filters" @submit.prevent="search">
-        <div><label for="knowledge-query">关键字</label><input id="knowledge-query" ref="queryInput" v-model.trim="filters.q" maxlength="200" placeholder="标题、症状或修复步骤" /></div>
+        <div><label for="knowledge-query">关键字</label><input id="knowledge-query" ref="queryInput" v-model.trim="filters.q" maxlength="200"
+          placeholder="标题、症状或修复步骤" @input="pendingNoteFocus = null" /></div>
         <div><label for="knowledge-tag">标签</label><input id="knowledge-tag" v-model.trim="filters.tag" maxlength="40" placeholder="精确标签" /></div>
         <div><label for="knowledge-sort">创建顺序</label><select id="knowledge-sort" :value="sort"
           @change="changeList({ sort: $event.target.value === 'oldest' ? 'oldest' : undefined, page: undefined })">
@@ -233,7 +249,8 @@ onBeforeUnmount(() => {
       <StatePanel v-else-if="!rows.length" :title="keyword || tag ? '没有匹配的问题记录' : '尚未记录常见问题'" />
       <ul v-else ref="listElement" class="knowledge-list">
         <li v-for="row in rows" :key="row.id" :class="{ selected: row.id === selected }">
-          <RouterLink :to="{ query: { ...listQuery, note: row.id } }" :aria-current="row.id === selected ? 'true' : undefined"><strong>{{ row.title }}</strong><span class="muted mono">#{{ row.id }}</span></RouterLink>
+          <RouterLink :to="{ query: { ...listQuery, note: row.id } }" :data-note-id="row.id"
+            :aria-current="row.id === selected ? 'true' : undefined"><strong>{{ row.title }}</strong><span class="muted mono">#{{ row.id }}</span></RouterLink>
           <p v-if="row.symptom">{{ row.symptom }}</p>
           <div v-if="row.tags.length" class="knowledge-tags">
             <button v-for="rowTag in row.tags" :key="rowTag" type="button" class="text-button badge" :aria-label="'按标签筛选 ' + rowTag"
