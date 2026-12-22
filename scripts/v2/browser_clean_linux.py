@@ -91,6 +91,24 @@ def verify_empty_report_workspace(page, nav, project_id, destination):
     page.screenshot(path=destination / "clean-workbench-report-filter.jpg", quality=87, animations="disabled")
 
 
+def verify_empty_deployment_workspace(page, nav, project_id, destination):
+    nav.get_by_role("link", name="部署与检查", exact=True).click()
+    expect(page.get_by_text("暂无部署运行", exact=True)).to_be_visible()
+    page.get_by_label("部署编号", exact=True).fill("1")
+    page.get_by_label("排序", exact=True).select_option("oldest")
+    expect(page).to_have_url(re.compile("sort=oldest"))
+    expect(page.get_by_label("部署编号", exact=True)).to_have_value("1")
+    with page.expect_response(re.compile(rf"/projects/{project_id}/deployment-runs\?.*deployment_id=1")) as query:
+        page.get_by_role("button", name="查找部署", exact=True).click()
+    assert query.value.status == 200 and query.value.json()["total"] == 0
+    expect(page.get_by_text("暂无匹配的部署运行", exact=True)).to_be_visible()
+    page.reload()
+    expect(page.get_by_text("暂无匹配的部署运行", exact=True)).to_be_visible()
+    expect(page.get_by_label("部署编号", exact=True)).to_have_value("1")
+    no_overflow(page)
+    page.screenshot(path=destination / "clean-workbench-deployment-filter.jpg", quality=87, animations="disabled")
+
+
 def check_oci(page, nav, archive, destination):
     nav.get_by_role("link", name="产品与制品", exact=True).click()
     page.get_by_role("button", name="新建产品", exact=True).click()
@@ -279,6 +297,9 @@ def main():
         if os.environ.get("AT14_REPORT_WORKSPACE") == "1":
             verify_empty_report_workspace(page, nav, result["project_id"], destination)
             checks["packaged_report_workspace_filters_empty_project"] = True
+        if os.environ.get("AT14_DEPLOYMENT_WORKSPACE") == "1":
+            verify_empty_deployment_workspace(page, nav, result["project_id"], destination)
+            checks["packaged_deployment_workspace_persists_exact_search"] = True
         assert not errors, errors
         browser.close()
     result.update(status="PASS", detail="Packaged workbench opened through local SSH forwarding after the Guest reboot")

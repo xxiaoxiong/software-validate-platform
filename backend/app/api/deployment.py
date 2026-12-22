@@ -289,6 +289,8 @@ def list_deployment_runs(
     page_size: int = Query(default=20, ge=1, le=100),
     state: str = Query(default="", max_length=24),
     mode: str = Query(default="", pattern=r"^(native|docker|)$"),
+    deployment_id: int | None = Query(default=None, ge=1, le=2147483647),
+    sort: str = Query(default="newest", pattern=r"^(newest|oldest)$"),
 ) -> dict:
     ensure_project_access(session, user, project_id)
     scope = [DeploymentRun.project_id == project_id]
@@ -296,11 +298,13 @@ def list_deployment_runs(
         scope.append(DeploymentRun.state == state)
     if mode:
         scope.append(DeploymentRun.mode == mode)
+    if deployment_id is not None:
+        scope.append(DeploymentRun.id == deployment_id)
     total = session.scalar(select(func.count(DeploymentRun.id)).where(*scope)) or 0
     rows = session.scalars(
         select(DeploymentRun)
         .where(*scope)
-        .order_by(DeploymentRun.id.desc())
+        .order_by(DeploymentRun.id.asc() if sort == "oldest" else DeploymentRun.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()

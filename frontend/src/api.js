@@ -315,8 +315,12 @@ export const api = {
   createPreview: (projectId, sandboxId, body) => post(`/projects/${projectId}/sandboxes/${sandboxId}/preview-sessions`, body),
   revokePreview: (projectId, id) => del(`/projects/${projectId}/preview-sessions/${id}`),
 
-  deploymentRuns: (projectId, { page = 1, page_size = 30, state = '', mode = '' } = {}, signal) =>
-    get(`/projects/${projectId}/deployment-runs?${new URLSearchParams({ page, page_size, state, mode })}`, signal),
+  deploymentRuns: (projectId, { page = 1, page_size = 30, state = '', mode = '', deployment_id, sort } = {}, signal) => {
+    const query = new URLSearchParams({ page, page_size, state, mode })
+    if (deployment_id) query.set('deployment_id', deployment_id)
+    if (sort) query.set('sort', sort)
+    return get(`/projects/${projectId}/deployment-runs?${query}`, signal)
+  },
   deploymentRun: (projectId, id, signal) => get(`/projects/${projectId}/deployment-runs/${id}`, signal),
   deploymentStepLog: (projectId, runId, step, signal) => get(`/projects/${projectId}/deployment-runs/${runId}/steps/${step}/log`, signal),
   createDeployment: (projectId, body) => post(`/projects/${projectId}/deployment-runs`, body),

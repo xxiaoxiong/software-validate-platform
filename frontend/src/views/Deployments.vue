@@ -2,11 +2,11 @@
 import AcceptancePanel from '../components/domain/AcceptancePanel.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowLeft, RefreshCw } from '@lucide/vue'
+import { ArrowLeft, Copy, RefreshCw, Search } from '@lucide/vue'
 import { api, waitJob } from '../api'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { delay } from '../app/request-scope'
-import { formatTime } from '../app/presentation'
+import { formatTime, relativeTime } from '../app/presentation'
 import JobActivity from '../components/domain/JobActivity.vue'
 import DeploymentSteps from '../components/domain/DeploymentSteps.vue'
 import DeploymentChecks from '../components/domain/DeploymentChecks.vue'
@@ -29,11 +29,21 @@ const runId = computed(() => Number(route.params.runId || route.query.run) || 0)
 const selectedTab = computed(() => tabs.some(([name]) => name === route.query.tab) ? route.query.tab : 'steps')
 const mode = computed(() => Object.hasOwn(modes, route.query.mode) ? route.query.mode : '')
 const state = computed(() => Object.hasOwn(states, route.query.state) ? route.query.state : '')
+function validDeploymentId(value) {
+  return typeof value === 'string' && /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647
+}
+const deploymentId = computed(() => validDeploymentId(route.query.deployment_id) ? route.query.deployment_id : '')
+const sort = computed(() => route.query.sort === 'oldest' ? 'oldest' : 'newest')
+const lookup = ref(deploymentId.value)
+const lookupError = ref('')
+const copyNotice = ref('')
+const hasFilters = computed(() => !!(mode.value || state.value || deploymentId.value))
 const requestedPage = computed(() => {
   const value = Number(route.query.page)
   return Number.isSafeInteger(value) && value > 1 ? value : 1
 })
 const listQuery = computed(() => ({ mode: mode.value || undefined, state: state.value || undefined,
+  deployment_id: deploymentId.value || undefined, sort: sort.value === 'oldest' ? 'oldest' : undefined,
   page: requestedPage.value > 1 ? String(requestedPage.value) : undefined }))
 const runs = ref([])
 const currentPage = ref(1)
@@ -64,6 +74,32 @@ function updateList(next) {
   return router.replace({ name: 'deployments', params: { projectId: props.projectId }, query: { ...listQuery.value, ...next } })
 }
 
+function searchDeployment() {
+  const value = lookup.value.trim()
+  if (value && !validDeploymentId(value)) {
+    lookupError.value = '请输入 1 至 2147483647 之间的部署编号。'
+    return
+  }
+  lookupError.value = ''
+  updateList({ deployment_id: value || undefined, page: undefined })
+}
+
+function resetList() {
+  lookup.value = ''
+  lookupError.value = ''
+  updateList({ state: undefined, mode: undefined, deployment_id: undefined, sort: undefined, page: undefined })
+}
+
+async function copyRunId() {
+  const id = String(runId.value)
+  try {
+    await navigator.clipboard.writeText(id)
+    copyNotice.value = '部署编号已复制。'
+  } catch {
+    copyNotice.value = `可以从标题复制部署编号 ${id}。`
+  }
+}
+
 async function load() {
   listRequest?.abort()
   const request = new AbortController()
@@ -71,7 +107,10 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const data = await api.deploymentRuns(props.projectId, { state: state.value, mode: mode.value, page: requestedPage.value, page_size: limit }, request.signal)
+    const data = await api.deploymentRuns(props.projectId, {
+      state: state.value, mode: mode.value, deployment_id: deploymentId.value, sort: sort.value,
+      page: requestedPage.value, page_size: limit,
+    }, request.signal)
     if (request.signal.aborted) return
     runs.value = data.items
     total.value = data.total
@@ -186,7 +225,8 @@ watch(runId, id => {
   select(id)
   if (!id) load()
 }, { immediate: true })
-watch([mode, state, requestedPage], () => { if (!runId.value) load() })
+watch(deploymentId, value => { lookup.value = value; lookupError.value = '' })
+watch([mode, state, requestedPage, deploymentId, sort], () => { if (!runId.value) load() })
 onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
 </script>
 
@@ -197,6 +237,7 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
       <template #actions>
         <template v-if="runId">
           <RouterLink class="button" :to="{ name: 'deployments', params: { projectId }, query: listQuery }"><ArrowLeft :size="16" />返回部署列表</RouterLink>
+          <button v-if="detail" type="button" @click="copyRunId"><Copy :size="15" />复制部署编号</button>
           <button type="button" :disabled="!!busy || loadingDetail" @click="select(runId)"><RefreshCw :size="15" />刷新</button>
           <button v-if="canOperate && detail" type="button" :disabled="!!busy || deploymentInProgress" @click="makeReport">生成报告</button>
         </template>
@@ -207,6 +248,7 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
       <button v-if="!detail" type="button" @click="runId ? select(runId) : load()">重试</button>
     </StatePanel>
     <p v-if="streamNotice" class="muted" role="status">{{ streamNotice }}</p>
+    <p v-if="copyNotice" class="operation-summary" role="status">{{ copyNotice }}</p>
     <JobActivity v-if="activeJob" :job="activeJob" :project-id="projectId" title="部署任务" />
     <div v-if="reportInfo" class="operation-summary" role="status">报告已生成
       <RouterLink :to="{ name: 'reports', params: { projectId }, query: { report: reportInfo.report_id } }">打开报告 #{{ reportInfo.report_id }}</RouterLink>
@@ -221,11 +263,23 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
         <div class="row"><label for="deployment-state">部署状态</label><select id="deployment-state" :value="state"
           @change="updateList({ state: $event.target.value || undefined, page: undefined })"><option value="">全部状态</option>
           <option v-for="(label, value) in states" :key="value" :value="value">{{ label }}</option></select></div>
+        <div class="row"><label for="deployment-sort">排序</label><select id="deployment-sort" :value="sort"
+          @change="updateList({ sort: $event.target.value === 'oldest' ? 'oldest' : undefined, page: undefined })">
+          <option value="newest">最新优先</option><option value="oldest">最早优先</option>
+        </select></div>
+        <form class="row deployment-search" @submit.prevent="searchDeployment">
+          <label for="deployment-number">部署编号</label>
+          <input id="deployment-number" v-model="lookup" inputmode="numeric" maxlength="10" :aria-invalid="!!lookupError"
+            :aria-describedby="lookupError ? 'deployment-number-error' : undefined" @input="lookupError = ''" />
+          <button type="submit"><Search :size="15" />查找部署</button>
+        </form>
+        <button v-if="hasFilters || sort === 'oldest' || lookup" type="button" @click="resetList">清除筛选</button>
       </div>
+      <p v-if="lookupError" id="deployment-number-error" class="inline-error" role="alert">{{ lookupError }}</p>
       <StatePanel v-if="loading" kind="loading" title="正在读取部署运行" />
-      <StatePanel v-else-if="!runs.length" title="暂无匹配的部署运行" />
-      <DataTable v-else label="部署运行列表">
-        <thead><tr><th scope="col">运行</th><th scope="col">模式</th><th scope="col">状态</th><th scope="col">漂移</th><th scope="col">沙箱</th></tr></thead>
+      <StatePanel v-else-if="!error && !runs.length" :title="hasFilters ? '暂无匹配的部署运行' : '暂无部署运行'" />
+      <DataTable v-else-if="!error" class="deployment-list" label="部署运行列表">
+        <thead><tr><th scope="col">运行</th><th scope="col">模式</th><th scope="col">状态</th><th scope="col">漂移</th><th scope="col">沙箱</th><th scope="col">创建时间</th></tr></thead>
         <tbody>
         <tr v-for="r in runs" :key="r.id">
           <td><RouterLink :to="{ name: 'deployment-detail', params: { projectId, runId: r.id }, query: listQuery }">运行 #{{ r.id }}</RouterLink></td>
@@ -233,10 +287,12 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
           <td><StatusBadge :status="r.state" /></td>
           <td><StatusBadge v-if="r.drift?.status" :status="r.drift.status" /><span v-else class="muted">—</span></td>
           <td><RouterLink :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: r.sandbox_id } }">沙箱 #{{ r.sandbox_id }}</RouterLink></td>
+          <td><time :datetime="r.created_at" :title="formatTime(r.created_at, { includeSeconds: true })">{{ relativeTime(r.created_at) }}</time>
+            <div class="muted">{{ formatTime(r.created_at) }}</div></td>
         </tr>
         </tbody>
       </DataTable>
-      <nav v-if="total > limit" class="pagination" aria-label="部署分页">
+      <nav v-if="!error && total > limit" class="pagination" aria-label="部署分页">
         <button :disabled="loading || currentPage === 1" @click="updateList({ page: currentPage > 2 ? String(currentPage - 1) : undefined })">上一页</button>
         <span>第 {{ currentPage }} / {{ Math.ceil(total / limit) }} 页</span>
         <button :disabled="loading || currentPage * limit >= total" @click="updateList({ page: String(currentPage + 1) })">下一页</button>
@@ -289,4 +345,8 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
 .deployment-tabs { padding: 0; }
 .deployment-tabs [aria-current='page'] { background: var(--brand-soft); color: var(--brand-text); border-color: var(--control-line); }
 .deployment-panel { padding: var(--space-4); }
+.deployment-search input { width: 8rem; }
+.deployment-list :deep(table) { min-width: 42rem; }
+.deployment-list :deep(.status-badge) { white-space: nowrap; }
+#deployment-number-error { margin: 0 var(--space-4) var(--space-3); }
 </style>
