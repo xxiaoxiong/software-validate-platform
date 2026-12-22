@@ -41,6 +41,10 @@ const routeError = computed(() => {
 function chooseProject(event) {
   const id = Number(event.target.value)
   const current = route.meta.parent || route.name
+  if (current === 'jobs') {
+    router.push({ name: 'jobs', params: { projectId: id, jobId: '' } })
+    return
+  }
   const keepsSection = visibleGroups.value.some(group => group.items.some(item => item.name === current))
   router.push({ name: keepsSection ? current : 'dashboard', params: { projectId: id } })
 }

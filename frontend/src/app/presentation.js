@@ -1,5 +1,6 @@
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 const secondFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
+const relativeFormat = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' })
 
 export function artifactArchitectures(artifact) {
   const analysis = artifact?.analysis || {}
@@ -16,6 +17,14 @@ export function formatTime(value, { includeSeconds = false } = {}) {
   return time && Number.isFinite(time.getTime()) ? (includeSeconds ? secondFormat : timeFormat).format(time) : '—'
 }
 
+export function relativeTime(value, now = Date.now()) {
+  const seconds = (new Date(value).getTime() - now) / 1000
+  if (!value || !Number.isFinite(seconds)) return '—'
+  if (Math.abs(seconds) < 60) return '刚刚'
+  const [size, unit] = [[86400, 'day'], [3600, 'hour'], [60, 'minute']].find(([size]) => Math.abs(seconds) >= size)
+  return relativeFormat.format(Math.trunc(seconds / size), unit)
+}
+
 export function remainingTime(value, now = Date.now()) {
   if (!value) return '未设置'
   const left = new Date(value).getTime() - now
@@ -26,13 +35,13 @@ export function remainingTime(value, now = Date.now()) {
   return hours ? `${hours} 小时 ${minutes % 60} 分` : `${minutes} 分钟`
 }
 
-const jobTypes = {
+export const jobTypes = {
   'sandbox.create': '创建沙箱', 'sandbox.start': '启动沙箱', 'sandbox.stop': '停止沙箱',
   'sandbox.delete': '删除沙箱', 'sandbox.reset': '重置沙箱', 'sandbox.snapshot': '创建快照',
   'deployment.execute': '执行部署', 'deployment.checks': '运行检查', 'report.generate': '生成报告',
   'image.validate': '系统镜像实测', 'node.reconcile': '执行节点对账', 'sandbox.reap': '清理过期沙箱',
-  'sandbox.guest_collect': '采集 Guest 事实', 'sandbox.environment_config': '应用环境配置',
-  'sandbox.profile_repair': '启动校正',
+  'sandbox.guest_collect': '采集 Guest 事实（历史）', 'sandbox.environment_config': '应用环境配置',
+  'sandbox.profile_repair': '启动校正', 'sandbox.collect': '采集 Guest 事实',
 }
 
 export function jobLabel(type) {

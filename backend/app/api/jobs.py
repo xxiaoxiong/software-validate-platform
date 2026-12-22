@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
-from app.deps import CurrentUser, DbSession, ensure_project_access
+from app.deps import ADMIN_ONLY_JOBS, CurrentUser, DbSession, ensure_job_access, ensure_project_access
 from app.db import SessionLocal
 from app.errors import ApiError
 from app.models import DeploymentRun, Job, JobAttempt, JobEvent, ReadTicket, Sandbox, User, utcnow
@@ -49,18 +49,35 @@ def list_jobs(
     user: CurrentUser,
     session: DbSession,
     status: str | None = None,
+    job_type: str | None = Query(default=None, max_length=80),
+    job_id: int | None = Query(default=None, gt=0, le=2147483647),
+    sort: str = Query(default="newest", pattern="^(newest|oldest)$"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
 ) -> dict[str, Any]:
     ensure_project_access(session, user, project_id)
-    stmt = select(Job).where(Job.project_id == project_id)
-    count_stmt = select(func.count(Job.id)).where(Job.project_id == project_id)
+    filters = [Job.project_id == project_id]
+    if user.role != "admin":
+        filters.append(Job.type.not_in(ADMIN_ONLY_JOBS))
     if status:
-        stmt = stmt.where(Job.status == status)
-        count_stmt = count_stmt.where(Job.status == status)
-    total = session.scalar(count_stmt) or 0
-    rows = session.scalars(stmt.order_by(Job.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+        filters.append(Job.status == status)
+    if job_type:
+        filters.append(Job.type == job_type)
+    if job_id:
+        filters.append(Job.id == job_id)
+    total = session.scalar(select(func.count(Job.id)).where(*filters)) or 0
+    order = Job.id.asc() if sort == "oldest" else Job.id.desc()
+    rows = session.scalars(select(Job).where(*filters).order_by(order).offset((page - 1) * page_size).limit(page_size)).all()
     return {"items": [job_to_dict(j) for j in rows], "total": total, "page": page, "page_size": page_size}
+
+
+@router.get("/projects/{project_id}/jobs/{job_id}")
+def get_project_job(project_id: int, job_id: int, user: CurrentUser, session: DbSession) -> dict[str, Any]:
+    job = session.get(Job, job_id)
+    if job is None or job.project_id != project_id:
+        raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
+    ensure_job_access(session, user, job)
+    return job_to_dict(job)
 
 
 @router.get("/jobs/{job_id}")
@@ -68,7 +85,7 @@ def get_job(job_id: int, user: CurrentUser, session: DbSession) -> dict[str, Any
     job = session.get(Job, job_id)
     if job is None:
         raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
-    ensure_project_access(session, user, job.project_id)
+    ensure_job_access(session, user, job)
     return job_to_dict(job)
 
 
@@ -83,7 +100,7 @@ def list_events(
     job = session.get(Job, job_id)
     if job is None:
         raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
-    ensure_project_access(session, user, job.project_id)
+    ensure_job_access(session, user, job)
     rows = session.scalars(
         select(JobEvent)
         .where(JobEvent.job_id == job_id, JobEvent.seq > last_seq)
@@ -114,7 +131,7 @@ def _stream_event_batch(job_id: int, user_id: int, seq: int, ticket_id: str | No
         job = session.get(Job, job_id)
         if job is None:
             raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
-        ensure_project_access(session, user, job.project_id)
+        ensure_job_access(session, user, job)
         if ticket_id:
             ticket = session.get(ReadTicket, ticket_id)
             if ticket is None or ticket.revoked_at is not None:
@@ -136,7 +153,7 @@ async def stream_events(
     job = session.get(Job, job_id)
     if job is None:
         raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
-    ensure_project_access(session, user, job.project_id)
+    ensure_job_access(session, user, job)
     ticket = consume_read_ticket(request, session, user, "job.stream", job.project_id, job_id)
     user_id = user.id
     session.close()
@@ -181,7 +198,7 @@ def cancel_job(job_id: int, user: CurrentUser, session: DbSession) -> dict[str, 
     job = session.get(Job, job_id, with_for_update=True)
     if job is None:
         raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
-    ensure_project_access(session, user, job.project_id, "delivery")
+    ensure_job_access(session, user, job, "delivery")
     if job.status in TERMINAL:
         raise ApiError("INVALID_STATE", f"任务已处于终态 {job.status}", status_code=409)
     job.cancel_requested = True

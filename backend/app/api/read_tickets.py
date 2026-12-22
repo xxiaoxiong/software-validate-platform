@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 
 from app.access_tickets import TICKET_TTL_SECONDS
 from app.audit import record_audit
-from app.deps import CurrentUser, DbSession, ensure_project_access
+from app.deps import ADMIN_ONLY_JOBS, CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
 from app.models import Artifact, EnvironmentSnapshot, Job, ReadTicket, Report, Sandbox, User, utcnow
 from app.sandbox.guest import check_guest_path
@@ -34,6 +34,8 @@ def issue_read_ticket(project_id: int, payload: TicketCreate, request: Request, 
     ensure_project_access(session, user, project_id)
     target = session.get(_MODELS[payload.purpose], payload.object_id)
     if target is None or target.project_id != project_id:
+        raise ApiError("NOT_FOUND", "项目内未找到该对象", status_code=404)
+    if isinstance(target, Job) and user.role != "admin" and target.type in ADMIN_ONLY_JOBS:
         raise ApiError("NOT_FOUND", "项目内未找到该对象", status_code=404)
     if payload.purpose == "guest.download":
         path = check_guest_path(payload.path)

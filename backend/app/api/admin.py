@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 
 from app.audit import record_audit
 from app.config import get_settings
-from app.deps import CurrentUser, DbSession, ensure_project_access, require_admin
+from app.deps import ADMIN_ONLY_JOBS, CurrentUser, DbSession, ensure_project_access, require_admin
 from app.errors import ApiError
 from app.jobs.queue import enqueue
 from app.models import (
@@ -87,14 +87,17 @@ def dashboard(user: CurrentUser, session: DbSession, project_id: int | None = No
         select(Report).where(Report.project_id.in_(visible_projects)).order_by(Report.id.desc()).limit(5)
     ).all()
     failed_states = ("FAILED", "TIMED_OUT", "NEEDS_MANUAL_RECOVERY")
+    visible_jobs = [Job.project_id.in_(visible_projects)]
+    if user.role != "admin":
+        visible_jobs.append(Job.type.not_in(ADMIN_ONLY_JOBS))
     failed_jobs = session.scalars(
         select(Job)
-        .where(Job.project_id.in_(visible_projects), Job.status.in_(failed_states))
+        .where(*visible_jobs, Job.status.in_(failed_states))
         .order_by(Job.id.desc())
         .limit(5)
     ).all()
     job_counts = dict(session.execute(
-        select(Job.status, func.count(Job.id)).where(Job.project_id.in_(visible_projects)).group_by(Job.status)
+        select(Job.status, func.count(Job.id)).where(*visible_jobs).group_by(Job.status)
     ).all())
     active_states = ("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED")
     reservations = session.execute(
@@ -274,14 +277,19 @@ def update_node_admission(node_id: int, payload: NodeAdmission, user: CurrentUse
 
 
 @router.post("/execution-nodes/{node_id}/reconcile", status_code=202)
-def reconcile(node_id: int, user: CurrentUser, session: DbSession) -> dict:
+def reconcile(node_id: int, user: CurrentUser, session: DbSession, project_id: int | None = Query(default=None, gt=0)) -> dict:
     require_admin(user)
     node = session.get(ExecutionNode, node_id)
     if node is None:
         raise ApiError("NOT_FOUND", "执行节点不存在", status_code=404)
+    if project_id is None:
+        project_id = session.scalar(select(func.min(Project.id)).where(Project.archived.is_(False)))
+        if project_id is None:
+            raise ApiError("NO_PROJECT", "尚无活动项目，无法记录对账任务", status_code=409)
+    ensure_project_access(session, user, project_id)
     job, created = enqueue(
         session,
-        project_id=session.scalar(select(func.min(__import__("app.models", fromlist=["Project"]).Project.id))),
+        project_id=project_id,
         type="node.reconcile",
         payload={"node_id": node.id},
         created_by=user.id,

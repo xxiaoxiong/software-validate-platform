@@ -419,7 +419,7 @@ async function reconcileNode(node) {
   busy.value = `对账节点 ${node.name}`
   job.value = null
   try {
-    const data = await api.reconcileNode(node.id)
+    const data = await api.reconcileNode(node.id, props.projectId)
     job.value = await waitJob(data.job_id, { timeoutMs: 600000, intervalMs: 2000 })
     if (jobFailed(job.value)) {
       error.value = `对账任务失败：${jobErrorText(job.value) || job.value.status}`

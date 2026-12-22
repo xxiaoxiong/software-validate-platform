@@ -12,6 +12,36 @@ from browser_oci_analysis import open_analysis, upload
 from browser_workbench import ROOT, VIEWS, no_overflow
 
 
+def verify_job_workspace(page, nav, project_id, destination):
+    base = page.url.split("/projects/", 1)[0]
+    headers = {"Authorization": "Bearer " + page.evaluate("localStorage.getItem('vvp_token')")}
+    summary = page.request.get(f"{base}/api/v1/dashboard", headers=headers).json()
+    assert summary["counts"]["sandboxes"] == 0, "Only exercise cleanup on the disposable, empty control plane"
+    nav.get_by_role("link", name="系统管理", exact=True).click()
+    page.get_by_role("navigation", name="系统管理栏目").get_by_role("button", name="项目资源", exact=True).click()
+    page.get_by_role("button", name="立即清理过期沙箱", exact=True).click()
+    with page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith("/system/reap")) as submitted:
+        page.get_by_role("dialog").get_by_role("button", name="确认执行", exact=True).click()
+    assert submitted.value.status == 202
+    job_id = submitted.value.json()["job_id"]
+    page.get_by_role("link", name="任务中心", exact=True).click()
+    page.get_by_label("任务类型", exact=True).select_option("sandbox.reap")
+    page.get_by_label("任务编号", exact=True).fill(str(job_id))
+    page.get_by_role("button", name="查找任务", exact=True).click()
+    table = page.get_by_role("region", name="项目任务列表", exact=True)
+    table.get_by_role("link", name=f"清理过期沙箱 #{job_id}", exact=True).click()
+    expect(page.get_by_role("heading", name=f"任务 #{job_id}", exact=True)).to_be_visible()
+    expect(page.get_by_text("执行成功", exact=True).first).to_be_visible(timeout=30_000)
+    actual = page.request.get(f"{base}/api/v1/projects/{project_id}/jobs/{job_id}", headers=headers).json()
+    assert actual["project_id"] == project_id and actual["type"] == "sandbox.reap" and actual["status"] == "SUCCEEDED"
+    page.get_by_role("link", name="返回列表", exact=True).click()
+    expect(page.get_by_label("任务编号", exact=True)).to_have_value(str(job_id))
+    expect(page.get_by_label("任务类型", exact=True)).to_have_value("sandbox.reap")
+    no_overflow(page)
+    page.screenshot(path=destination / "clean-workbench-job-workspace.jpg", quality=87, animations="disabled")
+    return {"id": job_id, "type": actual["type"], "project": project_id, "status": actual["status"]}
+
+
 def check_oci(page, nav, archive, destination):
     nav.get_by_role("link", name="产品与制品", exact=True).click()
     page.get_by_role("button", name="新建产品", exact=True).click()
@@ -186,6 +216,10 @@ def main():
             assert archive, "Asset context verification needs the actual product version prepared by OCI verification"
             result["packaged_asset_context"] = check_asset_context(page, destination, result["packaged_oci_analysis"]["version_id"], imported_snapshot)
             checks["packaged_validation_starts_from_asset_version"] = True
+        if os.environ.get("AT14_JOB_WORKSPACE") == "1":
+            assert archive, "The project version must be prepared before submitting the lab cleanup job"
+            result["packaged_job_workspace"] = verify_job_workspace(page, nav, result["project_id"], destination)
+            checks["packaged_job_workspace_preserves_scope_and_filters"] = True
         assert not errors, errors
         browser.close()
     result.update(status="PASS", detail="Packaged workbench opened through local SSH forwarding after the Guest reboot")

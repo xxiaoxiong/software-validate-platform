@@ -8,10 +8,11 @@ from sqlalchemy.orm import Session
 
 from app.db import get_session
 from app.errors import ApiError
-from app.models import Project, ProjectMember, User
+from app.models import Job, Project, ProjectMember, User
 from app.security import decode_access_token
 
 ROLE_ORDER = {"viewer": 1, "delivery": 2, "engineer": 3, "admin": 4}
+ADMIN_ONLY_JOBS = ("node.reconcile", "sandbox.reap")
 _READ = frozenset({"project.read"})
 _DELIVERY = _READ | {"validation.run", "deployment.execute", "acceptance.record", "acceptance.sign", "report.publish"}
 _ENGINEERING = _DELIVERY | {"asset.manage", "sandbox.manage", "project.members"}
@@ -95,6 +96,12 @@ def ensure_project_access(
 
 def ensure_project_role(session: Session, user: User, project_id: int, minimum: str) -> None:
     ensure_project_access(session, user, project_id, minimum)
+
+
+def ensure_job_access(session: Session, user: User, job: Job, minimum: str = "viewer") -> None:
+    ensure_project_access(session, user, job.project_id, minimum)
+    if user.role != "admin" and job.type in ADMIN_ONLY_JOBS:
+        raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
 
 
 def ensure_project_capability(session: Session, user: User, project_id: int, capability: str) -> Project:

@@ -1,22 +1,23 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { CircleAlert, CircleCheck, CircleDashed, CircleHelp, CirclePause, Loader } from '@lucide/vue'
+import { jobStatusLabels } from '../../app/job-status'
 
 const props = defineProps<{ status?: string | null; label?: string }>()
 type Kind = 'good' | 'active' | 'bad' | 'warn' | 'neutral' | 'pending'
 const states: Record<string, [string, Kind]> = {
-  RUNNING: ['运行中', 'active'], CLAIMED: ['已认领', 'active'], CREATING: ['创建中', 'active'],
-  QUEUED: ['等待执行', 'pending'], CANCEL_REQUESTED: ['等待取消', 'pending'], WAITING_USER: ['等待操作', 'warn'],
-  SUCCEEDED: ['执行成功', 'good'], PASS: ['通过', 'good'], COLLECTED: ['已采集', 'good'], VERIFIED: ['复现已验证', 'good'],
-  PASS_IN_SCOPE: ['范围内通过', 'good'], ONLINE: ['在线', 'active'], FAILED: ['失败', 'bad'],
+  RUNNING: [jobStatusLabels.RUNNING, 'active'], CLAIMED: [jobStatusLabels.CLAIMED, 'active'], CREATING: ['创建中', 'active'],
+  QUEUED: [jobStatusLabels.QUEUED, 'pending'], CANCEL_REQUESTED: [jobStatusLabels.CANCEL_REQUESTED, 'pending'], WAITING_USER: [jobStatusLabels.WAITING_USER, 'warn'],
+  SUCCEEDED: [jobStatusLabels.SUCCEEDED, 'good'], PASS: ['通过', 'good'], COLLECTED: ['已采集', 'good'], VERIFIED: ['复现已验证', 'good'],
+  PASS_IN_SCOPE: ['范围内通过', 'good'], ONLINE: ['在线', 'active'], FAILED: [jobStatusLabels.FAILED, 'bad'],
   FAIL: ['失败', 'bad'], ERROR: ['错误', 'bad'], BLOCKED: ['阻断', 'bad'], CHECKS_FAILED: ['检查失败', 'bad'],
-  TIMED_OUT: ['已超时', 'bad'], NEEDS_MANUAL_RECOVERY: ['需人工恢复', 'warn'], INCOMPLETE: ['未完成', 'warn'],
+  TIMED_OUT: [jobStatusLabels.TIMED_OUT, 'bad'], NEEDS_MANUAL_RECOVERY: [jobStatusLabels.NEEDS_MANUAL_RECOVERY, 'warn'], INCOMPLETE: ['未完成', 'warn'],
   CONDITIONAL: ['有条件通过', 'warn'], DEGRADED: ['存在复现差异', 'warn'], RISK: ['有风险', 'warn'], WARNING: ['需关注', 'warn'],
   PASS_WITH_RISK: ['通过，有风险', 'warn'], NOT_APPLICABLE: ['不适用', 'neutral'],
   STABLE: ['稳定', 'good'], DRIFT_DETECTED: ['存在漂移', 'warn'], UNKNOWN: ['未知', 'neutral'],
   SKIP: ['已跳过', 'neutral'],
   DRAFT: ['待确认', 'pending'], DRAFT_MANUAL_REVIEW: ['需人工核对', 'warn'], CONFIRMED: ['已确认', 'good'], SIGNED: ['已签验', 'good'],
-  UNVERIFIED: ['未验证', 'neutral'], CANCELLED: ['已取消', 'neutral'], STOPPED: ['已停止', 'neutral'],
+  UNVERIFIED: ['未验证', 'neutral'], CANCELLED: [jobStatusLabels.CANCELLED, 'neutral'], STOPPED: ['已停止', 'neutral'],
   SUPERSEDED: ['已替换', 'neutral'],
   DELETED: ['已删除', 'neutral'], OFFLINE: ['离线', 'neutral'], DIAGNOSTIC: ['诊断运行', 'warn'],
 }

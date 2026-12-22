@@ -349,11 +349,14 @@ export const api = {
   updateNodeAdmission: (id, enabled) => request(`/execution-nodes/${id}/admission`, { method: 'PATCH', body: { enabled } }),
   createNode: (body) => post('/execution-nodes', body),
   syncNode: (id) => post(`/execution-nodes/${id}/sync`),
-  reconcileNode: (id) => post(`/execution-nodes/${id}/reconcile`),
+  reconcileNode: (id, projectId) => post(`/execution-nodes/${id}/reconcile?project_id=${projectId}`),
   reap: () => post('/system/reap'),
 
-  jobs: (projectId, { page = 1, status = '', pageSize = 20, signal } = {}) =>
-    get(`/projects/${projectId}/jobs?${new URLSearchParams({ page, page_size: pageSize, ...(status ? { status } : {}) })}`, signal),
+  jobs: (projectId, { page = 1, status = '', pageSize = 20, type = '', jobId = '', sort = 'newest', signal } = {}) =>
+    get(`/projects/${projectId}/jobs?${new URLSearchParams({
+      page, page_size: pageSize, sort, ...(status ? { status } : {}), ...(type ? { job_type: type } : {}), ...(jobId ? { job_id: jobId } : {}),
+    })}`, signal),
+  projectJob: (projectId, id, signal) => get(`/projects/${projectId}/jobs/${id}`, signal),
   job: (id, signal) => get(`/jobs/${id}`, signal),
   jobEvents: (id, { lastSeq = 0, signal } = {}) => get(`/jobs/${id}/events?last_seq=${lastSeq}`, signal),
   cancelJob: (id) => post(`/jobs/${id}/cancel`)

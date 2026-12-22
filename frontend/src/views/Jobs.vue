@@ -1,10 +1,11 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ArrowLeft, RefreshCw } from '@lucide/vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ArrowLeft, Copy, RefreshCw } from '@lucide/vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, streamJobEvents } from '../api'
 import { confirmAction } from '../app/confirm'
-import { errorMessage, formatTime, jobLabel, jobStage } from '../app/presentation'
+import { errorMessage, formatTime, jobLabel, jobStage, jobTypes, relativeTime } from '../app/presentation'
+import { jobStatusLabels } from '../app/job-status'
 import PageHeader from '../components/ui/PageHeader.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import DataTable from '../components/ui/DataTable.vue'
@@ -12,15 +13,40 @@ import StatusBadge from '../components/ui/StatusBadge.vue'
 
 const props = defineProps({ projectId: Number, user: Object })
 const route = useRoute()
+const router = useRouter()
 const jobId = Number(route.params.jobId) || null
-const status = ref(typeof route.query.status === 'string' ? route.query.status : '')
-const currentPage = ref(1)
+const visibleTypes = computed(() => props.user?.role === 'admin'
+  ? jobTypes
+  : Object.fromEntries(Object.entries(jobTypes).filter(([type]) => !['node.reconcile', 'sandbox.reap'].includes(type))))
+const positiveNumber = (value, limit = Number.MAX_SAFE_INTEGER) => {
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) return null
+  const number = Number(value)
+  return Number.isSafeInteger(number) && number > 0 && number <= limit ? number : null
+}
+const currentPage = computed(() => positiveNumber(route.query.page) || 1)
+const filters = computed(() => ({
+  status: typeof route.query.status === 'string' && Object.hasOwn(jobStatusLabels, route.query.status) ? route.query.status : '',
+  type: typeof route.query.type === 'string' && Object.hasOwn(visibleTypes.value, route.query.type) ? route.query.type : '',
+  jobId: positiveNumber(route.query.job, 2147483647) || '',
+  sort: route.query.sort === 'oldest' ? 'oldest' : 'newest',
+}))
+const listQuery = computed(() => ({
+  page: currentPage.value === 1 ? undefined : currentPage.value,
+  status: filters.value.status || undefined,
+  type: filters.value.type || undefined,
+  job: filters.value.jobId || undefined,
+  sort: filters.value.sort === 'oldest' ? 'oldest' : undefined,
+}))
+const idInput = ref(String(filters.value.jobId))
+const searchError = ref('')
+const filtered = computed(() => Boolean(filters.value.status || filters.value.type || filters.value.jobId))
 const list = ref(null)
 const detail = ref(null)
 const events = ref([])
 const eventCursor = ref(0)
 const streamState = ref('idle')
 const error = ref('')
+const feedback = ref('')
 const busy = ref(false)
 const cancelling = ref(false)
 const membership = ref('')
@@ -78,12 +104,8 @@ async function load() {
   busy.value = true
   try {
     if (jobId) {
-      const job = await api.job(jobId, signal)
-      if (job.project_id !== props.projectId) {
-        detail.value = null
-        error.value = '该任务不在当前项目中。'
-        return
-      }
+      const job = await api.projectJob(props.projectId, jobId, signal)
+      if (signal.aborted) return
       if (!detail.value || job.event_seq >= detail.value.event_seq) detail.value = job
       if (!streaming) {
         const page = await api.jobEvents(jobId, { lastSeq: eventCursor.value, signal })
@@ -92,7 +114,8 @@ async function load() {
         followEvents()
       }
     } else {
-      list.value = await api.jobs(props.projectId, { page: currentPage.value, pageSize, status: status.value, signal })
+      const result = await api.jobs(props.projectId, { page: currentPage.value, pageSize, ...filters.value, signal })
+      if (!signal.aborted) list.value = result
     }
   } catch (failure) {
     if (!signal.aborted) error.value = failure.message
@@ -114,10 +137,46 @@ async function cancelJob() {
   }
 }
 
-function pageTo(page) {
-  currentPage.value = page
-  load()
+function changeQuery(values) {
+  return router.push({ name: 'jobs', params: { projectId: props.projectId }, query: { ...listQuery.value, ...values } })
 }
+
+function selectFilter(field, value) {
+  return changeQuery({ [field]: value || undefined, page: undefined })
+}
+
+function searchById() {
+  const value = idInput.value.trim()
+  const id = positiveNumber(value, 2147483647)
+  if (value && !id) {
+    searchError.value = '请输入有效的正整数任务编号。'
+    return
+  }
+  searchError.value = ''
+  idInput.value = id ? String(id) : ''
+  return selectFilter('job', id)
+}
+
+function clearFilters() {
+  return changeQuery({ status: undefined, type: undefined, job: undefined, sort: undefined, page: undefined })
+}
+
+async function copyJobId() {
+  try {
+    await navigator.clipboard.writeText(String(jobId))
+    feedback.value = '任务编号已复制。'
+  } catch {
+    feedback.value = `请手动复制任务编号 ${jobId}。`
+  }
+}
+
+watch(() => route.query, () => {
+  if (jobId || route.name !== 'jobs' || Number(route.params.projectId) !== props.projectId || route.params.jobId) return
+  idInput.value = String(filters.value.jobId)
+  searchError.value = ''
+  list.value = null
+  load()
+})
 
 onMounted(async () => {
   if (jobId) {
@@ -142,12 +201,14 @@ onBeforeUnmount(() => {
     <PageHeader :title="jobId ? '任务 #' + jobId : '任务中心'"
       :description="jobId ? '查看执行阶段、实际事件与取消结果。' : '查看当前项目的队列、运行状态与历史任务。'">
       <template #actions>
-        <RouterLink v-if="jobId" class="button" :to="{ name: 'jobs', params: { projectId } }"><ArrowLeft :size="15" />返回列表</RouterLink>
+        <RouterLink v-if="jobId" class="button" :to="{ name: 'jobs', params: { projectId }, query: listQuery }"><ArrowLeft :size="15" />返回列表</RouterLink>
+        <button v-if="detail" type="button" @click="copyJobId"><Copy :size="15" />复制任务编号</button>
         <button type="button" :disabled="busy" @click="load"><RefreshCw :size="15" />刷新</button>
         <button v-if="canCancel" type="button" :disabled="cancelling" class="danger-outline" @click="cancelJob">取消任务</button>
       </template>
     </PageHeader>
     <StatePanel v-if="error" kind="error" title="任务请求未完成" :detail="error"><button type="button" @click="load">重试</button></StatePanel>
+    <p v-if="feedback" class="operation-summary" role="status">{{ feedback }}</p>
     <template v-if="jobId && detail">
       <section class="surface job-summary" aria-label="任务摘要">
         <div><span class="muted">任务类型</span><strong>{{ jobLabel(detail.type) }}</strong></div>
@@ -172,30 +233,72 @@ onBeforeUnmount(() => {
       </section>
     </template>
     <template v-else-if="!jobId">
-      <section class="surface">
-        <div class="toolbar">
-          <label for="job-status">任务状态</label>
-          <select id="job-status" v-model="status" @change="pageTo(1)">
-            <option value="">全部状态</option>
-            <option v-for="item in ['QUEUED', 'RUNNING', 'WAITING_USER', 'SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED', 'NEEDS_MANUAL_RECOVERY']" :key="item" :value="item">{{ item }}</option>
-          </select>
+      <section class="surface" aria-label="项目任务" :aria-busy="busy">
+        <div class="toolbar job-filters">
+          <div class="row">
+            <label for="job-status">任务状态</label>
+            <select id="job-status" :value="filters.status" @change="selectFilter('status', $event.target.value)">
+              <option value="">全部状态</option>
+              <option v-for="(label, value) in jobStatusLabels" :key="value" :value="value">{{ label }}</option>
+            </select>
+          </div>
+          <div class="row">
+            <label for="job-type">任务类型</label>
+            <select id="job-type" :value="filters.type" @change="selectFilter('type', $event.target.value)">
+              <option value="">全部类型</option>
+              <option v-for="(label, value) in visibleTypes" :key="value" :value="value">{{ label }}</option>
+            </select>
+          </div>
+          <div class="row">
+            <label for="job-sort">排序</label>
+            <select id="job-sort" :value="filters.sort" @change="selectFilter('sort', $event.target.value === 'oldest' ? 'oldest' : '')">
+              <option value="newest">最新优先</option><option value="oldest">最早优先</option>
+            </select>
+          </div>
+          <form class="row job-search" role="search" @submit.prevent="searchById">
+            <label for="job-number">任务编号</label>
+            <input id="job-number" v-model="idInput" inputmode="numeric" maxlength="10" :aria-invalid="Boolean(searchError)"
+              :aria-describedby="searchError ? 'job-search-error' : undefined" />
+            <button type="submit">查找任务</button>
+          </form>
+          <button v-if="filters.status || filters.type || filters.jobId || filters.sort === 'oldest'" type="button" class="text-button" @click="clearFilters">清除筛选</button>
         </div>
-        <DataTable v-if="list?.items.length" label="项目任务列表">
+        <p v-if="searchError" id="job-search-error" class="inline-error" role="alert">{{ searchError }}</p>
+        <DataTable v-if="list?.items.length" class="job-table" label="项目任务列表">
           <thead><tr><th scope="col">任务</th><th scope="col">状态</th><th scope="col">执行阶段</th><th scope="col">创建时间</th></tr></thead>
           <tbody><tr v-for="item in list.items" :key="item.id">
-            <td><RouterLink :to="{ name: 'jobs', params: { projectId, jobId: item.id } }">{{ jobLabel(item.type) }} <code>#{{ item.id }}</code></RouterLink></td>
-            <td><StatusBadge :status="item.status" /></td><td>{{ jobStage(item) }}</td><td><time :datetime="item.created_at">{{ formatTime(item.created_at) }}</time></td>
+            <td><RouterLink :to="{ name: 'jobs', params: { projectId, jobId: item.id }, query: listQuery }">{{ jobLabel(item.type) }} <code>#{{ item.id }}</code></RouterLink></td>
+            <td><StatusBadge :status="item.status" /></td><td>{{ jobStage(item) }}</td>
+            <td><time :datetime="item.created_at">{{ formatTime(item.created_at) }}</time><div class="muted">{{ relativeTime(item.created_at) }}</div></td>
           </tr></tbody>
         </DataTable>
         <StatePanel v-else-if="busy" kind="loading" title="正在载入任务" />
-        <StatePanel v-else-if="!error" title="暂无匹配任务" detail="当前项目执行的任务会在此列出。" />
+        <StatePanel v-else-if="!error" :title="currentPage > 1 ? '该页没有任务' : '暂无匹配任务'"
+          :detail="currentPage > 1 ? '返回第一页查看现有任务。' : filtered ? '调整筛选条件或核对任务编号。' : '当前项目的执行记录将在此显示。'">
+          <button v-if="currentPage > 1" type="button" @click="changeQuery({ page: undefined })">返回第一页</button>
+          <button v-else-if="filtered" type="button" @click="clearFilters">重置筛选</button>
+        </StatePanel>
         <footer v-if="list && list.total > pageSize" class="pagination">
           <span>共 {{ list.total }} 条 · 第 {{ currentPage }} / {{ totalPages }} 页</span>
-          <button :disabled="currentPage <= 1 || busy" @click="pageTo(currentPage - 1)">上一页</button>
-          <button :disabled="currentPage >= totalPages || busy" @click="pageTo(currentPage + 1)">下一页</button>
+          <button :disabled="currentPage <= 1 || busy" @click="changeQuery({ page: currentPage > 2 ? currentPage - 1 : undefined })">上一页</button>
+          <button :disabled="currentPage >= totalPages || busy" @click="changeQuery({ page: currentPage + 1 })">下一页</button>
         </footer>
       </section>
     </template>
     <StatePanel v-else-if="busy" kind="loading" title="正在载入任务" />
   </div>
 </template>
+
+<style scoped>
+.job-search input { width: 9rem; max-width: 100%; }
+.job-filters { column-gap: var(--space-4); }
+.job-filters :is(.row, .job-search) { min-width: 0; }
+.job-filters select { max-width: 100%; }
+.job-table :deep(table) { min-width: 39rem; }
+.job-table :deep(.status-badge) { white-space: nowrap; }
+@media (max-width: 620px) {
+  .job-filters > .row { display: grid; width: 100%; grid-template-columns: 5rem minmax(0, 1fr); }
+  .job-filters > .job-search { grid-template-columns: 5rem minmax(0, 1fr) auto; }
+  .job-search input { width: 100%; min-width: 0; }
+}
+</style>
