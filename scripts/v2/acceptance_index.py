@@ -92,7 +92,7 @@ def regression_evidence(item):
         "AT-11": ("template-report-regression.json", "browser-evidence-views.json"),
         "AT-12": ("recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json", "recovery-enospc.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
-        "AT-14": tuple(f"clean-linux-e1-job-center-{release}/{name}"
+        "AT-14": tuple(f"clean-linux-e1-knowledge-workspace-{release}-docker/{name}"
                        for release in ("jammy", "noble") for name in ("result.json", "web-e2e-result.json")),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
@@ -159,6 +159,7 @@ def regression_evidence(item):
             and release.get("checks", {}).get("web_e2e")
             and release.get("checks", {}).get("guest_removed")
             and browser.get("checks", {}).get("packaged_job_workspace_preserves_scope_and_filters") is True
+            and browser.get("checks", {}).get("packaged_knowledge_workspace_persists_note_and_filters") is True
             for release, browser in zip(records[::2], records[1::2], strict=True)
         )
     else:
