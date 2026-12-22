@@ -146,4 +146,6 @@
 
 - 旧终端候选在关页与会话上限检查并发时，WebSocket 的同步数据库清理等待 HTTP 持有的行锁。移动 WebSocket 数据库操作后，两款浏览器均完成关闭释放、续开及 Guest 清理。旧试验 Guest #131 已恢复清理。旧候选的两个 Ubuntu 同时发现任务类型切换覆盖编号，修复后双浏览器核对编号继续保留。[实际行锁](../../artifacts/v2/test-evidence/terminal-exit-db-wait.txt) · [失败试验清理](../../artifacts/v2/test-evidence/terminal-exit-failed-trial-cleanup.json) · [旧 22.04](../../artifacts/v2/test-evidence/clean-linux-e1-terminal-pacing-jammy/result.json) · [旧 24.04](../../artifacts/v2/test-evidence/clean-linux-e1-terminal-pacing-noble/result.json) · [双浏览器](../../artifacts/v2/test-evidence/job-draft-restored.json)
 
+- 条件报告试验保留了两种真实拒绝。验证尝试未绑定镜像证据时，已签验归档仍为未完成。尝试建立后才发布验收清单时，部署因绑定不符返回 409。重新按工作台顺序发布并绑定后完成实测。失败试验的 Guest 已删除，未完成的截图上传已在隔离栈取消并清理。[缺镜像证据时的归档](../../artifacts/v2/test-evidence/conditional-report-unbound-plan-archives.txt) · [清单绑定](../../artifacts/v2/test-evidence/browser-conditional-report-checklist-order.log) · [上传清理](../../artifacts/v2/test-evidence/conditional-trial-upload-cleanup.json)
+
 本文件中的浏览器通过范围具体到列出的场景。完整 V2-01～19 与 V1 回归状态以 [逐项进度](PROGRESS.md) 为准。
