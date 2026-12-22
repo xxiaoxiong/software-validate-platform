@@ -5,6 +5,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -156,6 +157,9 @@ def main():
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         errors = []
         page.on("pageerror", lambda failure: errors.append(type(failure).__name__))
+        page.on("requestfailed", lambda request: print(
+            f"Browser request failed: {request.method} {urlsplit(request.url).path} {request.failure}", flush=True,
+        ) if request.failure != "net::ERR_ABORTED" else None)
         page.goto(browser_base)
         expect(page.get_by_role("heading", name="登录工作台")).to_be_visible()
         page.get_by_label("用户名", exact=True).fill("admin")

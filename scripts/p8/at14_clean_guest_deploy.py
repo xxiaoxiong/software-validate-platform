@@ -253,25 +253,28 @@ def start_tunnel(transport: Any, local_port: int, remote_host: str, remote_port:
                 chan = transport.open_channel(
                     "direct-tcpip", (remote_host, remote_port), self.client.getpeername()
                 )
-            except Exception:
+            except (EOFError, OSError, paramiko.SSHException) as failure:
+                log(f"浏览器 SSH 转发无法打开通道（{type(failure).__name__}）")
                 self.client.close()
                 return
             if chan is None:
                 self.client.close()
                 return
             try:
-                while True:
-                    readable, _, _ = select.select([self.client, chan], [], [])
-                    if self.client in readable:
-                        data = self.client.recv(4096)
-                        if not data:
-                            break
-                        chan.sendall(data)
-                    if chan in readable:
-                        data = chan.recv(4096)
-                        if not data:
-                            break
-                        self.client.sendall(data)
+                peers = {self.client: chan, chan: self.client}
+                while peers and transport.is_active():
+                    readable, _, _ = select.select(tuple(peers), [], [], 1)
+                    for source in readable:
+                        target = peers[source]
+                        data = source.recv(65536)
+                        if data:
+                            target.sendall(data)
+                            continue
+                        del peers[source]
+                        if source is self.client:
+                            chan.shutdown_write()
+                        else:
+                            self.client.shutdown(socket.SHUT_WR)
             except (EOFError, OSError, paramiko.SSHException):
                 # A browser may close an idle connection or cancel a request during navigation.
                 pass
