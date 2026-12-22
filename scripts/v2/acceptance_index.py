@@ -90,12 +90,13 @@ def regression_evidence(item):
         "AT-09": ("v1-deployment-regression/result.json", "validation-recovery.json"),
         "AT-10": ("browser-guest.json", "browser-validation.json"),
         "AT-11": ("template-report-regression.json", "browser-evidence-views.json"),
-        "AT-12": ("recovery-inspection/recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json", "recovery-enospc.json"),
+        "AT-12": ("recovery-inspection/recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json",
+                  "recovery-enospc.json", "interrupted-validation-replay/browser-interrupted-validation.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
         "AT-14": (
-            "offline-inventory-e1-recovery-inspection.json", "recovery-inspection-build-binding.json",
-            "clean-linux-e1-recovery-full-jammy/result.json", "clean-linux-e1-recovery-full-jammy/web-e2e-result.json",
-            "clean-linux-e1-recovery-full-noble/result.json", "clean-linux-e1-recovery-full-noble/web-e2e-result.json",
+            "offline-inventory-e1-validation-recovery.json", "validation-recovery-build-binding.json",
+            "clean-linux-e1-validation-recovery-jammy/result.json", "clean-linux-e1-validation-recovery-jammy/web-e2e-result.json",
+            "clean-linux-e1-validation-recovery-noble/result.json", "clean-linux-e1-validation-recovery-noble/web-e2e-result.json",
         ),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
@@ -151,13 +152,17 @@ def regression_evidence(item):
                   and [row["verdict"] for row in replay["report_versions"]] == ["FAILED", "INCOMPLETE", "PASS_IN_SCOPE"]
                   and replay["report_links"]["traceable_differences_and_limitations"] is True)
     elif item == "AT-12":
-        faults, steps, cleanup, disk = records
+        faults, steps, cleanup, disk, workflow = records
         recovery = faults["checks"]["recovery_readback"]
         passed = (faults["checks"].get("worker_loss_does_not_replay_managed_step") is True
                   and faults["deployment"]["attempts"] == 1 and recovery["active"]["state"] == "active"
                   and recovery["stopped"]["state"] in {"stopped", "not_present"}
                   and recovery["active"]["unit"] == recovery["stopped"]["unit"]
                   and faults["checks"]["same_guest_redeployment_denied_after_verification"] == 409
+                  and workflow["status"] == "PASS" and workflow["recovered"]["new_attempt_waited_for_restore"]
+                  and workflow["old"]["sandbox"] != workflow["recovered"]["sandbox"]
+                  and workflow["stale_attempt_replay"]["error"] == "STALE_ATTEMPT"
+                  and len(workflow["archives"]) == 2 and all(row["file_hash_matches"] for row in workflow["archives"])
                   and steps["cases"]["cancel"]["interruption"]["unit_stopped"] is True
                   and cleanup["failed_delete"]["reservation"] == "RESERVED" and cleanup["retry"]["overlay_removed"] is True
                   and disk["actual_filesystem_enospc"] is True and all(disk["restored"].values()))

@@ -794,7 +794,7 @@ async function restore() {
 }
 
 function startNewAttempt() {
-  if (busy.value || pendingOperation.value) return
+  if (restoring.value || busy.value || pendingOperation.value) return
   clearDerived()
   activeStep.value = 2
   notice.value = '再次运行预检时会固定新的资产版本，历史尝试仍在任务中。'
@@ -816,7 +816,7 @@ onMounted(async () => {
     <PageHeader :title="task?.title || '验证工作区'" description="以客户快照和软件版本为起点，分阶段完成分析、部署和验收。">
       <template #actions>
         <RouterLink class="button" :to="{ name: 'wizard', params: { projectId } }">返回验证任务</RouterLink>
-        <button v-if="attempt" type="button" :disabled="Boolean(busy || pendingOperation)" @click="startNewAttempt">准备新尝试</button>
+        <button v-if="attempt" type="button" :disabled="Boolean(restoring || busy || pendingOperation)" @click="startNewAttempt">准备新尝试</button>
         <button :disabled="loading || !!busy" @click="loadLists">刷新资产</button>
       </template>
     </PageHeader>
