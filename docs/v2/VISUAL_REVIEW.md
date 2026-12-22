@@ -26,6 +26,8 @@ Chrome 158 首批浏览器执行包含登录、十个功能入口、环境快照
 
 当前版本已用 Chrome 158 和 Edge 159 在原生 125% 复跑。目视复核 1280×720 的部署列表与 1440×900 的任务时间线。顶栏操作和正文右侧完整，宽表内容在表内查看。[Chrome](../../artifacts/v2/test-evidence/native-zoom-chrome/browser-workbench.json) · [Edge](../../artifacts/v2/test-evidence/native-zoom-msedge/browser-workbench.json) · [部署列表](../../artifacts/v2/screenshots/native-zoom-chrome/1280x720/deployments.jpg) · [任务时间线](../../artifacts/v2/screenshots/native-zoom-msedge/1440x900/job-timeline.jpg)
 
+常见问题长标题在列表限制两行并保留完整编号，详情显示正文全称。通过 412×892 的实际页面复核详情在视口内直接打开，关闭后焦点回到原记录。[桌面](../../artifacts/v2/screenshots/knowledge-workspace-chrome/1280x720/knowledge-filtered-detail.jpg) · [窄屏](../../artifacts/v2/screenshots/knowledge-workspace-msedge/412x892/knowledge-filtered-detail.jpg)
+
 评分待用户或指定评审人员确认。自动检查、截图与上述开发审查已归档。[缩放、对比度与长列表断言](../../artifacts/v2/test-evidence/browser-visual-density.json) · [工作流恢复](../../artifacts/v2/test-evidence/browser-task-continuity.json) · [角色界面](../../artifacts/v2/test-evidence/browser-admin.json)
 
 环境模板创建区新增明确的参数标签与两组可展开设置。独立空库记录了从无项目、同步节点、镜像验证到模板落库的实际界面。[无项目](../../artifacts/v2/screenshots/after/1440x900/initial-empty-platform.jpg) · [节点](../../artifacts/v2/screenshots/after/1440x900/initial-synchronized-node.jpg) · [镜像验证](../../artifacts/v2/screenshots/after/1440x900/initial-image-probe.jpg) · [离线依赖](../../artifacts/v2/screenshots/after/1440x900/offline-ubuntu-dependency.jpg)

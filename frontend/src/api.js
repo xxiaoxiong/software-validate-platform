@@ -324,23 +324,24 @@ export const api = {
   submitAcceptance: (projectId, id, body) => post(`/projects/${projectId}/deployment-runs/${id}/acceptance`, body),
   createReport: (projectId, id) => post(`/projects/${projectId}/deployment-runs/${id}/reports`),
 
-  reports: (projectId, page = 1, filters = {}) => {
+  reports: (projectId, page = 1, filters = {}, signal) => {
     const query = new URLSearchParams({ page, page_size: 20 })
     for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value)
-    return get(`/projects/${projectId}/reports?${query}`)
+    return get(`/projects/${projectId}/reports?${query}`, signal)
   },
   report: (projectId, id) => get(`/projects/${projectId}/reports/${id}`),
 
-  knowledgeNotes: (projectId, params = {}) => {
+  knowledgeNotes: (projectId, params = {}, signal) => {
     const query = new URLSearchParams()
     if (params.q) query.set('q', params.q)
     if (params.tag) query.set('tag', params.tag)
     if (params.report_id) query.set('report_id', params.report_id)
     if (params.page) query.set('page', String(params.page))
+    if (params.sort) query.set('sort', params.sort)
     query.set('page_size', String(params.page_size || 50))
-    return get(`/projects/${projectId}/knowledge-notes?${query.toString()}`)
+    return get(`/projects/${projectId}/knowledge-notes?${query.toString()}`, signal)
   },
-  knowledgeNote: (projectId, id) => get(`/projects/${projectId}/knowledge-notes/${id}`),
+  knowledgeNote: (projectId, id, signal) => get(`/projects/${projectId}/knowledge-notes/${id}`, signal),
   createKnowledgeNote: (projectId, body) => post(`/projects/${projectId}/knowledge-notes`, body),
   updateKnowledgeNote: (projectId, id, body) => request(`/projects/${projectId}/knowledge-notes/${id}`, { method: 'PATCH', body }),
   deleteKnowledgeNote: (projectId, id) => del(`/projects/${projectId}/knowledge-notes/${id}`),

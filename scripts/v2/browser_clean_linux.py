@@ -42,6 +42,37 @@ def verify_job_workspace(page, nav, project_id, destination):
     return {"id": job_id, "type": actual["type"], "project": project_id, "status": actual["status"]}
 
 
+def verify_knowledge_workspace(page, nav, project_id, destination):
+    nav.get_by_role("link", name="常见问题", exact=True).click()
+    page.get_by_role("button", name="新建记录", exact=True).click()
+    dialog = page.get_by_role("dialog", name="新建问题记录")
+    title = "离线部署重启后浏览器实际写入"
+    dialog.get_by_label("问题标题").fill(title)
+    dialog.get_by_label("标签").fill("离线验收")
+    path = f"/api/v1/projects/{project_id}/knowledge-notes"
+    with page.expect_response(lambda res: res.request.method == "POST" and res.url.endswith(path)) as created:
+        dialog.get_by_role("button", name="保存问题").click()
+    assert created.value.status == 201
+    note_id = created.value.json()["id"]
+    heading = page.get_by_role("heading", name=title, exact=True)
+    expect(heading).to_be_visible()
+    page.get_by_role("textbox", name="标签", exact=True).fill("离线验收")
+    page.get_by_role("button", name="搜索", exact=True).click()
+    page.get_by_label("创建顺序").select_option("oldest")
+    expect(page).to_have_url(re.compile(r"sort=oldest(?:&|$)"))
+    page.reload()
+    expect(heading).to_be_visible()
+    close = page.get_by_role("button", name="关闭详情", exact=True)
+    close.click()
+    note = page.get_by_role("link", name=re.compile(re.escape(title)))
+    expect(note).to_be_focused()
+    expect(page.get_by_label("创建顺序")).to_have_value("oldest")
+    expect(page.get_by_role("textbox", name="标签", exact=True)).to_have_value("离线验收")
+    no_overflow(page)
+    page.screenshot(path=destination / "clean-workbench-knowledge-workspace.jpg", quality=87, animations="disabled")
+    return {"id": note_id, "project": project_id, "post_status": created.value.status}
+
+
 def check_oci(page, nav, archive, destination):
     nav.get_by_role("link", name="产品与制品", exact=True).click()
     page.get_by_role("button", name="新建产品", exact=True).click()
@@ -220,6 +251,9 @@ def main():
             assert archive, "The project version must be prepared before submitting the lab cleanup job"
             result["packaged_job_workspace"] = verify_job_workspace(page, nav, result["project_id"], destination)
             checks["packaged_job_workspace_preserves_scope_and_filters"] = True
+        if os.environ.get("AT14_KNOWLEDGE_WORKSPACE") == "1":
+            result["packaged_knowledge_workspace"] = verify_knowledge_workspace(page, nav, result["project_id"], destination)
+            checks["packaged_knowledge_workspace_persists_note_and_filters"] = True
         assert not errors, errors
         browser.close()
     result.update(status="PASS", detail="Packaged workbench opened through local SSH forwarding after the Guest reboot")

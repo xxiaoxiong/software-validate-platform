@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, Field
@@ -95,6 +95,7 @@ def list_notes(
     report_id: int | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    sort: Literal["newest", "oldest"] = "newest",
 ) -> dict:
     ensure_project_access(session, user, project_id)
     stmt = select(KnowledgeNote).where(KnowledgeNote.project_id == project_id)
@@ -113,8 +114,9 @@ def list_notes(
     if report_id is not None:
         stmt = stmt.where(KnowledgeNote.report_id == report_id)
     total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    order = KnowledgeNote.id.asc() if sort == "oldest" else KnowledgeNote.id.desc()
     rows = session.scalars(
-        stmt.order_by(KnowledgeNote.id.desc()).offset((page - 1) * page_size).limit(page_size)
+        stmt.order_by(order).offset((page - 1) * page_size).limit(page_size)
     ).all()
     return {"items": [_to_dict(session, note) for note in rows], "total": total, "page": page, "page_size": page_size}
 
