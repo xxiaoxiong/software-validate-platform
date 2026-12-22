@@ -76,6 +76,21 @@ def verify_knowledge_workspace(page, nav, project_id, destination):
     return {"id": note_id, "project": project_id, "post_status": created.value.status}
 
 
+def verify_empty_report_workspace(page, nav, project_id, destination):
+    nav.get_by_role("link", name="报告与验收", exact=True).click()
+    expect(page.get_by_text("暂无归档报告", exact=True)).to_be_visible()
+    verdict = page.get_by_label("最终结论", exact=True)
+    verdict.select_option("CONDITIONAL")
+    expect(verdict.locator("option:checked")).to_have_text("有条件通过")
+    expect(page).to_have_url(re.compile(rf"/projects/{project_id}/reports\?verdict=CONDITIONAL$"))
+    expect(page.get_by_text("暂无匹配的归档报告", exact=True)).to_be_visible()
+    page.reload()
+    expect(page.get_by_text("暂无匹配的归档报告", exact=True)).to_be_visible()
+    expect(verdict).to_have_value("CONDITIONAL")
+    no_overflow(page)
+    page.screenshot(path=destination / "clean-workbench-report-filter.jpg", quality=87, animations="disabled")
+
+
 def check_oci(page, nav, archive, destination):
     nav.get_by_role("link", name="产品与制品", exact=True).click()
     page.get_by_role("button", name="新建产品", exact=True).click()
@@ -162,6 +177,7 @@ def main():
         ) if request.failure != "net::ERR_ABORTED" else None)
         page.goto(browser_base)
         expect(page.get_by_role("heading", name="登录工作台")).to_be_visible()
+        result["frontend_entry"] = page.locator('script[type="module"][src^="/assets/index-"]').get_attribute("src")
         page.get_by_label("用户名", exact=True).fill("admin")
         page.get_by_label("密码", exact=True).fill(os.environ["VVP_ADMIN_PASSWORD"])
         page.get_by_role("button", name="登录", exact=True).click()
@@ -260,6 +276,9 @@ def main():
         if os.environ.get("AT14_KNOWLEDGE_WORKSPACE") == "1":
             result["packaged_knowledge_workspace"] = verify_knowledge_workspace(page, nav, result["project_id"], destination)
             checks["packaged_knowledge_workspace_persists_note_and_filters"] = True
+        if os.environ.get("AT14_REPORT_WORKSPACE") == "1":
+            verify_empty_report_workspace(page, nav, result["project_id"], destination)
+            checks["packaged_report_workspace_filters_empty_project"] = True
         assert not errors, errors
         browser.close()
     result.update(status="PASS", detail="Packaged workbench opened through local SSH forwarding after the Guest reboot")

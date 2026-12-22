@@ -92,8 +92,11 @@ def regression_evidence(item):
         "AT-11": ("template-report-regression.json", "browser-evidence-views.json"),
         "AT-12": ("recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json", "recovery-enospc.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
-        "AT-14": tuple(f"clean-linux-e1-terminal-session-{release}/{name}"
-                       for release in ("jammy", "noble-tunnel") for name in ("result.json", "web-e2e-result.json")),
+        "AT-14": (
+            "offline-inventory-e1-report-evidence.json", "report-evidence-build-binding.json",
+            "clean-linux-e1-report-evidence-jammy/result.json", "clean-linux-e1-report-evidence-jammy/web-e2e-result.json",
+            "clean-linux-e1-report-evidence-noble/result.json", "clean-linux-e1-report-evidence-noble/web-e2e-result.json",
+        ),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
     evidence = [file_reference(path) for path in paths]
@@ -154,13 +157,25 @@ def regression_evidence(item):
                   and cleanup["failed_delete"]["reservation"] == "RESERVED" and cleanup["retry"]["overlay_removed"] is True
                   and disk["actual_filesystem_enospc"] is True and all(disk["restored"].values()))
     elif item == "AT-14":
-        passed = all(
-            release.get("status") == browser.get("status") == "PASS"
-            and release.get("checks", {}).get("web_e2e")
-            and release.get("checks", {}).get("guest_removed")
-            and browser.get("checks", {}).get("packaged_job_workspace_preserves_scope_and_filters") is True
-            and browser.get("checks", {}).get("packaged_knowledge_workspace_persists_note_and_filters") is True
-            for release, browser in zip(records[::2], records[1::2], strict=True)
+        inventory, binding, jammy, jammy_browser, noble, noble_browser = records
+        entry = binding.get("frontend_entry", "")
+        required_platform = ("offline_sha256", "backup_restore", "host_reboot_recovery", "web_e2e", "guest_removed")
+        required_browser = ("packaged_snapshot_detail_and_verified_download", "packaged_job_workspace_preserves_scope_and_filters",
+                            "packaged_knowledge_workspace_persists_note_and_filters", "packaged_report_workspace_filters_empty_project")
+        passed = (
+            binding["status"] == "PASS"
+            and binding["bundle_sha256"] == inventory["artifacts"]["platform-bundle.tar.gz"]["sha256"]
+            and binding["files"] == inventory.get("frontend_files_sha256")
+            and entry.removeprefix("/") in binding["files"]
+            and jammy["sandbox_id"] != noble["sandbox_id"]
+            and all(
+                os_name in release["scope"] and release["status"] == browser["status"] == "PASS"
+                and release["summary"] == {"total": 29, "passed": 29, "failed": 0}
+                and browser == release["web_e2e"] and browser.get("frontend_entry") == entry
+                and all(release["checks"].get(check) is True for check in required_platform)
+                and all(browser["checks"].get(check) is True for check in required_browser)
+                for os_name, release, browser in (("Ubuntu 22.04", jammy, jammy_browser), ("Ubuntu 24.04", noble, noble_browser))
+            )
         )
     else:
         passed = False

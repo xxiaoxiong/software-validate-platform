@@ -48,12 +48,19 @@ def main(bundle, output):
 
     frontend = ROOT / "frontend"
     inputs = {}
+    frontend_files = {}
     with tarfile.open(bundle / "platform-bundle.tar.gz", mode="r:gz") as archive:
         names = {"backend/requirements.txt", "backend/requirements-build.txt", "backend/requirements-container.lock", "frontend/package-lock.json"}
         for item in archive:
             if item.name in names:
                 with archive.extractfile(item) as source:
                     inputs[item.name] = source.read()
+            elif item.isfile() and item.name.startswith("frontend/dist/"):
+                name = item.name.removeprefix("frontend/dist/")
+                if name in frontend_files:
+                    raise ValueError(f"Duplicate frontend file in bundle: {name}")
+                with archive.extractfile(item) as source:
+                    frontend_files[name] = hashlib.file_digest(source, "sha256").hexdigest()
     frontend_lock = inputs.get("frontend/package-lock.json") or (frontend / "package-lock.json").read_bytes()
     lock = json.loads(frontend_lock)
     runtime = []
@@ -89,6 +96,7 @@ def main(bundle, output):
 
     data = {"images": images, "backend_packages": packages, "frontend_runtime_packages": runtime,
             "go_binaries": commands, "artifacts": assets,
+            "frontend_files_sha256": dict(sorted(frontend_files.items())),
             "lock_sha256": hashlib.sha256(frontend_lock).hexdigest(),
             "backend_requirements_sha256": hashlib.sha256(inputs["backend/requirements.txt"]).hexdigest(),
             "archived_dependency_input_sha256": {name: hashlib.sha256(data).hexdigest() for name, data in inputs.items()}}
