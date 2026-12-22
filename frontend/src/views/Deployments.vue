@@ -315,7 +315,7 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
         </RouterLink>
       </nav>
       <section class="surface deployment-panel" :aria-label="tabs.find(([id]) => id === selectedTab)?.[1]">
-        <DeploymentSteps v-if="selectedTab === 'steps'" :project-id="projectId" :run="detail" />
+        <DeploymentSteps v-if="selectedTab === 'steps'" :project-id="projectId" :run="detail" :can-inspect-recovery="canOperate" />
         <template v-else-if="selectedTab === 'checks'">
           <div class="toolbar">
             <button v-if="canOperate" type="button" :disabled="!!busy || !!checkDisabledReason" @click="rerun">重新执行检查</button>

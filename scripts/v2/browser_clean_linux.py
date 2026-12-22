@@ -312,6 +312,12 @@ def main():
         if os.environ.get("AT14_DEPLOYMENT_WORKSPACE") == "1":
             result["packaged_deployment_workspace"] = verify_empty_deployment_workspace(page, nav, result["project_id"], destination)
             checks["packaged_deployment_workspace_persists_exact_search"] = True
+        if os.environ.get("AT14_DEPLOYMENT_RECOVERY") == "1":
+            base = page.url.split("/projects/", 1)[0]
+            headers = {"Authorization": "Bearer " + page.evaluate("localStorage.getItem('vvp_token')")}
+            response = page.request.get(f"{base}/api/v1/projects/{result['project_id']}/deployment-runs/1/recovery", headers=headers)
+            assert response.status == 404 and response.json()["message"] == "部署运行不存在"
+            checks["packaged_deployment_recovery_is_scoped"] = True
         assert not errors, errors
         browser.close()
     result.update(status="PASS", detail="Packaged workbench opened through local SSH forwarding after the Guest reboot")

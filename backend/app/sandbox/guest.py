@@ -246,6 +246,7 @@ class GuestConnector:
     def exec_deployment_step(self, run_id: int, command: str, *, timeout: int,
                              checkpoint: Callable[[], None], run_as: str = "guest",
                              credentials: dict[str, bytes] | None = None,
+                             on_unit: Callable[[str], None] | None = None,
                              on_output: Callable[[bytes, bytes], None] | None = None) -> CommandResult:
         unit = f"vvp-deploy-{run_id}-{uuid.uuid4().hex[:16]}"
         path = f"/tmp/{unit}.sh"
@@ -253,6 +254,8 @@ class GuestConnector:
         credential_dir = f"/run/{unit}.inputs"
         payload = command.encode("utf-8")
         checkpoint()
+        if on_unit:
+            on_unit(unit)
         self.upload_bytes(payload, path, mode=0o600)
         arguments = [
             "sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect", f"--unit={unit}",
@@ -320,6 +323,27 @@ class GuestConnector:
                            input_data=b"".join(credentials.values()), capture_output=False)
         if staged.exit_code:
             raise ApiError("DEPLOYMENT_CREDENTIAL_STAGING_FAILED", "Guest 项目凭据暂存失败", status_code=409)
+
+    def deployment_unit_state(self, run_id: int, unit: str) -> str:
+        if not re.fullmatch(rf"vvp-deploy-{run_id}-[0-9a-f]{{16}}", unit):
+            return "unverified"
+        service = shlex.quote(f"{unit}.service")
+        events = shlex.quote(f"/sys/fs/cgroup/system.slice/{unit}.service/cgroup.events")
+        result = self.exec(
+            f"systemctl show --property=LoadState,ActiveState {service} && "
+            f"test -r /sys/fs/cgroup/cgroup.controllers && "
+            f"if test -e {events}; then cat {events}; else echo 'populated 0'; fi",
+            timeout=8,
+        )
+        if result.exit_code != 0:
+            return "unverified"
+        lines = set(result.stdout.splitlines())
+        if "populated 1" in lines or any(f"ActiveState={state}" in lines for state in
+                                        ("active", "activating", "reloading", "deactivating")):
+            return "active"
+        if "populated 0" in lines and lines & {"ActiveState=inactive", "ActiveState=failed"}:
+            return "not_present" if "LoadState=not-found" in lines else "stopped"
+        return "unverified"
 
     def _stop_deployment_unit(self, unit: str) -> bool:
         service = shlex.quote(f"{unit}.service")

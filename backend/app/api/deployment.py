@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import paramiko
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -31,6 +32,7 @@ from app.models import (
     EnvironmentProfile,
     EnvironmentSnapshot,
     Job,
+    JobEvent,
     Product,
     ProductVersion,
     Report,
@@ -38,6 +40,7 @@ from app.models import (
     Sandbox,
     utcnow,
 )
+from app.sandbox.service import _ssh_connector
 from app.storage.local import storage
 from app.validation import deployment_validation_origin, lock_attempt, match_binding
 
@@ -375,6 +378,37 @@ def get_deployment_run(project_id: int, run_id: int, user: CurrentUser, session:
         for r in reports
     ]
     return data
+
+
+@router.get("/projects/{project_id}/deployment-runs/{run_id}/recovery")
+def inspect_deployment_recovery(project_id: int, run_id: int, user: CurrentUser, session: DbSession,
+                                response: Response) -> dict:
+    ensure_project_access(session, user, project_id, "delivery")
+    run = session.get(DeploymentRun, run_id)
+    if run is None or run.project_id != project_id:
+        raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
+    if run.state != "UNKNOWN":
+        raise ApiError("RECOVERY_NOT_REQUIRED", "仅需人工恢复的部署可核验旧执行单元", status_code=409)
+    response.headers["Cache-Control"] = "no-store"
+    event = session.scalar(select(JobEvent).where(JobEvent.job_id == run.job_id, JobEvent.type == "step_started")
+                           .order_by(JobEvent.seq.desc()).limit(1)) if run.job_id else None
+    unit = event.payload.get("unit") if event else None
+    state = "not_recorded"
+    if unit:
+        state = "unverified"
+        sandbox = session.get(Sandbox, run.sandbox_id)
+        if sandbox and sandbox.project_id == project_id and sandbox.state == "RUNNING":
+            connector = None
+            try:
+                connector = _ssh_connector(session, sandbox)
+                state = connector.deployment_unit_state(run.id, unit)
+            except (ApiError, OSError, paramiko.SSHException):
+                pass
+            finally:
+                if connector:
+                    connector.close()
+    return {"unit": unit, "step": event.message if event else None, "state": state,
+            "checked_at": utcnow().isoformat()}
 
 
 @router.get("/projects/{project_id}/deployment-runs/{run_id}/steps/{step_id}/log")

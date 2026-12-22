@@ -4,14 +4,26 @@ import subprocess
 import time
 
 import httpx
-
+from browser_workbench import BASE, login, no_overflow, screenshot
+from browser_workbench import EVIDENCE as BROWSER_EVIDENCE
 from guest_profile import ROOT, wait_job
-from managed_deployment import API, EVIDENCE, NODE, STAGE, artifact, create_assets, post, wait_for_process_marker
+from managed_deployment import (
+    API,
+    EVIDENCE,
+    NODE,
+    STAGE,
+    artifact,
+    create_assets,
+    post,
+    wait_for_process_marker,
+)
+from playwright.sync_api import expect, sync_playwright
 
 PROJECT = "vvpv2recovery"
 WORKER = PROJECT + "-worker-1"
 DATABASE = PROJECT + "-postgres-1"
 OUT = EVIDENCE / "recovery-faults.json"
+RECOVERY_UI = BASE == "http://127.0.0.1:18188"
 
 
 def docker(*arguments):
@@ -39,8 +51,47 @@ def await_readiness(client, status):
     raise TimeoutError(f"Backend readiness did not reach {status}. Last observed result: {last_response}")
 
 
+def inspect_old_step(client, scope, run_id, secret, checks):
+    route = f"{scope}deployment-runs/{run_id}/recovery"
+    with sync_playwright() as automation:
+        browser = automation.chromium.launch(channel="chrome")
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        login(page, secret, "1440x900", project_id=int(scope.split("/")[1]))
+        page.goto(f"{BASE}/{scope}deployments/{run_id}?tab=steps")
+        panel = page.get_by_role("region", name="人工恢复", exact=True)
+        button = panel.get_by_role("button", name="核验旧执行单元", exact=True)
+        with page.expect_response(lambda response: response.url.endswith(route)) as probed:
+            button.click()
+        active = probed.value.json()
+        assert probed.value.status == 200 and active["state"] == "active" and active["step"] == "track-long-lived-shell"
+        expect(panel.get_by_role("status")).to_contain_text("旧执行单元仍在运行或退出中")
+        no_overflow(page)
+        active_image = screenshot(page, "1440x900", "deployment-old-unit-active")
+        deadline = time.monotonic() + 155
+        while time.monotonic() < deadline:
+            observed = client.get(route).raise_for_status().json()
+            if observed["state"] in {"not_present", "stopped"}:
+                break
+            time.sleep(2)
+        else:
+            raise TimeoutError("The actual Guest execution unit did not stop during the test")
+        with page.expect_response(lambda response: response.url.endswith(route)) as reprobed:
+            button.click()
+        stopped = reprobed.value.json()
+        assert reprobed.value.status == 200 and stopped["state"] in {"not_present", "stopped"}
+        assert stopped["unit"] == active["unit"]
+        expect(panel.get_by_role("status")).to_contain_text("本次核验后部署仍需人工恢复")
+        checks["recovery_readback"] = {
+            "active": active, "stopped": stopped, "active_screenshot": active_image,
+            "stopped_screenshot": screenshot(page, "1440x900", "deployment-old-unit-stopped"),
+        }
+        browser.close()
+
+
 def main():
     confirm_stack()
+    out = BROWSER_EVIDENCE / OUT.name if RECOVERY_UI else OUT
+    out.parent.mkdir(parents=True, exist_ok=True)
     evidence = {"checks": {}}
     checks = evidence["checks"]
     credentials = json.loads(STAGE.read_text(encoding="utf8"))
@@ -51,8 +102,9 @@ def main():
             scope, template, snapshot, version, contract, image_probe = create_assets(client, credentials)
             software = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
             recipe = post(client, f"{scope}product-versions/{version}/recipes", name="managed-worker-loss", mode="native", spec={
-                "steps": [{"name": "track-long-lived-shell", "command": "echo $$ > /home/vvp/managed-cancel.pid; sleep 80 & wait",
-                           "timeout_seconds": 60}], "checks": [{"name": "space", "type": "disk", "min_free_mb": 128}],
+                "steps": [{"name": "track-long-lived-shell",
+                           "command": "echo $$ > /home/vvp/managed-cancel.pid; sleep 125 & wait",
+                           "timeout_seconds": 120}], "checks": [{"name": "space", "type": "disk", "min_free_mb": 128}],
             })
             static = post(client, scope + "compatibility-runs", snapshot_id=snapshot, product_version_id=version,
                           contract_version_id=contract, artifact_id=software)
@@ -80,8 +132,9 @@ def main():
                 assert sync["status"] == "ONLINE"
                 checks["agent_sync_after_restart"] = True
 
-                deploy = post(client, scope + "deployment-runs", sandbox_id=box["id"], artifact_id=software,
-                              recipe_id=recipe["id"], plan_id=plan["id"], contract_version_id=contract)
+                bindings = {"sandbox_id": box["id"], "artifact_id": software, "recipe_id": recipe["id"],
+                            "plan_id": plan["id"], "contract_version_id": contract}
+                deploy = post(client, scope + "deployment-runs", **bindings)
                 run_id, job_id = deploy["deployment_run"]["id"], deploy["job_id"]
                 evidence["deployment"] = {"run_id": run_id, "job_id": job_id, "real_pid": wait_for_process_marker(client, guest)}
                 confirm_stack()
@@ -93,6 +146,11 @@ def main():
                 assert detail["state"] == "UNKNOWN"
                 evidence["deployment"].update(job_status=recovered["status"], run_state=detail["state"], attempts=recovered["attempts"])
                 checks["worker_loss_does_not_replay_managed_step"] = True
+                if RECOVERY_UI:
+                    inspect_old_step(client, scope, run_id, credentials["admin"], checks)
+                    conflict = client.post(scope + "deployment-runs", json=bindings)
+                    assert conflict.status_code == 409 and conflict.json()["error_code"] == "DEPLOYMENT_CONFLICT"
+                    checks["same_guest_redeployment_denied_after_verification"] = conflict.status_code
                 saved = client.post(f"{scope}deployment-runs/{run_id}/reports").raise_for_status().json()
                 assert saved["verdict"] != "PASS_IN_SCOPE"
 
@@ -115,9 +173,10 @@ def main():
                 assert client.get(guest).raise_for_status().json()["cleanup_status"] == "DONE"
                 assert not any(item.startswith(f"vvp-{evidence['sandbox']}-") for item in docker("exec", NODE, "virsh", "list", "--all", "--name").splitlines())
                 checks["faulted_guest_removed"] = True
+                client.patch(scope.rstrip("/"), json={"archived": True}).raise_for_status()
             evidence["status"] = "PASS"
         finally:
-            OUT.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+            out.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
     print("Agent restart, real worker loss, database disconnect/recovery, and isolated resource cleanup verified")
 
 

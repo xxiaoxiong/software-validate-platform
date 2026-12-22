@@ -91,9 +91,10 @@ class DeploymentTrace:
                 append_event(session, current, kind, redact_log(message), {"step_seq": self.sequence + 1, **data})
                 session.commit()
 
-    def start(self, name: str, kind: str = "shell", *, run_as: str = "guest", output_hidden: bool = False) -> None:
+    def start(self, name: str, kind: str = "shell", *, run_as: str = "guest", output_hidden: bool = False,
+              unit: str | None = None) -> None:
         self.next_progress = 0.0
-        self.publish("step_started", name, {"kind": kind, "run_as": run_as, "output_hidden": output_hidden})
+        self.publish("step_started", name, {"kind": kind, "run_as": run_as, "output_hidden": output_hidden, "unit": unit})
 
     def progress(self, measured: int, total: int) -> None:
         now = time.monotonic()
@@ -248,9 +249,9 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                 if update:
                     trace.publish("step_output", "", update)
 
-            trace.start(name, run_as=run_as, output_hidden=bool(credentials))
             result = connector.exec_deployment_step(
                 run_id, command, timeout=timeout, checkpoint=before_step, run_as=run_as, credentials=credentials,
+                on_unit=lambda unit: trace.start(name, run_as=run_as, output_hidden=bool(credentials), unit=unit),
                 on_output=show_output if job and not credentials else None,
             )
             if job and not credentials:

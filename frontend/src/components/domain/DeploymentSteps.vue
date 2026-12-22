@@ -2,13 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Clipboard, FileText } from '@lucide/vue'
 import { api, streamJobEvents } from '../../api'
-import { errorMessage } from '../../app/presentation'
+import { errorMessage, formatTime } from '../../app/presentation'
 import { delay } from '../../app/request-scope'
 import DataTable from '../ui/DataTable.vue'
 import StatePanel from '../ui/StatePanel.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 
-const props = defineProps({ projectId: { type: Number, required: true }, run: { type: Object, required: true } })
+const props = defineProps({ projectId: { type: Number, required: true }, run: { type: Object, required: true }, canInspectRecovery: Boolean })
 const open = ref(null)
 const log = ref(null)
 const loading = ref(false)
@@ -19,12 +19,46 @@ const active = computed(() => ['RUNNING', 'QUEUED'].includes(props.run.state))
 const liveStep = ref(null)
 const liveLog = ref(null)
 const reconnecting = ref(false)
+const recovery = ref(null)
+const recoveryError = ref('')
+const checkingRecovery = ref(false)
+let recoveryRequest = null
 let request = null
 let trigger = null
 const stepTitles = { 'verify-artifact': '制品完整性校验', 'transfer-artifact': '传输制品并校验', preflight: 'Guest 执行前检查',
   'prepare-dir': '准备部署目录', 'docker-presence': '核对 Docker 运行时', 'install-docker': '安装 Docker 运行时',
   'load-image': '导入容器镜像', 'compose-up': '启动 Docker Compose', 'automatic-checks': '运行自动检查',
   'install-deb': '安装 DEB', 'install-rpm': '安装 RPM', 'systemctl-start': '启动原生服务' }
+const recoveryStates = {
+  active: '旧执行单元仍在运行或退出中。',
+  stopped: '旧执行单元已停止。',
+  not_present: 'Guest 当前没有该执行单元。',
+  not_recorded: '没有可核验的旧执行单元记录。',
+  unverified: '未能确认旧执行单元状态。',
+}
+
+async function inspectRecovery() {
+  const control = new AbortController()
+  recoveryRequest = control
+  checkingRecovery.value = true
+  recovery.value = null
+  recoveryError.value = ''
+  try {
+    const result = await api.deploymentRecovery(props.projectId, props.run.id, control.signal)
+    if (!control.signal.aborted) recovery.value = result
+  } catch (error) {
+    if (!control.signal.aborted) recoveryError.value = errorMessage(error) || '执行单元核验失败。'
+  } finally {
+    if (!control.signal.aborted) checkingRecovery.value = false
+  }
+}
+
+function resetRecovery() {
+  recoveryRequest?.abort()
+  recovery.value = null
+  recoveryError.value = ''
+  checkingRecovery.value = false
+}
 
 function stepTitle(name) {
   return stepTitles[name] || (name?.startsWith('upload-asset-') ? `传输依赖 ${name.slice(13)}` : name)
@@ -76,6 +110,7 @@ async function copyLog() {
 }
 
 watch([() => props.projectId, () => props.run.id], () => close())
+watch([() => props.projectId, () => props.run.id, () => props.run.state, () => props.canInspectRecovery], resetRecovery)
 watch([() => props.projectId, () => props.run.id, () => props.run.job_id, active],
   async ([projectId, , jobId, running], _previous, onCleanup) => {
     const control = new AbortController()
@@ -119,11 +154,27 @@ watch([() => props.projectId, () => props.run.id, () => props.run.job_id, active
       try { await delay(1500, signal) } catch { return }
     }
   }, { immediate: true })
-onBeforeUnmount(() => request?.abort())
+onBeforeUnmount(() => {
+  request?.abort()
+  recoveryRequest?.abort()
+})
 </script>
 
 <template>
   <section class="deployment-steps" aria-label="部署步骤与日志">
+    <section v-if="run.state === 'UNKNOWN'" class="step-log recovery-panel" aria-labelledby="deployment-recovery">
+      <h4 id="deployment-recovery">人工恢复</h4>
+      <p>部署结果待核对。请核验 Guest 执行单元，并确认安装产生的文件、服务和配置变更。</p>
+      <button v-if="canInspectRecovery" type="button" :disabled="checkingRecovery" @click="inspectRecovery">
+        {{ checkingRecovery ? '正在核验…' : '核验旧执行单元' }}
+      </button>
+      <p v-if="recoveryError" class="inline-error" role="alert">{{ recoveryError }}</p>
+      <div v-if="recovery" role="status">
+        <p>{{ recoveryStates[recovery.state] }} 本次核验后部署仍需人工恢复。</p>
+        <p v-if="recovery.step">步骤 {{ stepTitle(recovery.step) }}<span v-if="recovery.unit"> · {{ recovery.unit }}</span></p>
+        <time :datetime="recovery.checked_at">{{ formatTime(recovery.checked_at, { includeSeconds: true }) }}</time>
+      </div>
+    </section>
     <p v-if="run.result?.failed_step" class="inline-error" role="alert">
       <strong>失败步骤 {{ stepTitle(run.result.failed_step) }}</strong><span v-if="errorMessage(run.result.error)"> · {{ errorMessage(run.result.error) }}</span>
     </p>
@@ -186,6 +237,8 @@ onBeforeUnmount(() => request?.abort())
 .step-log pre { margin: 0; max-height: 24rem; overflow: auto; overscroll-behavior: contain; }
 .live-step pre { max-height: 15rem; }
 .step-log p { padding-inline: var(--space-3); }
+.recovery-panel { padding: var(--space-3); overflow-wrap: anywhere; }
+.recovery-panel p { padding: 0; }
 .step-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); padding: 0 var(--space-3) var(--space-3); }
 .step-progress progress { width: 100%; accent-color: var(--brand); }
 </style>

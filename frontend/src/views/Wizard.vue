@@ -1140,7 +1140,8 @@ onMounted(async () => {
           · 漂移 <span class="badge" :class="(deployRun.drift || {}).status">{{ (deployRun.drift || {}).status }}</span>
         </p>
         <p v-if="deployRun.result && deployRun.result.diagnostic_mode" style="color: var(--warn)">本次为诊断模式运行</p>
-        <DeploymentSteps :project-id="projectId" :run="deployRun" />
+        <DeploymentSteps :project-id="projectId" :run="deployRun"
+          :can-inspect-recovery="['delivery', 'engineer', 'admin'].includes(user?.role) && ['delivery', 'engineer', 'admin'].includes(projectRole)" />
         <button style="margin-top: 8px" :disabled="!!busy || !!pendingOperation" @click="go(7)">下一步：查看自动检查</button>
       </div>
       <p v-else class="muted">尚未执行部署。</p>

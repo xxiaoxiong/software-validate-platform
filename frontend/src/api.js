@@ -322,6 +322,7 @@ export const api = {
     return get(`/projects/${projectId}/deployment-runs?${query}`, signal)
   },
   deploymentRun: (projectId, id, signal) => get(`/projects/${projectId}/deployment-runs/${id}`, signal),
+  deploymentRecovery: (projectId, id, signal) => get(`/projects/${projectId}/deployment-runs/${id}/recovery`, signal),
   deploymentStepLog: (projectId, runId, step, signal) => get(`/projects/${projectId}/deployment-runs/${runId}/steps/${step}/log`, signal),
   createDeployment: (projectId, body) => post(`/projects/${projectId}/deployment-runs`, body),
   rerunChecks: (projectId, id) => post(`/projects/${projectId}/deployment-runs/${id}/checks`),
