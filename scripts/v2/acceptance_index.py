@@ -92,7 +92,7 @@ def regression_evidence(item):
         "AT-11": ("template-report-regression.json", "browser-evidence-views.json"),
         "AT-12": ("recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json", "recovery-enospc.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
-        "AT-14": ("clean-linux-e1-image-workspace-jammy/result.json", "clean-linux-e1-image-workspace-noble/result.json"),
+        "AT-14": ("clean-linux-e1-deployment-workspace-jammy/result.json", "clean-linux-e1-deployment-workspace-noble/result.json"),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
     evidence = [file_reference(path) for path in paths]
