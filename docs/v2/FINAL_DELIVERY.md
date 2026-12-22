@@ -102,9 +102,11 @@
 
 - `offline-e1-creation-recovery` 在干净 Ubuntu 22.04 与 24.04 各通过 29 项。安装的 Agent 二进制与发行清单 SHA-256 一致，46 个前端文件与本机响应一致。Guest #283、#284 已清理。包体 SHA-256 为 `8bde87b65dcf0630b9c0795f5951c1b125a5310a657670fbe6600cfa26c79b39`。[22.04](../../artifacts/v2/test-evidence/clean-linux-e1-creation-recovery-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-e1-creation-recovery-noble/result.json) · [离线包](../../artifacts/v2/offline-e1-creation-recovery/) · [包清单](../../artifacts/v2/test-evidence/offline-inventory-e1-creation-recovery.json) · [前端文件对照](../../artifacts/v2/test-evidence/creation-recovery-build-binding.json)
 
+- `offline-e1-creation-ttl` 在干净 Ubuntu 22.04 与 24.04 各通过 29 项。两套环境安装的 Agent 摘要与清单一致，46 个前端文件和本机响应一致。Guest #285、#286 已清理。包体 SHA-256 为 `a75b508eeee34189dad4c8684fff6538996cae1dba7ee85980da4961377b1e2d`。[22.04](../../artifacts/v2/test-evidence/clean-linux-e1-creation-ttl-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-e1-creation-ttl-noble/result.json) · [离线包](../../artifacts/v2/offline-e1-creation-ttl/) · [发行清单](../../artifacts/v2/test-evidence/offline-inventory-e1-creation-ttl.json)
+
 ## 启动及回退
 
-当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`，已发布沙箱启动中断恢复修复。项目暂存配额默认未启用，单文件上限为 20 GiB。已复核管理员登录、后端就绪和恢复接口，数据库迁移头为 `e1b72af937c4`。已完整复测的双系统离线包为 `offline-e1-creation-recovery`。[本机工作台](http://127.0.0.1:8088/) · [当前前端](../../artifacts/v2/test-evidence/creation-recovery-build-binding.json) · [后端回归](../../artifacts/v2/test-evidence/creation-recovery-final-pytest.log) · [本机迁移](../../artifacts/v2/test-evidence/admin-audit-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
+当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`，已发布中断沙箱到期回收修复。项目暂存配额默认未启用，单文件上限为 20 GiB。已复核管理员登录、后端就绪和恢复接口，数据库迁移头为 `e1b72af937c4`。已完整复测的双系统离线包为 `offline-e1-creation-ttl`。[本机工作台](http://127.0.0.1:8088/) · [当前前端](../../artifacts/v2/test-evidence/creation-ttl-build-binding.json) · [后端回归](../../artifacts/v2/test-evidence/creation-ttl-pytest.log) · [本机迁移](../../artifacts/v2/test-evidence/admin-audit-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
 
 回退须保留数据库和制品一致备份。原前端入口副本保存在 artifacts/v2/frontend-v1-index.html，本机旧镜像标签为 vvp/platform-backend:v1-local-restore。独立 Compose 栈已验证从 V1 迁移头 `d4e6f8a1b2c3` 升级到 V2 `b709a64fd812`，恢复升级前数据库快照并回退旧镜像。先在隔离库验证数据和制品恢复，再安排目标环境回退。[演练结果](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json)
 

@@ -1643,7 +1643,10 @@ def reap_expired(session: Session) -> dict[str, Any]:
     now = utcnow()
     expired = session.scalars(
         select(Sandbox).where(
-            Sandbox.state.in_(("RUNNING", "STOPPED")),
+            or_(
+                Sandbox.state.in_(("RUNNING", "STOPPED")),
+                and_(Sandbox.state == "ERROR", Sandbox.detail["creation_recovery_job_id"].as_string().is_not(None)),
+            ),
             Sandbox.expires_at.is_not(None),
             Sandbox.expires_at < now,
         )

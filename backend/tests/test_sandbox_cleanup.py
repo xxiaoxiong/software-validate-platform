@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from datetime import timedelta
 import uuid
 
 import pytest
@@ -13,7 +14,7 @@ from sqlalchemy import func, select
 
 from app.db import SessionLocal
 from app.errors import ApiError
-from app.models import ExecutionNode, Reservation, Sandbox
+from app.models import ExecutionNode, Reservation, Sandbox, utcnow
 from app.sandbox.service import (
     _fail_sandbox,
     create_sandbox,
@@ -115,6 +116,22 @@ def test_worker_scheduled_reaper_is_idempotent(project_id: int) -> None:
     assert _reserved_vcpu(node_id) == 0
 
     assert run_reaper_once("test-worker") == []
+
+
+def test_interrupted_creation_retains_reservation_until_ttl(project_id: int) -> None:
+    sandbox_id, node_id = _seed_failed_sandbox(project_id)
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        sandbox.state = "ERROR"
+        sandbox.detail = {"creation_recovery_job_id": 1}
+        sandbox.expires_at = utcnow() + timedelta(hours=1)
+        session.commit()
+        assert reap_expired(session)["processed"] == 0
+        assert _reserved_vcpu(node_id) == 2
+        sandbox.expires_at = utcnow() - timedelta(seconds=1)
+        session.commit()
+        assert reap_expired(session)["results"] == [{"sandbox_id": sandbox_id, "result": "DELETED"}]
+    _assert_released(sandbox_id)
 
 
 def test_deleted_guest_rejects_delayed_lifecycle_operations(project_id: int) -> None:
