@@ -6,7 +6,7 @@ import ProjectAdministration from "../components/domain/ProjectAdministration.vu
 import DataTable from '../components/ui/DataTable.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
-import { formatTime } from '../app/presentation'
+import { formatTime, jobLabel, jobStage } from '../app/presentation'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, waitJob } from '../api'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -21,6 +21,7 @@ const loading = ref(false)
 const busy = ref('')
 const error = ref('')
 const notice = ref('')
+const reconciliation = ref(null)
 const job = ref(null)
 
 const images = ref([])
@@ -418,13 +419,14 @@ async function reconcileNode(node) {
   notice.value = ''
   busy.value = `对账节点 ${node.name}`
   job.value = null
+  reconciliation.value = null
   try {
     const data = await api.reconcileNode(node.id, props.projectId)
     job.value = await waitJob(data.job_id, { timeoutMs: 600000, intervalMs: 2000 })
     if (jobFailed(job.value)) {
       error.value = `对账任务失败：${jobErrorText(job.value) || job.value.status}`
     } else {
-      notice.value = `对账完成：${JSON.stringify(job.value.result || {})}`
+      reconciliation.value = { nodeId: node.id, ...(job.value.result || {}) }
     }
     await loadNodes()
   } catch (e) {
@@ -529,12 +531,12 @@ watch(section, value => {
 
       <div v-if="job" class="card" style="padding: 10px 16px">
         <div class="row">
-          <span class="muted">任务 #{{ job.id }} · {{ job.type }}</span>
-          <span class="badge" :class="job.status">{{ job.status }}</span>
-          <span class="muted" v-if="job.stage">{{ job.stage }}</span>
+          <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: job.id } }">{{ jobLabel(job.type) }} #{{ job.id }}</RouterLink>
+          <StatusBadge :status="job.status" />
+          <span class="muted" v-if="job.stage && !job.finished_at">{{ jobStage(job) }}</span>
           <span class="muted" v-if="job.progress !== undefined && job.progress !== null">{{ job.progress }}%</span>
         </div>
-        <pre v-if="jobErrorText(job)" style="color: #fca5a5">{{ jobErrorText(job) }}</pre>
+        <pre v-if="jobFailed(job) && jobErrorText(job)" style="color: #fca5a5">{{ jobErrorText(job) }}</pre>
       </div>
 
       <div v-show="section === 'images'" class="card">
@@ -706,6 +708,17 @@ watch(section, value => {
               <button :disabled="!!busy" @click="changeAdmission(node)">{{ node.enabled ? '暂停准入' : '恢复准入' }}</button>
             </div>
           </div>
+          <section v-if="reconciliation?.nodeId === node.id" class="surface node-reconciliation" aria-label="节点对账结果">
+            <h4>节点对账结果</h4>
+            <p role="status">缺失域 {{ reconciliation.missing?.length || 0 }} · 孤儿域 {{ reconciliation.orphans?.length || 0 }} · 待清理沙箱 {{ reconciliation.pending_cleanup?.length || 0 }}</p>
+            <ul v-if="reconciliation.pending_cleanup?.length">
+              <li v-for="item in reconciliation.pending_cleanup" :key="item.sandbox_id">
+                <RouterLink :to="{ name: 'sandbox-detail', params: { projectId: item.project_id, sandboxId: item.sandbox_id } }">沙箱 #{{ item.sandbox_id }}</RouterLink>
+                · {{ item.domain_present ? '域仍存在' : '未观测到域' }}
+                · {{ { PENDING: '待清理', FAILED: '清理失败' }[item.cleanup_status] || (item.manual_recovery ? '需人工恢复' : '清理中') }}
+              </li>
+            </ul>
+          </section>
           <dl class="admin-node-facts">
             <div><dt>架构</dt><dd>{{ node.arch || node.capabilities?.arch || '待同步' }}</dd></div>
             <div><dt>KVM</dt><dd>{{ node.capabilities?.kvm ? '可用' : '未确认可用' }}</dd></div>
@@ -847,6 +860,7 @@ watch(section, value => {
 .admin-node-facts dt { color: var(--muted); font-size: 12px; }
 .admin-node-facts dd { margin: 4px 0 0; }
 .admin-node-details summary { cursor: pointer; color: var(--brand-text); }
+.node-reconciliation { padding: var(--space-3); overflow-wrap: anywhere; }
 .admin-audit-table table { min-width: 46rem; }
 .admin-audit-table td:is(:first-child, :nth-child(2), :last-child) { white-space: nowrap; overflow-wrap: normal; }
 .admin-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap: var(--space-3); }

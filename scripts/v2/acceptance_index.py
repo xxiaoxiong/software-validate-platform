@@ -93,12 +93,12 @@ def regression_evidence(item):
         "AT-12": ("recovery-inspection/recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json",
                   "recovery-enospc.json", "interrupted-validation-replay/browser-interrupted-validation.json",
                   "interrupted-creation-final/interrupted-creation.json",
-                  "creation-ttl-verified/interrupted-creation-ttl.json"),
+                  "node-reconcile-release/interrupted-creation-ttl.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
         "AT-14": (
-            "offline-inventory-e1-creation-ttl.json", "creation-ttl-build-binding.json",
-            "clean-linux-e1-creation-ttl-jammy/result.json", "clean-linux-e1-creation-ttl-jammy/web-e2e-result.json",
-            "clean-linux-e1-creation-ttl-noble/result.json", "clean-linux-e1-creation-ttl-noble/web-e2e-result.json",
+            "offline-inventory-e1-node-reconcile.json", "node-reconcile-build-binding.json",
+            "clean-linux-e1-node-reconcile-jammy/result.json", "clean-linux-e1-node-reconcile-jammy/web-e2e-result.json",
+            "clean-linux-e1-node-reconcile-noble/result.json", "clean-linux-e1-node-reconcile-noble/web-e2e-result.json",
         ),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
@@ -157,6 +157,8 @@ def regression_evidence(item):
         faults, steps, cleanup, disk, workflow, startup, ttl = records
         recovery = faults["checks"]["recovery_readback"]
         startup_resources = startup["cleanup"]["resources"]
+        retained = ttl["reconcile_before_ttl"]["result"]
+        released = ttl["reconcile_after_ttl"]["result"]
         passed = (faults["checks"].get("worker_loss_does_not_replay_managed_step") is True
                   and faults["deployment"]["attempts"] == 1 and recovery["active"]["state"] == "active"
                   and recovery["stopped"]["state"] in {"stopped", "not_present"}
@@ -173,6 +175,9 @@ def regression_evidence(item):
                   and not any(startup_resources[key] for key in ("domains", "overlays", "relay_rules", "terminal_sessions", "preview_sessions"))
                   and ttl["status"] == "PASS" and ttl["retained_before_ttl"] and ttl["periodic_worker_logged"]
                   and ttl["after_ttl"]["reservations"] == ["RELEASED"] and ttl["other_project_control"]["unchanged"]
+                  and not (retained["orphans"] or retained["missing"] or released["pending_cleanup"])
+                  and len(retained["pending_cleanup"]) == 1 and retained["pending_cleanup"][0]["domain_present"]
+                  and retained["pending_cleanup"][0]["sandbox_id"] == ttl["interrupted"]["sandbox"]
                   and steps["cases"]["cancel"]["interruption"]["unit_stopped"] is True
                   and cleanup["failed_delete"]["reservation"] == "RESERVED" and cleanup["retry"]["overlay_removed"] is True
                   and disk["actual_filesystem_enospc"] is True and all(disk["restored"].values()))

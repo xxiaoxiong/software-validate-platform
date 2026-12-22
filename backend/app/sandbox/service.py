@@ -1599,18 +1599,19 @@ def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
     }
     names = actual_names.difference(report.get("missing") or [])
     db_sandboxes = session.scalars(
-        select(Sandbox).where(Sandbox.node_id == node.id, Sandbox.state.in_(("RUNNING", "STOPPED", "CREATING")),
+        select(Sandbox).where(Sandbox.node_id == node.id,
                               Sandbox.cleanup_status != "DONE").order_by(Sandbox.id).with_for_update()
     ).all()
     db_names = {s.domain_name for s in db_sandboxes if s.domain_name}
-    missing = sorted(db_names - names)
+    expected = {s.domain_name for s in db_sandboxes if s.domain_name and s.state in {"RUNNING", "STOPPED", "CREATING"}}
+    missing = sorted(expected - names)
     orphans = sorted(
-        (names - db_names)
+        (names
         | {
             str(name)
             for name in (report.get("orphan_domains") or [])
             if str(name) and str(name) not in INTERNAL_DOMAIN_SANDBOX_IDS
-        }
+        }) - db_names
     )
     for sandbox in db_sandboxes:
         if sandbox.domain_name in missing and sandbox.state in {"RUNNING", "STOPPED"}:
@@ -1619,6 +1620,14 @@ def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
             detail = dict(sandbox.detail or {})
             detail["reconcile"] = "域在节点上不存在"
             sandbox.detail = detail
+    pending_cleanup = [
+        {"sandbox_id": sandbox.id, "project_id": sandbox.project_id, "domain": sandbox.domain_name,
+         "domain_present": sandbox.domain_name in names, "cleanup_status": sandbox.cleanup_status,
+         "manual_recovery": bool((sandbox.detail or {}).get("creation_recovery_job_id"))}
+        for sandbox in db_sandboxes
+        if sandbox.state == "DELETING" or (sandbox.state == "ERROR" and
+            (sandbox.cleanup_status in {"PENDING", "FAILED"} or (sandbox.detail or {}).get("creation_recovery_job_id")))
+    ]
     repaired = []
     for sandbox in session.scalars(select(Sandbox).where(
         Sandbox.node_id == node.id, Sandbox.cleanup_status == "DONE", Sandbox.state != "DELETED"
@@ -1632,6 +1641,7 @@ def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
         "node_id": node.id,
         "orphans": orphans,
         "missing": missing,
+        "pending_cleanup": pending_cleanup,
         "repaired_deleted": repaired,
         "agent_missing": report.get("missing") or [],
         "orphan_overlays": report.get("orphan_overlays") or [],

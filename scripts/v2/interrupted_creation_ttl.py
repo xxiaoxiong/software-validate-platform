@@ -2,15 +2,17 @@
 
 import json
 import os
+import re
 import subprocess
 import time
 
 import httpx
 from browser_interrupted_creation import observe, owned_resources
 from browser_sandbox_creation_trace import prepare
-from browser_workbench import BASE, EVIDENCE, ROOT
+from browser_workbench import BASE, EVIDENCE, ROOT, login, no_overflow, screenshot
 from guest_profile import wait_job
 from managed_deployment import API, NODE, STAGE, artifact, create_assets, post
+from playwright.sync_api import expect, sync_playwright
 from recovery_faults import DATABASE, WORKER, confirm_stack, docker
 
 
@@ -23,6 +25,37 @@ def apply_test_deadline(project, sandbox_id):
     output = docker("exec", DATABASE, "psql", "-U", "vvp", "-d", "vvp", "-qtAc", sql)
     assert output and len(output.splitlines()) == 1
     return output
+
+
+def check_reconciliation(client, settings, scope, sandbox, *, retained):
+    project = int(scope.split("/")[1])
+    with sync_playwright() as automation:
+        browser = automation.chromium.launch(channel="chrome")
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        login(page, settings["admin"], "1440x900", project_id=project)
+        page.get_by_role("link", name="系统管理", exact=True).click()
+        page.get_by_role("navigation", name="系统管理栏目").get_by_role("button", name="执行节点", exact=True).click()
+        card = page.get_by_role("article").filter(has=page.get_by_role("heading", name=NODE, exact=True))
+        card.get_by_role("button", name="对账", exact=True).click()
+        with page.expect_response(re.compile(r"/execution-nodes/\d+/reconcile(?:\?|$)")) as submitted:
+            page.get_by_role("dialog").get_by_role("button", name="确认执行", exact=True).click()
+        assert submitted.value.status == 202
+        job_id = submitted.value.json()["job_id"]
+        job = wait_job(client, job_id, timeout=60)
+        assert job["status"] == "SUCCEEDED"
+        result = job["result"]
+        assert sandbox["domain_name"] not in result["orphans"] and sandbox["domain_name"] not in result["missing"]
+        matches = [row for row in result["pending_cleanup"] if row["sandbox_id"] == sandbox["id"]]
+        panel = card.get_by_role("region", name="节点对账结果", exact=True)
+        expect(panel).to_be_visible()
+        if retained:
+            assert len(matches) == 1 and matches[0]["domain_present"] and matches[0]["manual_recovery"]
+            expect(panel.get_by_role("link", name=f"沙箱 #{sandbox['id']}", exact=True)).to_be_visible()
+        else:
+            assert not matches
+            expect(panel.get_by_role("link", name=f"沙箱 #{sandbox['id']}", exact=True)).to_have_count(0)
+        no_overflow(page)
+        return {"job": job_id, "result": result, "screenshot": screenshot(page, "1440x900", f"reconcile-retained-{retained}")}
 
 
 def run(client, settings, evidence):
@@ -62,6 +95,11 @@ def run(client, settings, evidence):
         retained = client.get(path).raise_for_status().json()
         assert retained["state"] == "ERROR" and retained["cleanup_status"] == "NONE"
         evidence["retained_before_ttl"] = True
+        reconcile = os.environ.get("VVP_VERIFY_NODE_RECONCILE") == "1"
+        if reconcile:
+            docker("exec", NODE, "systemctl", "restart", "vvp-agent")
+            assert docker("exec", NODE, "systemctl", "is-active", "vvp-agent") == "active"
+            evidence["reconcile_before_ttl"] = check_reconciliation(client, settings, scope, retained, retained=True)
         evidence["accelerated_test_deadline"] = apply_test_deadline(scope.split("/")[1], trial["sandbox"])
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
@@ -81,6 +119,8 @@ def run(client, settings, evidence):
         assert after["state"] == "RUNNING" and after["domain_name"] == before["domain_name"]
         assert owned_resources(sibling_id, after["domain_name"], after["ssh_port"]) == sibling_resources
         assert docker("exec", NODE, "sha256sum", base_image).split()[0] == base_before
+        if reconcile:
+            evidence["reconcile_after_ttl"] = check_reconciliation(client, settings, scope, retained, retained=False)
         evidence.update(after_ttl=released, other_project_control={"path": sibling_path, "unchanged": True},
                         shared_base_sha256=base_before, periodic_worker_logged=True)
     finally:
