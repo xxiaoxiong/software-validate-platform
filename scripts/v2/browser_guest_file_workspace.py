@@ -4,11 +4,10 @@ import json
 import re
 
 import httpx
-from playwright.sync_api import expect, sync_playwright
-
 from browser_workbench import BASE, EVIDENCE, login, no_overflow, screenshot
 from guest_profile import wait_job
 from managed_deployment import STAGE, create_assets, post
+from playwright.sync_api import expect, sync_playwright
 
 INITIAL = "实际 Guest 初始内容\n"
 UPDATED = "编辑后写入 Ubuntu\n"
@@ -55,6 +54,27 @@ def check_files(client, page, route, evidence):
     assert receipts == [{"path": "/home/vvp/" + entry["name"], "bytes": len(entry["buffer"]),
                          "sha256": hashlib.sha256(entry["buffer"]).hexdigest()} for entry in files]
     evidence["receipts"] = receipts
+
+    path_input = page.get_by_role("textbox", name="Guest 目录", exact=True)
+    open_directory = page.get_by_role("button", name="打开目录", exact=True)
+    breadcrumbs = page.get_by_role("navigation", name="Guest 目录路径")
+    permission_checks = []
+    for path, message in (("/root", "Guest 账号无权读取该目录"), ("/etc", "仅允许在授权目录内操作文件")):
+        path_input.fill(path)
+        with page.expect_response(re.compile(r"/files\?path=")) as denied:
+            open_directory.click()
+        assert denied.value.status == 403 and denied.value.json()["error_code"] == "FORBIDDEN_PATH"
+        expect(page.get_by_role("alert").filter(has_text=message)).to_be_visible()
+        expect(breadcrumbs.get_by_text("vvp", exact=True)).to_be_visible()
+        expect(row(page, "workspace.txt")).to_be_visible()
+        permission_checks.append({"path": path, "http": denied.value.status, "message": message})
+    evidence["directory_permissions"] = permission_checks
+    evidence["directory_permission_screenshot"] = screenshot(page, "1440x900", "guest-directory-permission")
+    path_input.fill("/home/vvp")
+    with page.expect_response(re.compile(r"/files\?path=")) as recovered:
+        open_directory.click()
+    assert recovered.value.status == 200
+    expect(page.get_by_role("alert").filter(has_text=permission_checks[-1]["message"])).to_have_count(0)
 
     with page.expect_download() as saved:
         row(page, "empty.txt").get_by_role("button", name="下载", exact=True).click()
@@ -107,6 +127,7 @@ def check_files(client, page, route, evidence):
 
 def main():
     assert BASE == "http://127.0.0.1:18188"
+    EVIDENCE.mkdir(parents=True, exist_ok=True)
     settings = json.loads(STAGE.read_text(encoding="utf8"))
     evidence = {"status": "INCOMPLETE"}
     try:

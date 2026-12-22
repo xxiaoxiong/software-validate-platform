@@ -3,20 +3,22 @@ import hashlib
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
-from playwright.sync_api import expect, sync_playwright
-
 from browser_workbench import BASE, EVIDENCE, ROOT, login, no_overflow, screenshot
 from guest_profile import wait_job
 from managed_deployment import STAGE, create_assets, post
+from playwright.sync_api import expect, sync_playwright
 
 SAMPLE = ROOT / "artifacts/v2/samples/transfer-1gib.bin"
 CHUNK = re.compile(r"/upload-sessions/([^/]+)/chunks/(\d+)$")
 TARGET = f"/home/vvp/{SAMPLE.name}"
 RANGE_TEST = os.environ.get("VVP_VERIFY_GUEST_DOWNLOAD") == "1"
 NATIVE_DEST = os.environ.get("VVP_GUEST_NATIVE_OUTPUT")
+AUTO_NATIVE_DIALOG = os.environ.get("VVP_AUTO_NATIVE_DIALOG") == "1"
 
 
 def transfer_dialog(page, file: Path):
@@ -84,14 +86,24 @@ def verify_native_download(page, network, digest, evidence):
     assert destination.is_relative_to(ROOT / "artifacts/v2") and not destination.exists()
     page.reload()
     page.get_by_role("heading", name="文件浏览", exact=True).wait_for()
-    page.evaluate("document.title = 'VVP Guest 原生下载验收'")
+    title = f"VVP Guest 原生下载验收 {uuid4().hex}"
+    page.evaluate("(title) => { document.title = title }", title)
     row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=SAMPLE.name, exact=True))
     network.send("Network.emulateNetworkConditions", {"offline": False, "latency": 25,
                  "downloadThroughput": 16 * 1024**2, "uploadThroughput": -1})
     # The ordinary desktop Save As window must select this path before the response can begin.
-    with page.expect_response(lambda response: "/files/download?" in response.url, timeout=240_000) as begun:
-        row.get_by_role("button", name="下载", exact=True).click()
-        print(f"原生保存窗口等待保存至 {destination}", flush=True)
+    with ThreadPoolExecutor(1) as executor:
+        pending = None
+        if AUTO_NATIVE_DIALOG:
+            from windows_save_dialog import save_as
+
+            pending = executor.submit(save_as, title, destination)
+        with page.expect_response(lambda response: "/files/download?" in response.url, timeout=240_000) as begun:
+            row.get_by_role("button", name="下载", exact=True).click()
+            if pending:
+                pending.result(timeout=35)
+            else:
+                print(f"原生保存窗口等待保存至 {destination}", flush=True)
     assert begun.value.status == 200 and begun.value.headers["x-vvp-sha256"] == digest
     page.wait_for_function("""() => {
       const el = document.querySelector('progress[aria-label="Guest 下载进度"]')
@@ -113,7 +125,8 @@ def verify_native_download(page, network, digest, evidence):
         assert hashlib.file_digest(saved, "sha256").hexdigest() == digest
     assert destination.stat().st_size == SAMPLE.stat().st_size
     evidence.update(path=str(destination.relative_to(ROOT)), bytes=destination.stat().st_size,
-                    sha256=digest, continued_at=offset, continuation_status=206)
+                    sha256=digest, continued_at=offset, continuation_status=206,
+                    save_dialog="windows_native" if AUTO_NATIVE_DIALOG else "operator_selected")
 
 
 def browser_transfer(client, password, scope, guest_id, digest, evidence):
@@ -200,6 +213,7 @@ def browser_transfer(client, password, scope, guest_id, digest, evidence):
 
 def main():
     assert BASE == "http://127.0.0.1:18188" and SAMPLE.stat().st_size == 1024**3
+    EVIDENCE.mkdir(parents=True, exist_ok=True)
     settings = json.loads(STAGE.read_text(encoding="utf8"))
     evidence = {"status": "INCOMPLETE"}
     try:

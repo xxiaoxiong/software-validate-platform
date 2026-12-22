@@ -54,6 +54,8 @@
 - 独立空项目在正常界面完成节点、镜像、模板、环境快照、产品资产、原生部署和报告。服务端核对最终任务仍引用了界面创建的同组资产。工程样例三版报告、操作录像和摘要保存在项目目录。[完整记录](../../artifacts/v2/test-evidence/browser-empty-native-delivery.json) · [样例报告](../../artifacts/v2/test-evidence/browser-empty-delivery-reports/report-3-v3.html)
 - 1 GiB、5 GiB 实测浏览器断点续传、流式下载和 Guest SFTP 往返。SHA-256 一致，四阶段记录内存、缓存和磁盘峰值，浏览器取消和重试通过。并发 1、2、4 的 KVM 沙箱均实际启动并清理，节点按 8 vCPU 配额拒绝超额请求。[测试证据](TEST_EVIDENCE.md)
 - Guest 文件页实测 Chrome 直传 1 GiB，刷新后按已获确认分片续传，不产生项目制品。实际 Guest 收据与分段下载摘要一致。下载在同一页面以 206 续接，源文件发生变化时返回 412。Guest 已清理。[直传与续接实测](../../artifacts/v2/test-evidence/browser-guest-download-resume.json)
+- Windows Chrome 通过原生「另存为」窗口将真实 KVM Guest 的 1 GiB 文件流式保存到项目目录，从 525,788 字节以 HTTP 206 续传。落盘大小和 SHA-256 与原始样例及 Guest 收据一致，Guest 已清理。[原生下载证据](../../artifacts/v2/test-evidence/native-save-release/browser-guest-native-download.json) · [暂停截图](../../artifacts/v2/screenshots/native-save-release/1440x900/guest-native-download-paused.jpg)
+- Guest 文件页复验系统账号和平台策略两类目录 403，保留最近成功打开的目录与文件列表。返回授权目录后可继续操作。Chrome 批传、编辑与 Edge 读回也通过，Guest 已清理。[权限和文件编辑证据](../../artifacts/v2/test-evidence/guest-permissions-release/browser-guest-file-workspace.json)
 - 同一文件页在 Chrome 批量传输三份文件，空文件可下载，文本覆盖需确认，拒绝二进制、超限及基于过期内容的写入。Edge 重新打开时读到 Guest 的最新内容，文件权限保持。该版已发布至本机工作台。[文件工作区实测](../../artifacts/v2/test-evidence/browser-guest-file-workspace.json)
 - 真实 Agent 重启、Worker 强制退出、数据库断开、SSH 断连及测试盘空间耗尽均在独立栈复测。实际安装取消与超时均确认 Guest 进程已停止，并标记剩余副作用待人工恢复。覆盖盘清理失败时保留配额，成功重试再释放。连续两小时完成 76 次 KVM 创建、运行与清理循环。[故障与稳定性](TEST_EVIDENCE.md)
 - 当前 99 项后端测试通过，Go 检查、Vue 类型检查和前端构建通过。报告等项目对象使用一次性读取票据，任务事件断网重连后保持序号连续。[本轮检查](../../artifacts/v2/test-evidence/reproduction-revision-final-ci.log) · [浏览器实测](../../artifacts/v2/test-evidence/browser-read-tickets.json) · [验收索引](../../artifacts/v2/acceptance-index.json)
