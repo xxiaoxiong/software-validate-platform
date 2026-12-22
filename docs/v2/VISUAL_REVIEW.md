@@ -28,7 +28,7 @@ Chrome 158 首批浏览器执行包含登录、十个功能入口、环境快照
 
 常见问题长标题在列表限制两行并保留完整编号，详情显示正文全称。通过 412×892 的实际页面复核详情在视口内直接打开，关闭后焦点回到原记录。[桌面](../../artifacts/v2/screenshots/knowledge-workspace-chrome/1280x720/knowledge-filtered-detail.jpg) · [窄屏](../../artifacts/v2/screenshots/knowledge-workspace-msedge/412x892/knowledge-filtered-detail.jpg)
 
-条件报告实测页同屏显示结论徽章、归档版本、签验覆盖和五阶段结果。自动检查依据仍以历史结构化字符串显示，部分原始差异状态待统一为中文。 [条件报告](../../artifacts/v2/screenshots/conditional-report/1440x900/report-conditional.jpg)
+条件报告实测页同屏显示结论徽章、归档版本、签验覆盖和五阶段结果。自动检查依据展示四类结果数量，原始检查和签验凭证可以在归档内展开。窄屏的明细表格支持独立横向滚动。 [条件报告](../../artifacts/v2/screenshots/conditional-report/1440x900/report-conditional.jpg)
 
 评分待用户或指定评审人员确认。自动检查、截图与上述开发审查已归档。[缩放、对比度与长列表断言](../../artifacts/v2/test-evidence/browser-visual-density.json) · [工作流恢复](../../artifacts/v2/test-evidence/browser-task-continuity.json) · [角色界面](../../artifacts/v2/test-evidence/browser-admin.json)
 

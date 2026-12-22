@@ -80,6 +80,9 @@ def verify_report(page, client, scope, path, evidence_id, evidence_hash, evidenc
     page.goto(f"{BASE}/{scope}reports?report={report_id}")
     expect(page.get_by_role("region", name="归档信息").get_by_text("有条件通过", exact=True)).to_be_visible()
     expect(page.get_by_text("param.timezone", exact=True)).to_be_visible()
+    differences = page.get_by_role("region", name="报告复现差异")
+    expect(differences.get_by_text("有差异", exact=True).first).to_be_visible()
+    expect(page.get_by_role("region", name="各阶段验证结论").get_by_text("通过 1 · 失败 0 · 跳过 0 · 未知 0", exact=True)).to_be_visible()
     no_overflow(page)
     with page.expect_download() as received:
         page.get_by_role("button", name="下载 HTML", exact=True).click()

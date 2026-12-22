@@ -14,6 +14,9 @@ const props = defineProps({ projectId: Number })
 const route = useRoute()
 const router = useRouter()
 const verdicts = ['PASS_IN_SCOPE', 'CONDITIONAL', 'FAILED', 'BLOCKED', 'INCOMPLETE', 'UNVERIFIED']
+const verdictLabels = { PASS_IN_SCOPE: '范围内通过', CONDITIONAL: '有条件通过', FAILED: '执行失败', BLOCKED: '阻断',
+  INCOMPLETE: '未完成', UNVERIFIED: '未验证' }
+const fidelityLabels = { EXACT: '精确比对', EQUIVALENT: '允许等价', CONTROLLED: '受控差异', EXCLUDED: '不纳入校验' }
 function idQuery(key) {
   const value = route.query[key]
   return typeof value === 'string' && /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647 ? value : ''
@@ -42,6 +45,22 @@ const versions = ref([])
 const optionsError = ref('')
 const versionsError = ref('')
 const hasFilters = computed(() => Object.values(filters.value).some(Boolean))
+const archivedChecks = computed(() => current.value?.content?.checks || [])
+const checklistTitles = computed(() => new Map((current.value?.content?.checklist?.items || []).map(item => [item.id, item.title])))
+const checkSummary = computed(() => {
+  const counts = { passed: 0, failed: 0, skipped: 0, unknown: 0 }
+  for (const { status } of archivedChecks.value) {
+    if (status === 'PASS') counts.passed++
+    else if (status === 'FAIL' || status === 'ERROR') counts.failed++
+    else if (status === 'SKIP') counts.skipped++
+    else counts.unknown++
+  }
+  return `通过 ${counts.passed} · 失败 ${counts.failed} · 跳过 ${counts.skipped} · 未知 ${counts.unknown}`
+})
+function valueText(value) {
+  if (value == null || value === '') return '未记录'
+  return typeof value === 'object' ? JSON.stringify(value) : String(value)
+}
 let requestNumber = 0
 let productRequest = 0
 let optionsRequest = 0
@@ -153,18 +172,44 @@ watch(() => [props.projectId, selection.value, page.value, filters.value], load,
             :to="{ name: 'validation-task', params: { projectId, taskId: current.validation_task_id }, query: { attempt: current.validation_attempt_id, stage: 'acceptance' } }">打开验收步骤</RouterLink>
         </header>
         <ul v-if="current.content.acceptance_coverage.missing?.length" class="evidence-list">
-          <li v-for="item in current.content.acceptance_coverage.missing" :key="item">{{ item }} · 待完成</li>
+          <li v-for="item in current.content.acceptance_coverage.missing" :key="item">{{ checklistTitles.get(item) || item }} · 待完成</li>
         </ul>
+        <details v-if="current.content.acceptance?.length" class="archive-detail">
+          <summary>查看归档验收记录</summary>
+          <DataTable label="归档验收记录">
+            <thead><tr><th scope="col">验收项</th><th scope="col">结论</th><th scope="col">签验记录</th><th scope="col">证据</th></tr></thead>
+            <tbody><tr v-for="entry in current.content.acceptance" :key="entry.item">
+              <th scope="row">{{ checklistTitles.get(entry.item) || entry.item }}</th>
+              <td><StatusBadge :status="entry.status" /></td>
+              <td>{{ entry.note || '未记录' }}<div v-if="entry.reviewer || entry.at" class="muted">{{ entry.reviewer }} · {{ formatTime(entry.at) }}</div></td>
+              <td><template v-if="entry.evidence_artifact_id || entry.evidence_sha256">
+                <div v-if="entry.evidence_artifact_id">制品 #{{ entry.evidence_artifact_id }}</div>
+                <code v-if="entry.evidence_sha256">{{ entry.evidence_sha256 }}</code>
+              </template><span v-else>{{ entry.attachment || '未关联证据' }}</span></td>
+            </tr></tbody>
+          </DataTable>
+        </details>
       </section>
       <section class="surface">
         <header class="section-heading"><div><h2>归档内容</h2><p>{{ current.content?.verdict_reason }}</p></div></header>
         <DataTable v-if="current.content?.conclusions?.length" label="各阶段验证结论">
           <thead><tr><th scope="col">验证阶段</th><th scope="col">结论</th><th scope="col">依据</th></tr></thead>
           <tbody><tr v-for="row in current.content.conclusions" :key="row.stage">
-            <td>{{ row.stage }}</td><td><StatusBadge :status="row.result" /></td><td>{{ row.note }}</td>
+            <th scope="row">{{ row.stage }}</th><td><StatusBadge :status="row.result" /></td>
+            <td>{{ row.stage === '自动检查' ? (archivedChecks.length ? checkSummary : row.note === '{}' ? '该版本未记录检查明细' : row.note) : row.note }}</td>
           </tr></tbody>
         </DataTable>
         <StatePanel v-else title="未读取到归档内容" detail="可以尝试下载已归档 HTML。" />
+        <details v-if="archivedChecks.length" class="archive-detail">
+          <summary>查看归档自动检查</summary>
+          <DataTable label="归档自动检查">
+            <thead><tr><th scope="col">检查项</th><th scope="col">结论</th><th scope="col">预期</th><th scope="col">实测</th></tr></thead>
+            <tbody><tr v-for="(entry, index) in archivedChecks" :key="index">
+              <th scope="row">{{ entry.name }}</th><td><StatusBadge :status="entry.status" /></td>
+              <td>{{ valueText(entry.expected) }}</td><td>{{ valueText(entry.actual) }}</td>
+            </tr></tbody>
+          </DataTable>
+        </details>
       </section>
       <section v-if="current.content?.reproduction?.differences?.length" class="surface">
         <header class="section-heading"><h2>复现差异</h2></header>
@@ -172,7 +217,7 @@ watch(() => [props.projectId, selection.value, page.value, filters.value], load,
           <thead><tr><th scope="col">事实</th><th scope="col">目标环境</th><th scope="col">Guest 实测</th><th scope="col">精度</th><th scope="col">结论</th></tr></thead>
           <tbody><tr v-for="(row, index) in current.content.reproduction.differences" :key="index">
             <th scope="row"><code>{{ row.fact_key }}</code></th><td>{{ row.target ?? '未知' }}</td><td>{{ row.guest ?? '未知' }}</td>
-            <td>{{ row.fidelity === 'CONTROLLED' ? '受控差异' : (row.fidelity || '未记录') }}</td><td><StatusBadge :status="row.status" /></td>
+            <td>{{ fidelityLabels[row.fidelity] || row.fidelity || '未记录' }}</td><td><StatusBadge :status="row.status" /></td>
           </tr></tbody>
         </DataTable>
       </section>
@@ -199,7 +244,7 @@ watch(() => [props.projectId, selection.value, page.value, filters.value], load,
         <div class="row"><label for="report-customer">客户</label><select id="report-customer" :value="filters.customer_id" @change="selectFilter('customer_id', $event.target.value)"><option value="">全部客户</option><option v-for="row in customers" :key="row.id" :value="row.id">{{ row.name }}</option></select></div>
         <div class="row"><label for="report-product">产品</label><select id="report-product" :value="filters.product_id" @change="selectFilter('product_id', $event.target.value)"><option value="">全部产品</option><option v-for="row in products" :key="row.id" :value="row.id">{{ row.name }}</option></select></div>
         <div class="row"><label for="report-product-version">产品版本</label><select id="report-product-version" :value="filters.version_id" :disabled="!versions.length" @change="selectFilter('version_id', $event.target.value)"><option value="">全部版本</option><option v-for="row in versions" :key="row.id" :value="row.id">{{ row.version }}</option></select></div>
-        <div class="row"><label for="report-verdict">最终结论</label><select id="report-verdict" :value="filters.verdict" @change="selectFilter('verdict', $event.target.value)"><option value="">全部结论</option><option v-for="value in verdicts" :key="value">{{ value }}</option></select></div>
+        <div class="row"><label for="report-verdict">最终结论</label><select id="report-verdict" :value="filters.verdict" @change="selectFilter('verdict', $event.target.value)"><option value="">全部结论</option><option v-for="value in verdicts" :key="value" :value="value">{{ verdictLabels[value] }}</option></select></div>
       </div>
       <StatePanel v-if="optionsError || versionsError" kind="error" title="部分筛选项不可用" :detail="[optionsError, versionsError].filter(Boolean).join(' ')" />
       <DataTable v-if="rows.length && !busy" label="报告列表">
@@ -221,3 +266,13 @@ watch(() => [props.projectId, selection.value, page.value, filters.value], load,
     </section>
   </div>
 </template>
+
+<style scoped>
+.archive-detail { margin: var(--space-3) var(--space-4); }
+.archive-detail > summary { cursor: pointer; width: fit-content; margin-block: var(--space-3); font-weight: 600; }
+.archive-detail :deep(table) { min-width: 35rem; }
+.archive-detail :deep(th[scope="row"]) { min-width: 8rem; }
+.archive-detail :deep(.status-badge) { white-space: nowrap; }
+.archive-detail :deep(td) { overflow-wrap: anywhere; }
+.archive-detail code { font-size: .8rem; }
+</style>

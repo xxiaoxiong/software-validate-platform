@@ -158,7 +158,7 @@ def run():
             page.locator(".data-table tbody").get_by_role("link").first.click()
             expect(page.get_by_role("heading", name="归档内容")).to_be_visible()
             expect(page.get_by_role("columnheader", name="验证阶段")).to_be_visible()
-            expect(page.get_by_role("cell", name="人工验收", exact=True)).to_be_visible()
+            expect(page.get_by_role("rowheader", name="人工验收", exact=True)).to_be_visible()
             summary = page.get_by_label("归档信息")
             digest = summary.locator("code").inner_text()
             with page.expect_download() as capture:
