@@ -228,7 +228,8 @@ func (h *handler) createDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	idx := h.node.nextSubnetIndexLocked()
 	rec := &domainRecord{
-		Policy: req.Network, Name: req.Name, SandboxID: req.SandboxID, Arch: req.Arch, Virt: req.Virt,
+		creating: true,
+		Policy:   req.Network, Name: req.Name, SandboxID: req.SandboxID, Arch: req.Arch, Virt: req.Virt,
 		VCPU: req.VCPU, MemoryMiB: req.MemoryMiB, DiskGiB: req.DiskGiB, BaseImage: req.BaseImage,
 		OverlayPath: filepath.Join(h.node.Config.ImagesDir, req.Name+"-overlay.qcow2"),
 		SerialLog:   filepath.Join(h.node.Config.StateDir, "logs", req.Name+"-serial.log"),
@@ -258,6 +259,11 @@ func (h *handler) createDomain(w http.ResponseWriter, r *http.Request) {
 	h.node.Domains[req.Name] = rec
 	_ = h.node.persistRecordsLocked()
 	h.node.mu.Unlock()
+	defer func() {
+		h.node.mu.Lock()
+		rec.creating = false
+		h.node.mu.Unlock()
+	}()
 
 	started := time.Now()
 	notes := []string{}
@@ -551,9 +557,14 @@ func (h *handler) resetDomain(w http.ResponseWriter, r *http.Request, name strin
 func (h *handler) deleteDomain(w http.ResponseWriter, r *http.Request, name string) {
 	h.node.mu.Lock()
 	rec, ok := h.node.Domains[name]
+	creating := ok && rec.creating
 	h.node.mu.Unlock()
 	if !ok {
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", "未登记的域名", nil)
+		return
+	}
+	if creating {
+		writeError(w, http.StatusConflict, "DOMAIN_CREATING", "执行节点仍在创建此沙箱，完成后可重试清理", nil)
 		return
 	}
 	force := r.URL.Query().Get("force") != "false"

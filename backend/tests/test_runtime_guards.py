@@ -58,11 +58,20 @@ def test_unverified_image_needs_verification_evidence(client, auth, project_id):
     assert not next(x for x in client.get(path, headers=auth).json() if x["id"] == row["id"])["verified"]
 
 
-def test_expired_mutating_lease_never_replayed(project_id):
+@pytest.mark.parametrize("sandbox_state", [None, "CREATING", "RUNNING", "DELETED"])
+def test_expired_mutating_lease_never_replayed(project_id, sandbox_state):
     with SessionLocal() as db:
         for existing in db.scalars(select(Job).where(Job.status == "QUEUED")):
             existing.status = "CANCELLED"
-        job, _ = enqueue(db, project_id=project_id, type="sandbox.create", idempotency_key="test-lease-fencing")
+        sandbox = None
+        if sandbox_state:
+            sandbox = Sandbox(project_id=project_id, name="interrupted-creation", state=sandbox_state,
+                              cleanup_status="DONE" if sandbox_state == "DELETED" else "NONE")
+            db.add(sandbox)
+            db.flush()
+        job, _ = enqueue(db, project_id=project_id, type="sandbox.create",
+                         payload={"sandbox_id": sandbox.id} if sandbox else {},
+                         idempotency_key=f"test-lease-fencing-{sandbox_state}")
         db.commit()
         active = claim_next(db, "worker-before")
         assert active.id == job.id
@@ -77,6 +86,14 @@ def test_expired_mutating_lease_never_replayed(project_id):
         assert active.status == "NEEDS_MANUAL_RECOVERY"
         assert db.scalar(select(JobAttempt).where(JobAttempt.job_id == active.id)).status == "LEASE_EXPIRED"
         assert claim_next(db, "worker-after") is None
+        if sandbox:
+            db.refresh(sandbox)
+            if sandbox_state == "DELETED":
+                assert (sandbox.state, sandbox.cleanup_status) == ("DELETED", "DONE")
+                assert "creation_recovery_job_id" not in sandbox.detail
+            else:
+                assert (sandbox.state, sandbox.cleanup_status, sandbox.repro_status) == ("ERROR", "NONE", "UNVERIFIED")
+                assert sandbox.detail["creation_recovery_job_id"] == active.id
 
 
 

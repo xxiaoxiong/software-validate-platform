@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import DeploymentRun, Job, JobAttempt, JobEvent, utcnow
+from app.models import DeploymentRun, Job, JobAttempt, JobEvent, Sandbox, SandboxOperation, utcnow
 
 logger = logging.getLogger("app.jobs")
 
@@ -284,6 +284,21 @@ def recover_expired_leases(session: Session) -> int:
                     DeploymentRun.job_id == job.id, DeploymentRun.state.in_(("QUEUED", "RUNNING"))
                 ).values(state="UNKNOWN" if unsafe else job.status, finished_at=now)
             )
+        if job.type == "sandbox.create" and job.status != "QUEUED" and type(sandbox_id := job.payload.get("sandbox_id")) is int:
+            sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
+            if (sandbox and sandbox.project_id == job.project_id
+                    and sandbox.state in {"CREATING", "RUNNING", "ERROR"} and sandbox.cleanup_status != "DONE"):
+                sandbox.state = "ERROR"
+                sandbox.repro_status = "UNVERIFIED"
+                sandbox.detail = {**(sandbox.detail or {}), "last_error": message}
+                if unsafe:
+                    # The Agent may still be completing the request. Retain reservations until explicit cleanup.
+                    sandbox.cleanup_status = "NONE"
+                    sandbox.detail = {**sandbox.detail, "creation_recovery_job_id": job.id}
+                session.execute(update(SandboxOperation).where(
+                    SandboxOperation.sandbox_id == sandbox.id, SandboxOperation.op_type == "create",
+                    SandboxOperation.state == "RUNNING",
+                ).values(state="FAILED", finished_at=now, error=message))
         session.execute(
             update(JobAttempt).where(JobAttempt.job_id == job.id, JobAttempt.fencing_token == old_token)
             .values(status="LEASE_EXPIRED", finished_at=now, error=job.error)

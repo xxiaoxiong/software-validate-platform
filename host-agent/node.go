@@ -36,6 +36,7 @@ type Config struct {
 }
 
 type domainRecord struct {
+	creating    bool
 	Policy      NetworkConfig
 	Name        string            `json:"name"`
 	SandboxID   string            `json:"sandbox_id"`

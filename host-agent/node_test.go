@@ -1,10 +1,22 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestDeleteRejectsDomainWhileCreateIsInProgress(t *testing.T) {
+	const name = "vvp-test-creating"
+	h := handler{node: &nodeState{Domains: map[string]*domainRecord{name: {Name: name, creating: true}}}}
+	reply := httptest.NewRecorder()
+	h.deleteDomain(reply, httptest.NewRequest(http.MethodDelete, "/v1/domains/"+name, nil), name)
+	if reply.Code != http.StatusConflict || !strings.Contains(reply.Body.String(), "DOMAIN_CREATING") {
+		t.Fatalf("delete while creating = %d %s", reply.Code, reply.Body.String())
+	}
+}
 
 func TestX86BaselineIncludesRequiredExtendedFeatures(t *testing.T) {
 	for _, baseline := range []string{"x86-64-v2", "x86-64-v3", "x86-64-v4"} {

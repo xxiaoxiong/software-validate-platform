@@ -928,7 +928,7 @@ def _update_sandbox(sandbox_id: int, **fields: Any) -> None:
 def _fail_sandbox(sandbox_id: int, message: str) -> None:
     with SessionLocal() as session:
         sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
-        if sandbox is None or sandbox_is_closed(sandbox):
+        if sandbox is None or sandbox_is_closed(sandbox) or (sandbox.detail or {}).get("creation_recovery_job_id"):
             return
         sandbox.state = "ERROR"
         # 创建失败可能已预留资源：标记待清理，由 Reaper/对账统一回收（域可能已创建或半创建）。
@@ -1349,6 +1349,8 @@ def sandbox_is_closed(sandbox: Sandbox) -> bool:
 def require_sandbox_open(sandbox: Sandbox) -> None:
     if sandbox_is_closed(sandbox):
         raise ApiError("INVALID_STATE", "沙箱已清理或正在清理", status_code=409)
+    if (sandbox.detail or {}).get("creation_recovery_job_id"):
+        raise ApiError("SANDBOX_RECOVERY_REQUIRED", "沙箱创建已中断，请核对节点状态后清理", status_code=409)
 
 
 def start_sandbox(sandbox_id: int) -> dict[str, Any]:

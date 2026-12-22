@@ -642,9 +642,9 @@ def main() -> int:
         if os.environ.get("AT14_AGENT") == "1":
             agent_token = secrets.token_urlsafe(32)
             # run_dir 归 vvp 用户，勿用 sudo 建子目录；单元文件用 --unit 显式传入
-            guest.upload(run_dir, ROOT / "infra/host/install-agent.sh")
-            guest.upload(run_dir, ROOT / "infra/host-agent/vvp-host-agent.service", "vvp-host-agent.service")
-            guest.upload(run_dir, ROOT / "artifacts/bin/vvp-host-agent-linux-amd64")
+            guest.run("cp /opt/vvp-deploy/infra/host/install-agent.sh "
+                      "/opt/vvp-deploy/infra/host-agent/vvp-host-agent.service "
+                      f"/opt/vvp-deploy/artifacts/bin/vvp-host-agent-linux-amd64 {run_dir}/")
             guest.run(f"chmod 0755 {run_dir}/install-agent.sh {run_dir}/vvp-host-agent-linux-amd64")
             probe_local = Path(tempfile.gettempdir()) / f"at14-agent-probe-{STAMP}.py"
             probe_local.write_text(AGENT_PROBE_SRC, encoding="utf-8")
@@ -668,8 +668,12 @@ def main() -> int:
                 "grep -h '^ExecStart' /etc/systemd/system/vvp-host-agent.service"
             )
             agent_perm = guest.run("stat -c '%a %U:%G %n' /etc/vvp /etc/vvp/agent.token")
+            agent_hashes = guest.run("sha256sum /opt/vvp-deploy/artifacts/bin/vvp-host-agent-linux-amd64 "
+                                     "/usr/local/bin/vvp-host-agent").splitlines()
+            assert len(agent_hashes) == 2 and agent_hashes[0].split()[0] == agent_hashes[1].split()[0]
             save("agent-state.txt", agent_state + "\n" + agent_perm)
             agent_info = {
+                "packaged_binary_sha256": agent_hashes[0].split()[0],
                 "kvm": agent_kvm,
                 "state": agent_state.replace("\n", " / "),
                 "perm": agent_perm.replace("\n", " / "),

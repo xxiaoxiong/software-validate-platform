@@ -91,12 +91,13 @@ def regression_evidence(item):
         "AT-10": ("browser-guest.json", "browser-validation.json"),
         "AT-11": ("template-report-regression.json", "browser-evidence-views.json"),
         "AT-12": ("recovery-inspection/recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json",
-                  "recovery-enospc.json", "interrupted-validation-replay/browser-interrupted-validation.json"),
+                  "recovery-enospc.json", "interrupted-validation-replay/browser-interrupted-validation.json",
+                  "interrupted-creation-final/interrupted-creation.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
         "AT-14": (
-            "offline-inventory-e1-validation-recovery.json", "validation-recovery-build-binding.json",
-            "clean-linux-e1-validation-recovery-jammy/result.json", "clean-linux-e1-validation-recovery-jammy/web-e2e-result.json",
-            "clean-linux-e1-validation-recovery-noble/result.json", "clean-linux-e1-validation-recovery-noble/web-e2e-result.json",
+            "offline-inventory-e1-creation-recovery.json", "creation-recovery-build-binding.json",
+            "clean-linux-e1-creation-recovery-jammy/result.json", "clean-linux-e1-creation-recovery-jammy/web-e2e-result.json",
+            "clean-linux-e1-creation-recovery-noble/result.json", "clean-linux-e1-creation-recovery-noble/web-e2e-result.json",
         ),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
@@ -152,8 +153,9 @@ def regression_evidence(item):
                   and [row["verdict"] for row in replay["report_versions"]] == ["FAILED", "INCOMPLETE", "PASS_IN_SCOPE"]
                   and replay["report_links"]["traceable_differences_and_limitations"] is True)
     elif item == "AT-12":
-        faults, steps, cleanup, disk, workflow = records
+        faults, steps, cleanup, disk, workflow, startup = records
         recovery = faults["checks"]["recovery_readback"]
+        startup_resources = startup["cleanup"]["resources"]
         passed = (faults["checks"].get("worker_loss_does_not_replay_managed_step") is True
                   and faults["deployment"]["attempts"] == 1 and recovery["active"]["state"] == "active"
                   and recovery["stopped"]["state"] in {"stopped", "not_present"}
@@ -163,12 +165,18 @@ def regression_evidence(item):
                   and workflow["old"]["sandbox"] != workflow["recovered"]["sandbox"]
                   and workflow["stale_attempt_replay"]["error"] == "STALE_ATTEMPT"
                   and len(workflow["archives"]) == 2 and all(row["file_hash_matches"] for row in workflow["archives"])
+                  and startup["status"] == "PASS" and startup["overlay_observed_before_worker_kill"]
+                  and startup["after_interrupt"]["attempts"] == 1 and startup["after_interrupt"]["state"] == "ERROR"
+                  and startup["cleanup"]["job"] == startup["browser_cleanup_job"]
+                  and startup_resources["reservations"] == ["RELEASED"]
+                  and not any(startup_resources[key] for key in ("domains", "overlays", "relay_rules", "terminal_sessions", "preview_sessions"))
                   and steps["cases"]["cancel"]["interruption"]["unit_stopped"] is True
                   and cleanup["failed_delete"]["reservation"] == "RESERVED" and cleanup["retry"]["overlay_removed"] is True
                   and disk["actual_filesystem_enospc"] is True and all(disk["restored"].values()))
     elif item == "AT-14":
         inventory, binding, jammy, jammy_browser, noble, noble_browser = records
         entry = binding.get("frontend_entry", "")
+        agent_digest = inventory["go_binaries"]["vvp-host-agent-linux-amd64"]["sha256"]
         required_platform = ("offline_sha256", "agent_install", "backup_restore", "host_reboot_recovery", "web_e2e", "guest_removed")
         required_browser = ("packaged_snapshot_detail_and_verified_download", "packaged_job_workspace_preserves_scope_and_filters",
                             "packaged_knowledge_workspace_persists_note_and_filters", "packaged_report_workspace_filters_empty_project",
@@ -182,6 +190,7 @@ def regression_evidence(item):
             and all(
                 os_name in release["scope"] and release["status"] == browser["status"] == "PASS"
                 and release["summary"] == {"total": 29, "passed": 29, "failed": 0}
+                and release.get("agent_install", {}).get("packaged_binary_sha256") == agent_digest
                 and browser == release["web_e2e"] and browser.get("frontend_entry") == entry
                 and browser.get("packaged_deployment_workspace", {}).get("out_of_range_status") == 422
                 and all(release["checks"].get(check) is True for check in required_platform)

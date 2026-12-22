@@ -11,7 +11,7 @@ const error = ref('')
 const retry = ref(0)
 const traceVisible = computed(() => props.showTrace && props.job.type === 'sandbox.create')
 const traceTypes = new Set(['queued', 'claimed', 'sandbox_stage_started', 'sandbox_cancel_cleanup', 'succeeded', 'failed', 'cancel_requested',
-  'cancelled', 'timed_out', 'needs_manual_recovery'])
+  'cancelled', 'timed_out', 'needs_manual_recovery', 'lease_recovered'])
 
 watch(() => [traceVisible.value, props.job.id, props.job.event_seq, retry.value],
   async ([visible, id], previous, onCleanup) => {

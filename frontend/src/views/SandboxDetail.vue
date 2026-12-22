@@ -580,6 +580,10 @@ onMounted(async () => {
           <button v-if="canUseTerminal" style="color: var(--fail)" :disabled="!!busy || ['CREATING', 'DELETING', 'DELETED'].includes(sandbox.state)" @click="deleteSandbox">删除</button>
         </div>
       </div>
+      <p v-if="sandbox.state === 'ERROR' && sandbox.detail?.creation_recovery_job_id" class="inline-error" role="alert">
+        沙箱创建已中断，资源暂时保留。核对节点状态后可删除沙箱。
+        <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: sandbox.detail.creation_recovery_job_id } }">查看创建任务</RouterLink>
+      </p>
       <div class="grid">
         <div class="kpi"><span class="muted">生命周期状态</span><StatusBadge :status="sandbox.state" /></div>
         <div class="kpi"><span class="muted">复现门禁</span><StatusBadge :status="sandbox.repro_status" /></div>
