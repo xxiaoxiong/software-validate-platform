@@ -24,7 +24,7 @@
 |R1-05|IN_PROGRESS|系统管理栏目和任务中心查询进入 URL。Chrome、Edge 从第 2 页打开实际任务后返回仍保留条件，刷新保持。慢请求中切换项目会取消上一项目请求并留在任务中心，错误项目的任务详情返回 404。其余深链接与权限继续核对|[工作台](../../artifacts/v2/test-evidence/browser-workbench.json) · [Chrome](../../artifacts/v2/test-evidence/browser-job-center-chrome.json) · [Edge](../../artifacts/v2/test-evidence/browser-job-center-msedge.json)|
 |R1-06|IN_PROGRESS|安全 GET 重试、取消、响应规范化，部署 REST 事件追赶；旧 SSE 接口迁移未全验|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
 |R1-07|PASS|真实 Chrome 验证登录失败反馈、空项目准备和账号自助修改密码。当前密码服务端核对，确认不一致时保留表单，成功后返回登录且旧密码拒绝。校验响应去除输入值|[空库准备](../../artifacts/v2/test-evidence/browser-initial-setup.json) · [密码实测](../../artifacts/v2/test-evidence/browser-password-change.json)|
-|R1-08|IN_PROGRESS|vue-tsc、Ruff、Chrome 与 Edge 键盘、十组颜色及三分辨率 125% 等效布局已通过。逐表单可访问性和人工评审待补|[Chrome](../../artifacts/v2/test-evidence/browser-visual-density.json) · [Edge](../../artifacts/v2/test-evidence/edge/browser-visual-density.json)|
+|R1-08|IN_PROGRESS|vue-tsc、Ruff、Chrome 与 Edge 键盘及十组色对已复核。两款浏览器在三尺寸原生 125% 缩放下通过十页回归。逐表单可访问性和人工评审待补|[Chrome](../../artifacts/v2/test-evidence/native-zoom-chrome/browser-workbench.json) · [Edge](../../artifacts/v2/test-evidence/native-zoom-msedge/browser-workbench.json)|
 
 ## R2
 
@@ -134,14 +134,14 @@
 |R6-16|IN_PROGRESS|真实 KVM 1/2/4 均成功，墙钟约 36/62/129 秒，内存采样约 1682/2616/4469 MiB，实际超额拒绝。持续峰值采样与前端长列表专项待补|[concurrency/result.json](../../artifacts/v2/test-evidence/concurrency/result.json)|
 |R6-17|PASS|独立项目连续运行 7233.44 秒，实际创建、复采、运行与删除 76 个 KVM Guest，无欠清理节点域、覆盖盘或活动项目预留。过程采样包含 readiness、磁盘及节点资源|[初轮](../../artifacts/v2/test-evidence/kvm-soak.log) · [复测](../../artifacts/v2/test-evidence/v2-soak-1797406867126.json)|
 |R6-18|PASS|数据库实际断开和恢复时，就绪探测发生 503→200。Chrome 重连后按序补取事件。测试盘水位指标实际发生 0→1→0，连续抓取只产出一条带剩余空间和阈值的日志。Worker 心跳和就绪探测均保持有效，对象统计在响应后抽样并注明时间|[故障恢复](../../artifacts/v2/test-evidence/recovery-faults.json) · [事件](../../artifacts/v2/test-evidence/browser-read-tickets.json) · [水位与采样](../../artifacts/v2/test-evidence/upload-reliability.json)|
-|R6-19|PASS|e1b72af937c4 升级回滚 16 项通过，真实制品在升级与回滚后可下载且摘要一致。部署工作区离线包在干净 Ubuntu 22.04 与 24.04 各通过 29 项，覆盖安装、备份恢复、重启及真实浏览器任务创建。许可与包体摘要已归档|[升级](../../artifacts/v2/test-evidence/upgrade-e1b72af937c4/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-e1-deployment-workspace-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-e1-deployment-workspace-noble/result.json) · [许可证证据](../../artifacts/v2/test-evidence/offline-license-e1-deployment-workspace.json)|
+|R6-19|PASS|e1b72af937c4 升级回滚 16 项通过，真实制品在升级与回滚后摘要一致。最新任务中心离线包在干净 Ubuntu 22.04 与 24.04 各通过 29 项，重启后实际发起后台任务并恢复列表查询。两台 Guest 已清理|[升级](../../artifacts/v2/test-evidence/upgrade-e1b72af937c4/result.json) · [22.04](../../artifacts/v2/test-evidence/clean-linux-e1-job-center-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-e1-job-center-noble/result.json) · [许可证证据](../../artifacts/v2/test-evidence/offline-license-e1-job-center.json)|
 |R6-20|IN_PROGRESS|本机 Ruff、99 项 pytest、Go、类型检查和前端构建通过。已锁定并审计 Python 和 JS 依赖，运行镜像移除有公告的旧 pip。GitHub Actions 的最新分支与正式分发材料仍待复核|[本地回归](../../artifacts/v2/test-evidence/runtime-transfers-ci.log) · [Python 审计](../../artifacts/v2/test-evidence/python-supply-chain-locked.json) · [JS 审计](../../artifacts/v2/test-evidence/npm-supply-chain-baseline.json)|
 
 ## R7
 
 |任务|状态|进度、验证结果与缺项|本轮证据|
 |---|---|---|---|
-|11.1 浏览器与视觉|IN_PROGRESS|100% 与 125% 等效三尺寸通过，目视并修订长标题及节点卡；真实队列 192 条及键盘、色对通过。剩余交互与指定人员评审待确认|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json) · [browser-visual-density.json](../../artifacts/v2/test-evidence/browser-visual-density.json)|
+|11.1 浏览器与视觉|IN_PROGRESS|100% 和原生 125% 在 Chrome、Edge 的三尺寸下通过十页回归。已目视复核部署列表、任务时间线、长标题和节点卡。剩余交互与指定人员评审待确认|[Chrome](../../artifacts/v2/test-evidence/native-zoom-chrome/browser-workbench.json) · [Edge](../../artifacts/v2/test-evidence/native-zoom-msedge/browser-workbench.json)|
 |11.2 验收场景与 V1 回归|IN_PROGRESS|逐条结果见下表，样例与正式业务范围分别记录|[acceptance-index.json](../../artifacts/v2/acceptance-index.json)|
 |12.1 交付物|IN_PROGRESS|九份交付文档及证据索引已建立，仍随复测持续更新|[test-evidence](TEST_EVIDENCE.md)|
 
@@ -149,7 +149,7 @@
 
 |场景|状态|实际范围与缺项|证据|
 |---|---|---|---|
-|V2-01|IN_PROGRESS|三尺寸 37 张真实截图，待全覆盖与人工视觉评审|[browser-workbench.json](../../artifacts/v2/test-evidence/browser-workbench.json)|
+|V2-01|IN_PROGRESS|三尺寸下 Chrome 与 Edge 在原生 125% 各记录 37 张真实截图，待全覆盖和人工视觉评审|[Chrome](../../artifacts/v2/test-evidence/native-zoom-chrome/browser-workbench.json) · [Edge](../../artifacts/v2/test-evidence/native-zoom-msedge/browser-workbench.json)|
 |V2-02|PASS|Chrome 在独立空库创建项目、登记专用 Agent 并同步能力、登记 Jammy 镜像、真实启动采集清理和建立环境模板。全部写入来自正常界面|[browser-initial-setup.json](../../artifacts/v2/test-evidence/browser-initial-setup.json)|
 |V2-03|PASS|Chrome 导入真实 amd64 与 arm64 报告，首次资产回归产生 50 项变更和 11 项无法判定。另一组实际快照 3 与 262 产生 58 项变更和 8 项无法判定。重复报告复用原快照，格式错误返回 422|[真实资产](../../artifacts/v2/test-evidence/browser-assets.json) · [差异专项](../../artifacts/v2/test-evidence/browser-snapshot-diff.json)|
 |V2-04|PASS|Chrome 创建产品与版本，分片发布实际 nginx 制品并分析为 amd64，发布经编辑的契约、两个独立配方版本和必测验收清单|[browser-assets.json](../../artifacts/v2/test-evidence/browser-assets.json)|

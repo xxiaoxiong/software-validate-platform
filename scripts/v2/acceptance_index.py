@@ -92,7 +92,8 @@ def regression_evidence(item):
         "AT-11": ("template-report-regression.json", "browser-evidence-views.json"),
         "AT-12": ("recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json", "recovery-enospc.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
-        "AT-14": ("clean-linux-e1-deployment-workspace-jammy/result.json", "clean-linux-e1-deployment-workspace-noble/result.json"),
+        "AT-14": tuple(f"clean-linux-e1-job-center-{release}/{name}"
+                       for release in ("jammy", "noble") for name in ("result.json", "web-e2e-result.json")),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
     evidence = [file_reference(path) for path in paths]
@@ -153,7 +154,13 @@ def regression_evidence(item):
                   and cleanup["failed_delete"]["reservation"] == "RESERVED" and cleanup["retry"]["overlay_removed"] is True
                   and disk["actual_filesystem_enospc"] is True and all(disk["restored"].values()))
     elif item == "AT-14":
-        passed = all(data.get("status") == "PASS" and data.get("checks", {}).get("web_e2e") for data in records)
+        passed = all(
+            release.get("status") == browser.get("status") == "PASS"
+            and release.get("checks", {}).get("web_e2e")
+            and release.get("checks", {}).get("guest_removed")
+            and browser.get("checks", {}).get("packaged_job_workspace_preserves_scope_and_filters") is True
+            for release, browser in zip(records[::2], records[1::2], strict=True)
+        )
     else:
         passed = False
     return "PASS" if passed else "IN_PROGRESS", evidence

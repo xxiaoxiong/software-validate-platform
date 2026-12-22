@@ -4,7 +4,7 @@
 
 |停止条件|状态|缺项|
 |---|---|---|
-|A 前端重构完成|IN_PROGRESS|统一工作台、十个入口和双样例闭环已实跑，三尺寸和 125% 等效布局已复核。其他业务分支和指定人员视觉评审仍需闭合|
+|A 前端重构完成|IN_PROGRESS|统一工作台、十个入口和双样例闭环已实跑，两款浏览器的三尺寸原生 125% 布局已复核。其他业务分支和指定人员视觉评审仍需闭合|
 |B 工程试点候选|IN_PROGRESS|两类样例、真实 KVM 和隔离 ARM64 诊断、断点传输及资源峰值、干净 Linux 部署和跨版本回滚已有证据。完整安全及故障矩阵与其余配置适配器仍需验证|
 |C 正式业务发布|BLOCKED|缺客户正式报告、公司 Docker 和原生包及契约、合法国产镜像和目标硬件、指定签验人员及现场验收|
 
@@ -14,6 +14,7 @@
 - 总览可直接进入当前待签验与阻断验证列表。使用实际 ARM64 快照与 AMD64 制品复测阻断，通过独立项目核对真实配额和零预留，节点能力显示采样时间。[总览与筛选](../../artifacts/v2/test-evidence/browser-dashboard-states.json)
 - Chrome 实测暂停节点准入后已有 Guest 继续可用，新建任务被拒绝，恢复后实际启动了新的 KVM Guest。审计即时刷新并从服务端分页。平台设置展示生效的存储、执行和访问配置，访问受管理员权限约束。[管理实测](../../artifacts/v2/test-evidence/browser-node-admission.json)
 - Chrome 和 Edge 分别用 23 条实际节点对账任务核对服务端组合筛选、第二页恢复、复制编号和断网重试。在真实请求延迟期间切换项目，会取消上一项目的请求。对账记录对应发起项目，普通成员无法读取平台级任务详情与事件流。[Chrome](../../artifacts/v2/test-evidence/browser-job-center-chrome.json) · [Edge](../../artifacts/v2/test-evidence/browser-job-center-msedge.json)
+- Chrome 158 和 Edge 159 在三种窗口尺寸下使用原生 125% 缩放。每款浏览器通过 8 组检查，记录 37 张完整可视区截图，页面错误为 0。已目视复核部署列表和任务时间线。[Chrome](../../artifacts/v2/test-evidence/native-zoom-chrome/browser-workbench.json) · [Edge](../../artifacts/v2/test-evidence/native-zoom-msedge/browser-workbench.json)
 - 客户环境导入和筛选、产品版本与制品、可视化配方、发布契约及验收清单。浏览器操作由实际接口完成。
 - Chrome 完成契约规则 JSON 下载和导入，比较已发布版本的新增、移除和字段变更。真实快照复测全部 21 个比较器，旧版发布摘要保持。[契约实测](../../artifacts/v2/test-evidence/browser-contract-versions.json)
 - 原生配方已实测步骤执行身份、非敏感变量和预期退出码。当前步骤返回 17 时，按实际预期通过或停止后续步骤。运行记录保存身份、实际退出码和预期值。[配方运行证据](../../artifacts/v2/test-evidence/browser-recipe-execution.json)
@@ -76,9 +77,11 @@
 - `offline-e1-image-workspace-layout` 在干净 Ubuntu 22.04 和 24.04 各通过 29 项，覆盖实际安装、备用端口、备份恢复、重启后的浏览器工作流、采集包校验及真实任务创建。两台临时 Guest 已清理。[22.04](../../artifacts/v2/test-evidence/clean-linux-e1-image-workspace-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-e1-image-workspace-noble/result.json)
 - 包含正式部署与诊断入口及系统管理栏目回跳的 `offline-e1-deployment-workspace` 在干净 Ubuntu 22.04 和 24.04 各通过 29 项。核对真实重启后的浏览器工作流、备份恢复、替代端口及迁移版本，两台 Guest 已清理。包体 SHA-256 为 `b5a844ff8a88551c46aa716150bde06d858af173e991e9a0e9e004cce23e7192`。[22.04](../../artifacts/v2/test-evidence/clean-linux-e1-deployment-workspace-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-e1-deployment-workspace-noble/result.json) · [发行包](../../artifacts/v2/offline-e1-deployment-workspace/) · [发行清单](../../artifacts/v2/test-evidence/offline-inventory-e1-deployment-workspace.json) · [系统许可](../../artifacts/v2/test-evidence/offline-license-e1-deployment-workspace.json)
 
+- 最新任务中心离线包 `offline-e1-job-center` 在干净 Ubuntu 22.04 和 24.04 各通过 29 项。两套独立环境在重启后通过浏览器发起实际后台任务，按项目和编号查看结果并回跳。Guest #257 和 #258 已清理。包体 SHA-256 为 `d575caf56d4c89c06c7d73a8442d342e4f22891256b5bac790fc61d548fa19a8`。[22.04](../../artifacts/v2/test-evidence/clean-linux-e1-job-center-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-e1-job-center-noble/result.json) · [发行包](../../artifacts/v2/offline-e1-job-center/) · [发行清单](../../artifacts/v2/test-evidence/offline-inventory-e1-job-center.json) · [系统许可](../../artifacts/v2/test-evidence/offline-license-e1-job-center.json)
+
 ## 启动及回退
 
-当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`。任务中心已上线项目范围查询、页面恢复和权限限制，同时提供部署模式、镜像实测、系统管理栏目回跳。本机项目暂存配额默认未启用，单文件上限为 20 GiB。已复核管理员登录、后端就绪和当前项目任务读取，数据库迁移头为 `e1b72af937c4`。已完整复测的双系统离线包版本为 `offline-e1-deployment-workspace`，任务中心离线包正在复测。[本机工作台](http://127.0.0.1:8088/) · [本机运行](../../artifacts/v2/test-evidence/job-center-local-release.json) · [本机迁移](../../artifacts/v2/test-evidence/admin-audit-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
+当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`。任务中心已上线项目范围查询、页面恢复和权限限制，同时提供部署模式、镜像实测、系统管理栏目回跳。本机项目暂存配额默认未启用，单文件上限为 20 GiB。已复核管理员登录、后端就绪和当前项目任务读取，数据库迁移头为 `e1b72af937c4`。已完整复测的双系统离线包版本为 `offline-e1-job-center`。[本机工作台](http://127.0.0.1:8088/) · [本机运行](../../artifacts/v2/test-evidence/job-center-local-release.json) · [本机迁移](../../artifacts/v2/test-evidence/admin-audit-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
 
 回退须保留数据库和制品一致备份。原前端入口副本保存在 artifacts/v2/frontend-v1-index.html，本机旧镜像标签为 vvp/platform-backend:v1-local-restore。独立 Compose 栈已验证从 V1 迁移头 `d4e6f8a1b2c3` 升级到 V2 `b709a64fd812`，恢复升级前数据库快照并回退旧镜像。先在隔离库验证数据和制品恢复，再安排目标环境回退。[演练结果](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json)
 

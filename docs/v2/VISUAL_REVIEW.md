@@ -19,10 +19,12 @@ Chrome 158 首批浏览器执行包含登录、十个功能入口、环境快照
 |评审维度|权重|本轮依据|待扣分项与复核项|
 |---|---|---|---|
 |视觉一致性与专业度|25|十页统一导航、标题、状态组件和主次动作；缩放下管理能力字段仍可阅读|部分旧详情表格、差异与错误区还保留不同样式|
-|信息架构与布局|20|Chrome 在三种分辨率的 125% 等效 CSS 可用宽度通过十页和登录检查；长中文标题可折叠并保留操作区|机型长名称及未覆盖的空项目页面待目视检查|
+|信息架构与布局|20|Chrome 与 Edge 在三种窗口尺寸的原生 125% 缩放下通过十页和登录检查；长中文标题可折叠并保留操作区|机型长名称及未覆盖的空项目页面待目视检查|
 |交互及工作流|25|双样例路径、重新登录、弱网恢复及切换项目已实测|其余业务错误和无资产分支仍需全覆盖|
-|反馈、权限及可访问性|15|十组文本色对满足 4.5:1，弹窗 Escape、焦点恢复和四角色权限有真实证据|还需逐表单键盘及真实浏览器原生缩放复核|
+|反馈、权限及可访问性|15|十组文本色对满足 4.5:1，弹窗 Escape、焦点恢复和四角色权限有真实证据|还需逐表单键盘复核|
 |工程质量|15|基础浏览器回归无页面错误；真实 192 条队列记录逐页读取，前 3 页 60 条互不重复|仍需多浏览器差异和所有旧页面的请求成本复核|
+
+当前版本已用 Chrome 158 和 Edge 159 在原生 125% 复跑。目视复核 1280×720 的部署列表与 1440×900 的任务时间线。顶栏操作和正文右侧完整，宽表内容在表内查看。[Chrome](../../artifacts/v2/test-evidence/native-zoom-chrome/browser-workbench.json) · [Edge](../../artifacts/v2/test-evidence/native-zoom-msedge/browser-workbench.json) · [部署列表](../../artifacts/v2/screenshots/native-zoom-chrome/1280x720/deployments.jpg) · [任务时间线](../../artifacts/v2/screenshots/native-zoom-msedge/1440x900/job-timeline.jpg)
 
 评分待用户或指定评审人员确认。自动检查、截图与上述开发审查已归档。[缩放、对比度与长列表断言](../../artifacts/v2/test-evidence/browser-visual-density.json) · [工作流恢复](../../artifacts/v2/test-evidence/browser-task-continuity.json) · [角色界面](../../artifacts/v2/test-evidence/browser-admin.json)
 

@@ -1,10 +1,16 @@
 """Exercise the real local workbench. Saves screenshots and assertions without credentials."""
+import base64
 import hashlib
 import json
+import math
 import os
 import re
 import sys
+import time
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -13,6 +19,7 @@ BASE = os.environ.get("VVP_V2_BASE", "http://127.0.0.1:8088")
 DEST = Path(os.environ.get("VVP_V2_SCREENSHOTS", ROOT / "artifacts/v2/screenshots/after")).resolve()
 EVIDENCE = Path(os.environ.get("VVP_V2_EVIDENCE", ROOT / "artifacts/v2/test-evidence")).resolve()
 PROJECT = int(os.environ.get("VVP_V2_READ_PROJECT", "1"))
+NATIVE_ZOOM = os.environ.get("VVP_NATIVE_ZOOM") == "125"
 VIEWS = [
     ("dashboard", "总览"), ("wizard", "验证任务"), ("environments", "客户环境"),
     ("products", "产品与制品"), ("sandboxes", "沙箱与终端"), ("deployments", "部署与检查"),
@@ -23,7 +30,16 @@ VIEWS = [
 def screenshot(page, size, name):
     path = DEST / size / f"{name}.jpg"
     path.parent.mkdir(parents=True, exist_ok=True)
-    page.screenshot(path=path, quality=87, animations="disabled")
+    if NATIVE_ZOOM:
+        # Screenshot the physical viewport so Chromium's zoom does not crop its right or bottom edge.
+        session = page.context.new_cdp_session(page)
+        try:
+            image = session.send("Page.captureScreenshot", {"format": "jpeg", "quality": 87, "captureBeyondViewport": False})
+            path.write_bytes(base64.b64decode(image["data"]))
+        finally:
+            session.detach()
+    else:
+        page.screenshot(path=path, quality=87, animations="disabled")
     return str(path.relative_to(ROOT).as_posix())
 
 
@@ -46,20 +62,56 @@ def login(page, secret, size, *, project_id=PROJECT):
     return login_image
 
 
+def native_zoom_context(automation, stack, channel, width, height):
+    profile = Path(stack.enter_context(TemporaryDirectory(prefix="zoom-profile-", dir=EVIDENCE)))
+    preferences = profile / "Default" / "Preferences"
+    preferences.parent.mkdir()
+    # Chromium stores native page zoom per host in the default storage partition.
+    zoom = {"zoom_level": math.log(1.25, 1.2), "last_modified": str(time.time_ns() // 1000 + 11644473600000000)}
+    preferences.write_text(json.dumps({
+        "partition": {"per_host_zoom_levels": {"x": {urlsplit(BASE).hostname: zoom}}},
+    }), encoding="utf8")
+    return automation.chromium.launch_persistent_context(
+        profile, channel=channel, no_viewport=True, accept_downloads=True, downloads_path=profile / "downloads",
+        args=[f"--window-size={width},{height}", "--force-device-scale-factor=1"],
+    )
+
+
 def run():
     secret = os.environ["VVP_ADMIN_PASSWORD"]
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     result = {"checks": {}, "images": [], "errors": []}
-    with sync_playwright() as automation:
+    if NATIVE_ZOOM:
+        result["native_zoom_viewports"] = {}
+    with sync_playwright() as automation, ExitStack() as stack:
         channel = os.environ.get("VVP_BROWSER", "chrome")
-        browser = automation.chromium.launch(channel=channel)
-        result["browser"] = {"channel": channel, "version": browser.version}
+        browser = None if NATIVE_ZOOM else stack.enter_context(automation.chromium.launch(channel=channel))
         for width, height in [(1280, 720), (1440, 900), (1920, 1080)]:
             size = f"{width}x{height}"
-            page = browser.new_page(viewport={"width": width, "height": height}, accept_downloads=True)
+            if NATIVE_ZOOM:
+                context = stack.enter_context(native_zoom_context(automation, stack, channel, width, height))
+                page = context.pages[0]
+            else:
+                page = browser.new_page(viewport={"width": width, "height": height}, accept_downloads=True)
+            result["browser"] = {"channel": channel, "version": page.context.browser.version}
             page.on("pageerror", lambda exc: result["errors"].append(type(exc).__name__))
             page.on("console", lambda msg: result["errors"].append("console.error") if msg.type == "error" else None)
             result["images"].append(login(page, secret, size))
+            if NATIVE_ZOOM:
+                metrics = page.evaluate("""() => ({
+                    innerWidth, innerHeight, outerWidth, outerHeight, devicePixelRatio,
+                    visualScale: visualViewport.scale, documentZoom: getComputedStyle(document.documentElement).zoom
+                })""")
+                assert (metrics["outerWidth"], metrics["outerHeight"]) == (width, height), metrics
+                assert metrics["devicePixelRatio"] == 1.25 and metrics["visualScale"] == 1, metrics
+                assert metrics["documentZoom"] == "1" and metrics["innerWidth"] < width / 1.25, metrics
+                session = context.new_cdp_session(page)
+                try:
+                    metrics["browserZoom"] = session.send("Page.getLayoutMetrics")["cssVisualViewport"]["zoom"]
+                finally:
+                    session.detach()
+                assert metrics["browserZoom"] == 1.25, metrics
+                result["native_zoom_viewports"][size] = metrics
             for name, title in VIEWS:
                 page.get_by_role("navigation", name="主导航").get_by_role("link", name=title, exact=True).click()
                 expect(page.get_by_role("heading", level=1, name=title)).to_be_visible()
@@ -130,11 +182,11 @@ def run():
             page.keyboard.press("Enter")
             expect(page.locator(".workbench")).not_to_have_class(re.compile("nav-collapsed"))
             result["checks"]["keyboard_sidebar"] = True
-            page.locator(".workspace-inner").evaluate("(el) => el.style.zoom = '1.25'")
-            no_overflow(page)
-            result["checks"]["report_page_layout_125_css_zoom"] = True
+            if not NATIVE_ZOOM:
+                page.locator(".workspace-inner").evaluate("(el) => el.style.zoom = '1.25'")
+                no_overflow(page)
+                result["checks"]["report_page_layout_125_css_zoom"] = True
             page.close()
-        browser.close()
     assert not result["errors"], result["errors"]
     (EVIDENCE / "browser-workbench.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf8")
     print(f"{len(result['checks'])} browser checks; {len(result['images'])} screenshots; {len(result['errors'])} page errors")
