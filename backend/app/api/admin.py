@@ -413,18 +413,20 @@ def platform_settings(user: CurrentUser) -> dict:
 
 
 @router.post("/system/reap", status_code=202)
-def trigger_reap(user: CurrentUser, session: DbSession) -> dict:
+def trigger_reap(user: CurrentUser, session: DbSession, project_id: int | None = Query(default=None, gt=0)) -> dict:
     require_admin(user)
-    project_id = session.scalar(select(func.min(Product.project_id)))
     if project_id is None:
-        raise ApiError("NO_PROJECT", "尚无项目，无法创建清理任务", status_code=409)
+        project_id = session.scalar(select(func.min(Project.id)).where(Project.archived.is_(False)))
+        if project_id is None:
+            raise ApiError("NO_PROJECT", "尚无活动项目，无法创建清理任务", status_code=409)
+    ensure_project_access(session, user, project_id)
     job, created = enqueue(
         session,
         project_id=project_id,
         type="sandbox.reap",
         payload={},
         created_by=user.id,
-        idempotency_key=f"sandbox.reap:{utcnow().timestamp():.0f}",
+        idempotency_key=f"sandbox.reap:{project_id}:{utcnow().timestamp():.0f}",
         timeout_seconds=1800,
         priority=150,
     )

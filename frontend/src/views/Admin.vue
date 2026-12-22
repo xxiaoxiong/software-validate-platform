@@ -464,12 +464,12 @@ async function triggerReap() {
   busy.value = '触发清理策略'
   job.value = null
   try {
-    const data = await api.reap()
+    const data = await api.reap(props.projectId)
     job.value = await waitJob(data.job_id, { timeoutMs: 1800000, intervalMs: 3000 })
     if (jobFailed(job.value)) {
       error.value = `清理任务失败：${jobErrorText(job.value) || job.value.status}`
     } else {
-      notice.value = `清理完成：${JSON.stringify(job.value.result || {})}`
+      notice.value = job.value.result?.busy ? '已有清理任务在运行。' : `清理完成，已检查 ${job.value.result?.processed || 0} 个沙箱。`
     }
     await loadResources()
   } catch (e) {
@@ -711,6 +711,16 @@ watch(section, value => {
           <section v-if="reconciliation?.nodeId === node.id" class="surface node-reconciliation" aria-label="节点对账结果">
             <h4>节点对账结果</h4>
             <p role="status">缺失域 {{ reconciliation.missing?.length || 0 }} · 孤儿域 {{ reconciliation.orphans?.length || 0 }} · 待清理沙箱 {{ reconciliation.pending_cleanup?.length || 0 }}</p>
+            <dl v-if="reconciliation.missing?.length || reconciliation.orphans?.length ||
+              reconciliation.orphan_overlays?.length || reconciliation.orphan_networks?.length">
+              <template v-for="[key, title] in [['missing', '缺失域'], ['orphans', '孤儿域'],
+                ['orphan_overlays', '未登记覆盖盘'], ['orphan_networks', '未登记网络']]" :key="key">
+                <template v-if="reconciliation[key]?.length">
+                  <dt>{{ title }}</dt>
+                  <dd v-for="name in reconciliation[key]" :key="name"><code>{{ name }}</code></dd>
+                </template>
+              </template>
+            </dl>
             <ul v-if="reconciliation.pending_cleanup?.length">
               <li v-for="item in reconciliation.pending_cleanup" :key="item.sandbox_id">
                 <RouterLink :to="{ name: 'sandbox-detail', params: { projectId: item.project_id, sandboxId: item.sandbox_id } }">沙箱 #{{ item.sandbox_id }}</RouterLink>

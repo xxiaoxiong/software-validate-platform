@@ -356,7 +356,7 @@ export const api = {
   createNode: (body) => post('/execution-nodes', body),
   syncNode: (id) => post(`/execution-nodes/${id}/sync`),
   reconcileNode: (id, projectId) => post(`/execution-nodes/${id}/reconcile?project_id=${projectId}`),
-  reap: () => post('/system/reap'),
+  reap: projectId => post(projectId ? `/system/reap?project_id=${projectId}` : '/system/reap'),
 
   jobs: (projectId, { page = 1, status = '', pageSize = 20, type = '', jobId = '', sort = 'newest', signal } = {}) =>
     get(`/projects/${projectId}/jobs?${new URLSearchParams({

@@ -23,7 +23,6 @@ from app.observability import bind_job, clear_job, setup_logging
 logger = logging.getLogger("app.worker")
 
 # 固定 advisory lock key：同一时刻只允许一个 Worker 执行回收扫描。
-REAP_LOCK_KEY = 873_202_501
 
 
 def touch_worker(worker_id: str, *, job_id: int | None = None, stage: str = "idle") -> None:
@@ -185,8 +184,6 @@ def run_reaper_once(worker_id: str) -> list[dict]:
 
     多 Worker 并发时用 PostgreSQL advisory lock 串行化，避免重复删除任务。
     """
-    from sqlalchemy import text
-
     from app.sandbox.service import reap_expired
     from app.storage.uploads import reap_upload_sessions
 
@@ -196,13 +193,7 @@ def run_reaper_once(worker_id: str) -> list[dict]:
         logger.info("Upload staging cleanup count=%d", cleaned, extra={"worker_id": worker_id})
 
     with SessionLocal() as session:
-        acquired = session.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": REAP_LOCK_KEY})
-        if not acquired:
-            return []
-        try:
-            result = reap_expired(session)
-        finally:
-            session.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": REAP_LOCK_KEY})
+        result = reap_expired(session)
     rows = (result or {}).get("results") or []
     if rows:
         ids = [row.get("sandbox_id") for row in rows]

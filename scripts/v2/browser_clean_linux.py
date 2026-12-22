@@ -21,7 +21,8 @@ def verify_job_workspace(page, nav, project_id, destination):
     nav.get_by_role("link", name="系统管理", exact=True).click()
     page.get_by_role("navigation", name="系统管理栏目").get_by_role("button", name="项目资源", exact=True).click()
     page.get_by_role("button", name="立即清理过期沙箱", exact=True).click()
-    with page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith("/system/reap")) as submitted:
+    with page.expect_response(lambda response: response.request.method == "POST" and
+                              urlsplit(response.url).path.endswith("/system/reap")) as submitted:
         page.get_by_role("dialog").get_by_role("button", name="确认执行", exact=True).click()
     assert submitted.value.status == 202
     job_id = submitted.value.json()["job_id"]

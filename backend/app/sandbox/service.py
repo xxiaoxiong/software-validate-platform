@@ -48,6 +48,7 @@ from app.storage.local import storage
 
 RELAY_PORT_MIN = 22000
 RELAY_PORT_MAX = 22199
+REAP_LOCK_KEY = 873_202_501
 # Agent 自身维护的内部域（例如预览/中继用 VM），不对应平台沙箱，不能算作孤儿域。
 INTERNAL_DOMAIN_SANDBOX_IDS = {"relay"}
 logger = logging.getLogger("app.sandbox")
@@ -1650,6 +1651,9 @@ def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
 
 
 def reap_expired(session: Session) -> dict[str, Any]:
+    # Both scheduled and operator-triggered cleanup call this entry point.
+    if not session.scalar(select(func.pg_try_advisory_xact_lock(REAP_LOCK_KEY))):
+        return {"processed": 0, "results": [], "busy": True}
     now = utcnow()
     expired = session.scalars(
         select(Sandbox).where(

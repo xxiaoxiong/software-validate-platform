@@ -106,9 +106,11 @@
 
 - `offline-e1-node-reconcile` 在干净 Ubuntu 22.04 与 24.04 各通过 29 项，Agent 二进制摘要与清单一致，46 个前端文件与本机实际响应一致。Guest #287、#288 均已清理。包体 SHA-256 为 `50b61778475bc110d6066d0d3c950d7dc184c2420e324faf8f95a5a32908085b`。[22.04](../../artifacts/v2/test-evidence/clean-linux-e1-node-reconcile-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-e1-node-reconcile-noble/result.json) · [离线包](../../artifacts/v2/offline-e1-node-reconcile/) · [前端文件对照](../../artifacts/v2/test-evidence/node-reconcile-build-binding.json)
 
+- `offline-e1-node-domain-drift` 在干净 Ubuntu 22.04 和 24.04 各通过 29 项。实际重启后通过浏览器提交清理并检查任务归属。Agent 摘要与发行清单一致，46 个前端文件与本机响应一致，Guest #289、#290 已清理。包体 SHA-256 为 `a283118995cc97e23f77a124edf4e226919d72ab6c0cc470e56b903689602ead`。[22.04](../../artifacts/v2/test-evidence/clean-linux-e1-node-domain-drift-jammy/result.json) · [24.04](../../artifacts/v2/test-evidence/clean-linux-e1-node-domain-drift-noble/result.json) · [离线包](../../artifacts/v2/offline-e1-node-domain-drift/) · [前端文件对照](../../artifacts/v2/test-evidence/node-domain-drift-build-binding.json)
+
 ## 启动及回退
 
-当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`，已发布节点对账与待清理视图。项目暂存配额默认未启用，单文件上限为 20 GiB。已复核管理员登录、后端就绪和恢复接口，数据库迁移头为 `e1b72af937c4`。已完整复测的双系统离线包为 `offline-e1-node-reconcile`。[本机工作台](http://127.0.0.1:8088/) · [当前前端](../../artifacts/v2/test-evidence/node-reconcile-build-binding.json) · [后端回归](../../artifacts/v2/test-evidence/node-reconcile-recovery-pytest.log) · [本机迁移](../../artifacts/v2/test-evidence/admin-audit-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
+当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`，已发布域对账详情和清理任务归属修复。项目暂存配额默认未启用，单文件上限为 20 GiB。已复核管理员登录、后端就绪和恢复接口，数据库迁移头为 `e1b72af937c4`。已完整复测的双系统离线包为 `offline-e1-node-domain-drift`。[本机工作台](http://127.0.0.1:8088/) · [当前前端](../../artifacts/v2/test-evidence/node-domain-drift-build-binding.json) · [后端回归](../../artifacts/v2/test-evidence/node-domain-drift-final-pytest.log) · [本机迁移](../../artifacts/v2/test-evidence/admin-audit-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
 
 回退须保留数据库和制品一致备份。原前端入口副本保存在 artifacts/v2/frontend-v1-index.html，本机旧镜像标签为 vvp/platform-backend:v1-local-restore。独立 Compose 栈已验证从 V1 迁移头 `d4e6f8a1b2c3` 升级到 V2 `b709a64fd812`，恢复升级前数据库快照并回退旧镜像。先在隔离库验证数据和制品恢复，再安排目标环境回退。[演练结果](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json)
 

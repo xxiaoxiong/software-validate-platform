@@ -118,6 +118,14 @@ def test_worker_scheduled_reaper_is_idempotent(project_id: int) -> None:
     assert run_reaper_once("test-worker") == []
 
 
+def test_manual_and_periodic_cleanup_share_an_exclusive_lock() -> None:
+    with SessionLocal() as first, SessionLocal() as second:
+        assert reap_expired(first)["processed"] == 0
+        assert reap_expired(second) == {"processed": 0, "results": [], "busy": True}
+        first.rollback()
+        assert reap_expired(second) == {"processed": 0, "results": []}
+
+
 def test_interrupted_creation_retains_reservation_until_ttl(project_id: int) -> None:
     sandbox_id, node_id = _seed_failed_sandbox(project_id)
     with SessionLocal() as session:

@@ -93,12 +93,12 @@ def regression_evidence(item):
         "AT-12": ("recovery-inspection/recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json",
                   "recovery-enospc.json", "interrupted-validation-replay/browser-interrupted-validation.json",
                   "interrupted-creation-final/interrupted-creation.json",
-                  "node-reconcile-release/interrupted-creation-ttl.json"),
+                  "node-reconcile-release/interrupted-creation-ttl.json", "node-domain-drift-final/node-domain-drift.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
         "AT-14": (
-            "offline-inventory-e1-node-reconcile.json", "node-reconcile-build-binding.json",
-            "clean-linux-e1-node-reconcile-jammy/result.json", "clean-linux-e1-node-reconcile-jammy/web-e2e-result.json",
-            "clean-linux-e1-node-reconcile-noble/result.json", "clean-linux-e1-node-reconcile-noble/web-e2e-result.json",
+            "offline-inventory-e1-node-domain-drift.json", "node-domain-drift-build-binding.json",
+            "clean-linux-e1-node-domain-drift-jammy/result.json", "clean-linux-e1-node-domain-drift-jammy/web-e2e-result.json",
+            "clean-linux-e1-node-domain-drift-noble/result.json", "clean-linux-e1-node-domain-drift-noble/web-e2e-result.json",
         ),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
@@ -154,11 +154,13 @@ def regression_evidence(item):
                   and [row["verdict"] for row in replay["report_versions"]] == ["FAILED", "INCOMPLETE", "PASS_IN_SCOPE"]
                   and replay["report_links"]["traceable_differences_and_limitations"] is True)
     elif item == "AT-12":
-        faults, steps, cleanup, disk, workflow, startup, ttl = records
+        faults, steps, cleanup, disk, workflow, startup, ttl, drift = records
         recovery = faults["checks"]["recovery_readback"]
         startup_resources = startup["cleanup"]["resources"]
         retained = ttl["reconcile_before_ttl"]["result"]
         released = ttl["reconcile_after_ttl"]["result"]
+        before_drift = drift["initial_reconcile"]["result"]
+        after_drift = drift["final_reconcile"]["result"]
         passed = (faults["checks"].get("worker_loss_does_not_replay_managed_step") is True
                   and faults["deployment"]["attempts"] == 1 and recovery["active"]["state"] == "active"
                   and recovery["stopped"]["state"] in {"stopped", "not_present"}
@@ -178,6 +180,10 @@ def regression_evidence(item):
                   and not (retained["orphans"] or retained["missing"] or released["pending_cleanup"])
                   and len(retained["pending_cleanup"]) == 1 and retained["pending_cleanup"][0]["domain_present"]
                   and retained["pending_cleanup"][0]["sandbox_id"] == ttl["interrupted"]["sandbox"]
+                  and drift["status"] == "PASS" and drift["credential_removed"] and drift["healthy_guest_preserved"]
+                  and before_drift["missing"] == [drift["missing"]] and after_drift["missing"] == []
+                  and before_drift["orphans"] == after_drift["orphans"] == [drift["orphan"]]
+                  and drift["unregistered_domain_preserved"] and drift["after"]["reservations"] == ["RELEASED"]
                   and steps["cases"]["cancel"]["interruption"]["unit_stopped"] is True
                   and cleanup["failed_delete"]["reservation"] == "RESERVED" and cleanup["retry"]["overlay_removed"] is True
                   and disk["actual_filesystem_enospc"] is True and all(disk["restored"].values()))
