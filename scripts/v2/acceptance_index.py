@@ -93,9 +93,9 @@ def regression_evidence(item):
         "AT-12": ("recovery-faults.json", "managed-deployment.json", "recovery-cleanup.json", "recovery-enospc.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
         "AT-14": (
-            "offline-inventory-e1-report-evidence.json", "report-evidence-build-binding.json",
-            "clean-linux-e1-report-evidence-jammy/result.json", "clean-linux-e1-report-evidence-jammy/web-e2e-result.json",
-            "clean-linux-e1-report-evidence-noble/result.json", "clean-linux-e1-report-evidence-noble/web-e2e-result.json",
+            "offline-inventory-e1-deployment-focus.json", "deployment-focus-build-binding.json",
+            "clean-linux-e1-deployment-focus-jammy/result.json", "clean-linux-e1-deployment-focus-jammy/web-e2e-result.json",
+            "clean-linux-e1-deployment-focus-noble/result.json", "clean-linux-e1-deployment-focus-noble/web-e2e-result.json",
         ),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
@@ -161,7 +161,8 @@ def regression_evidence(item):
         entry = binding.get("frontend_entry", "")
         required_platform = ("offline_sha256", "backup_restore", "host_reboot_recovery", "web_e2e", "guest_removed")
         required_browser = ("packaged_snapshot_detail_and_verified_download", "packaged_job_workspace_preserves_scope_and_filters",
-                            "packaged_knowledge_workspace_persists_note_and_filters", "packaged_report_workspace_filters_empty_project")
+                            "packaged_knowledge_workspace_persists_note_and_filters", "packaged_report_workspace_filters_empty_project",
+                            "packaged_deployment_workspace_persists_exact_search")
         passed = (
             binding["status"] == "PASS"
             and binding["bundle_sha256"] == inventory["artifacts"]["platform-bundle.tar.gz"]["sha256"]
@@ -172,6 +173,7 @@ def regression_evidence(item):
                 os_name in release["scope"] and release["status"] == browser["status"] == "PASS"
                 and release["summary"] == {"total": 29, "passed": 29, "failed": 0}
                 and browser == release["web_e2e"] and browser.get("frontend_entry") == entry
+                and browser.get("packaged_deployment_workspace", {}).get("out_of_range_status") == 422
                 and all(release["checks"].get(check) is True for check in required_platform)
                 and all(browser["checks"].get(check) is True for check in required_browser)
                 for os_name, release, browser in (("Ubuntu 22.04", jammy, jammy_browser), ("Ubuntu 24.04", noble, noble_browser))
