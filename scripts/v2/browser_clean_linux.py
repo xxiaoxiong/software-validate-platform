@@ -25,8 +25,10 @@ def verify_job_workspace(page, nav, project_id, destination):
     assert submitted.value.status == 202
     job_id = submitted.value.json()["job_id"]
     page.get_by_role("link", name="任务中心", exact=True).click()
-    page.get_by_label("任务类型", exact=True).select_option("sandbox.reap")
     page.get_by_label("任务编号", exact=True).fill(str(job_id))
+    page.get_by_label("任务类型", exact=True).select_option("sandbox.reap")
+    expect(page).to_have_url(re.compile(r"type=sandbox\.reap(?:&|$)"))
+    expect(page.get_by_label("任务编号", exact=True)).to_have_value(str(job_id))
     page.get_by_role("button", name="查找任务", exact=True).click()
     table = page.get_by_role("region", name="项目任务列表", exact=True)
     table.get_by_role("link", name=f"清理过期沙箱 #{job_id}", exact=True).click()

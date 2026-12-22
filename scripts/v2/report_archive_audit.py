@@ -4,11 +4,14 @@ import hashlib
 import json
 import os
 from collections import Counter
+from pathlib import Path
 
 import httpx
 
-from browser_workbench import BASE, EVIDENCE, PROJECT
-from managed_deployment import post
+ROOT = Path(__file__).resolve().parents[2]
+BASE = os.environ.get("VVP_V2_BASE", "http://127.0.0.1:8088")
+EVIDENCE = Path(os.environ.get("VVP_V2_EVIDENCE", ROOT / "artifacts/v2/test-evidence"))
+PROJECT = int(os.environ.get("VVP_V2_READ_PROJECT", "1"))
 
 
 def list_archives(client, scope):
@@ -30,7 +33,8 @@ def audit_report(client, scope, summary):
     body = report["content"]
     source = {key: value for key, value in body.items() if key != "content_hash"}
     content_digest = hashlib.sha256(json.dumps(source, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    ticket = post(client, f"{scope}/read-tickets", purpose="report.download", object_id=report["id"])["ticket"]
+    grant = client.post(f"{scope}/read-tickets", json={"purpose": "report.download", "object_id": report["id"]})
+    ticket = grant.raise_for_status().json()["ticket"]
     with client.stream("GET", endpoint + "/download", headers={"X-VVP-Read-Ticket": ticket}) as received:
         received.raise_for_status()
         archive_digest = hashlib.sha256()
@@ -61,8 +65,8 @@ def main():
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     scope = f"projects/{PROJECT}"
     with httpx.Client(base_url=f"{BASE}/api/v1/", trust_env=False, timeout=30) as client:
-        login = post(client, "auth/login", username="admin", password=os.environ["VVP_ADMIN_PASSWORD"])
-        client.headers["Authorization"] = "Bearer " + login["access_token"]
+        login = client.post("auth/login", json={"username": "admin", "password": os.environ["VVP_ADMIN_PASSWORD"]})
+        client.headers["Authorization"] = "Bearer " + login.raise_for_status().json()["access_token"]
         reports = [audit_report(client, scope, row) for row in list_archives(client, scope)]
     assert reports, "Choose a project that contains real archived reports"
     unresolved = [row["id"] for row in reports if row["verdict"] == "PASS_IN_SCOPE" and not all(row["evidence_fields"].values())]

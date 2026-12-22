@@ -15,6 +15,7 @@
 - Chrome 实测暂停节点准入后已有 Guest 继续可用，新建任务被拒绝，恢复后实际启动了新的 KVM Guest。审计即时刷新并从服务端分页。平台设置展示生效的存储、执行和访问配置，访问受管理员权限约束。[管理实测](../../artifacts/v2/test-evidence/browser-node-admission.json)
 - Chrome 和 Edge 分别用 23 条实际节点对账任务核对服务端组合筛选、第二页恢复、复制编号和断网重试。在真实请求延迟期间切换项目，会取消上一项目的请求。对账记录对应发起项目，普通成员无法读取平台级任务详情与事件流。[Chrome](../../artifacts/v2/test-evidence/browser-job-center-chrome.json) · [Edge](../../artifacts/v2/test-evidence/browser-job-center-msedge.json)
 - Chrome 158 和 Edge 159 在三种窗口尺寸下使用原生 125% 缩放。每款浏览器通过 8 组检查，记录 37 张完整可视区截图，页面错误为 0。已目视复核部署列表和任务时间线。[Chrome](../../artifacts/v2/test-evidence/knowledge-release-chrome/browser-workbench.json) · [Edge](../../artifacts/v2/test-evidence/knowledge-release-msedge/browser-workbench.json)
+- 终端连接准入、检查和释放的数据库操作移出 WebSocket 事件循环，解除会话限额请求与关页清理争用行锁时的停顿。Chrome 和 Edge 在真实 Guest 各接收 2 MiB 限速输出，退出前末帧保留，关闭标签页释放名额，过期票据被拒绝。两轮实验 Guest 均已清理。[终端实测](../../artifacts/v2/test-evidence/terminal-session-release/browser-terminal-controls.json) · [失败试验清理](../../artifacts/v2/test-evidence/terminal-exit-failed-trial-cleanup.json)
 - 已逐份复核本机项目的 23 份报告归档。下载字节、结构化内容和收录结论一致。10 份范围内通过的记录具备五阶段、签验与源证据字段，另有 7 份未完成和 6 份失败。[归档复核](../../artifacts/v2/test-evidence/report-live-archive-audit.json)
 - 常见问题的关键字、标签、创建顺序及页码随链接保留。长标题在列表限行，详情显示完整内容，窄屏直接展开详情，关闭后恢复列表焦点。Chrome 和 Edge 在独立项目各读取 53 条落库记录并实测第 4 页回跳、真实写入、取消与确认删除、跨项目 404 和断网重试。[Chrome](../../artifacts/v2/test-evidence/browser-knowledge-workspace-chrome.json) · [Edge](../../artifacts/v2/test-evidence/browser-knowledge-workspace-msedge.json)
 - 客户环境导入和筛选、产品版本与制品、可视化配方、发布契约及验收清单。浏览器操作由实际接口完成。
@@ -85,7 +86,7 @@
 
 ## 启动及回退
 
-当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`。终端当前使用已通过隔离 KVM 双浏览器实测的节流和退出修复镜像。常见问题已上线筛选回跳、编号复制和窄屏详情。任务中心已上线项目范围查询、页面恢复和权限限制，同时提供部署模式、镜像实测、系统管理栏目回跳。本机项目暂存配额默认未启用，单文件上限为 20 GiB。已复核管理员登录、后端就绪和当前项目任务读取，数据库迁移头为 `e1b72af937c4`。已完整复测的双系统离线包版本为 `offline-e1-knowledge-workspace`。[本机工作台](http://127.0.0.1:8088/) · [本机运行](../../artifacts/v2/test-evidence/terminal-pacing-local-release.json) · [本机 CI](../../artifacts/v2/test-evidence/terminal-pacing-release-ci.log) · [本机迁移](../../artifacts/v2/test-evidence/admin-audit-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
+当前分支为 `codex/v2-workbench`。本机 Compose 项目为 `vvplocal`。终端当前使用已通过隔离 KVM 双浏览器实测的节流、正常退出及会话并发修复镜像。任务中心已修复切换类型时覆盖编号的问题。常见问题已上线筛选回跳、编号复制和窄屏详情。任务中心已上线项目范围查询、页面恢复和权限限制，同时提供部署模式、镜像实测、系统管理栏目回跳。本机项目暂存配额默认未启用，单文件上限为 20 GiB。已复核管理员登录、后端就绪和当前项目任务读取，数据库迁移头为 `e1b72af937c4`。已完整复测的双系统离线包版本为 `offline-e1-knowledge-workspace`。[本机工作台](http://127.0.0.1:8088/) · [本机运行](../../artifacts/v2/test-evidence/terminal-session-local-release.json) · [本机 CI](../../artifacts/v2/test-evidence/terminal-session-release-ci.log) · [本机迁移](../../artifacts/v2/test-evidence/admin-audit-local-head.log) · [执行节点](../../artifacts/v2/test-evidence/revocable-egress-local-agent.log)
 
 回退须保留数据库和制品一致备份。原前端入口副本保存在 artifacts/v2/frontend-v1-index.html，本机旧镜像标签为 vvp/platform-backend:v1-local-restore。独立 Compose 栈已验证从 V1 迁移头 `d4e6f8a1b2c3` 升级到 V2 `b709a64fd812`，恢复升级前数据库快照并回退旧镜像。先在隔离库验证数据和制品恢复，再安排目标环境回退。[演练结果](../../artifacts/v2/test-evidence/upgrade-b709a64fd812/result.json)
 

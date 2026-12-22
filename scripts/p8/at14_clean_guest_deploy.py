@@ -961,19 +961,23 @@ def main() -> int:
             try:
                 tunnel = start_tunnel(browser_guest.client.get_transport(), tunnel_port, "127.0.0.1", 8088)
                 try:
-                    completed = subprocess.run(
-                        [os.environ.get("VVP_BROWSER_PYTHON", sys.executable), browser_script, str(EVID), "web-e2e"],
-                        env={**os.environ, "VVP_TEST_PAGE": f"http://127.0.0.1:{tunnel_port}/", "VVP_ADMIN_PASSWORD": ADMIN_PASSWORD},
-                        timeout=180, check=False,
-                    )
+                    with (EVID / "web-e2e-run.log").open("w", encoding="utf-8") as browser_log:
+                        completed = subprocess.run(
+                            [os.environ.get("VVP_BROWSER_PYTHON", sys.executable), browser_script, str(EVID), "web-e2e"],
+                            env={**os.environ, "VVP_TEST_PAGE": f"http://127.0.0.1:{tunnel_port}/", "VVP_ADMIN_PASSWORD": ADMIN_PASSWORD},
+                            stdout=browser_log, stderr=subprocess.STDOUT, timeout=180, check=False,
+                        )
                 finally:
                     tunnel.close()
+            except subprocess.TimeoutExpired:
+                web_result = {"status": "FAIL", "detail": "Browser exceeded 180 seconds. See web-e2e-run.log"}
+            else:
+                if completed.returncode == 0:
+                    web_result = json.loads((EVID / "web-e2e-result.json").read_text(encoding="utf-8"))
+                else:
+                    web_result = {"status": "FAIL", "detail": f"Browser exited with status {completed.returncode}. See web-e2e-run.log"}
             finally:
                 browser_guest.close()
-            if completed.returncode == 0:
-                web_result = json.loads((EVID / "web-e2e-result.json").read_text(encoding="utf-8"))
-            else:
-                web_result = {"status": "FAIL", "detail": "Browser test failed"}
             check("web_e2e", web_result.get("status") == "PASS", str(web_result.get("detail"))[:200])
     finally:
         if guest is not None:

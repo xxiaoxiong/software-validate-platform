@@ -158,6 +158,8 @@ function searchById() {
 }
 
 function clearFilters() {
+  idInput.value = ''
+  searchError.value = ''
   return changeQuery({ status: undefined, type: undefined, job: undefined, sort: undefined, page: undefined })
 }
 
@@ -170,10 +172,12 @@ async function copyJobId() {
   }
 }
 
-watch(() => route.query, () => {
+watch(() => route.query, (query, previous) => {
   if (jobId || route.name !== 'jobs' || Number(route.params.projectId) !== props.projectId || route.params.jobId) return
-  idInput.value = String(filters.value.jobId)
-  searchError.value = ''
+  if (query.job !== previous.job) {
+    idInput.value = String(filters.value.jobId)
+    searchError.value = ''
+  }
   list.value = null
   load()
 })

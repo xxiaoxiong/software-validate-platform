@@ -65,6 +65,8 @@ from app.storage.local import storage
 from app.validation import lock_attempt
 
 router = APIRouter(tags=["sandbox"])
+TERMINAL_OUTPUT_CHUNK_BYTES = 16 * 1024
+TERMINAL_OUTPUT_BYTES_PER_SECOND = 1024 * 1024
 
 
 class ImageCreate(BaseModel):
@@ -981,8 +983,6 @@ def close_terminal_session(project_id: int, session_id: str, user: CurrentUser, 
 
 @router.websocket("/ws/terminal/{session_id}")
 async def terminal_ws(websocket: WebSocket, session_id: str) -> None:
-    import asyncio
-
     protocol = "vvp.terminal.v2"
     offered = websocket.scope.get("subprotocols", [])
     tickets = [value.removeprefix("ticket.") for value in offered if value.startswith("ticket.")]
@@ -1012,37 +1012,66 @@ async def terminal_ws(websocket: WebSocket, session_id: str) -> None:
             return None
         return sandbox if sandbox.state == "RUNNING" else None
 
-    with SessionLocal() as db:
-        term = db.get(TerminalSession, session_id, with_for_update=True)
-        sandbox = authorized(db, term, first_connection=True)
-        if not sandbox:
-            await websocket.close(code=4403)
-            return
-        connector = _ssh_connector(db, sandbox)
-        term.meta = {**term.meta, "connected": True, "ticket_sha256": ""}
-        db.commit()
+    def claim_terminal():
+        with SessionLocal() as db:
+            term = db.get(TerminalSession, session_id, with_for_update=True)
+            sandbox = authorized(db, term, first_connection=True)
+            if sandbox is None:
+                return None
+            connector = _ssh_connector(db, sandbox)
+            term.meta = {**term.meta, "connected": True, "ticket_sha256": ""}
+            db.commit()
+            return connector
+
+    def terminal_is_active():
+        with SessionLocal() as db:
+            return authorized(db, db.get(TerminalSession, session_id)) is not None
+
+    def release_terminal():
+        try:
+            connector.close()
+        finally:
+            with SessionLocal() as db:
+                term = db.get(TerminalSession, session_id, with_for_update=True)
+                if term and term.state == "ACTIVE":
+                    term.state = "CLOSED"
+                    term.closed_at = utcnow()
+                    db.commit()
+
+    # Terminal row locks can be held by HTTP routes whose finalizers need the event loop.
+    connector = await run_in_threadpool(claim_terminal)
+    if connector is None:
+        await websocket.close(code=4403)
+        return
     try:
         await websocket.accept(subprotocol=protocol)
         client = await asyncio.to_thread(connector._connect)
         chan = await asyncio.to_thread(client.invoke_shell, term="xterm-256color")
         chan.settimeout(10)
         check_at = 0.0
+        output_ready_at = 0.0
         loop = asyncio.get_running_loop()
-        while not chan.closed:
+        while not chan.closed or chan.recv_ready():
             if loop.time() >= check_at:
-                with SessionLocal() as db:
-                    if not authorized(db, db.get(TerminalSession, session_id)):
-                        await websocket.close(code=4403)
-                        return
+                if not await run_in_threadpool(terminal_is_active):
+                    await websocket.close(code=4403)
+                    return
                 check_at = loop.time() + 1
+            if chan.recv_ready() and loop.time() >= output_ready_at:
+                output = chan.recv(TERMINAL_OUTPUT_CHUNK_BYTES)
+                await websocket.send_bytes(output)
+                output_ready_at = loop.time() + len(output) / TERMINAL_OUTPUT_BYTES_PER_SECOND
+            wait = 0.05
             if chan.recv_ready():
-                await websocket.send_bytes(chan.recv(65536))
+                wait = min(wait, max(0.001, output_ready_at - loop.time()))
             try:
-                msg = await asyncio.wait_for(websocket.receive(), timeout=0.05)
+                msg = await asyncio.wait_for(websocket.receive(), timeout=wait)
             except TimeoutError:
                 continue
             if msg["type"] == "websocket.disconnect":
-                break
+                return
+            if chan.closed:
+                continue
             data = msg.get("bytes")
             if msg.get("text") is not None:
                 try:
@@ -1062,16 +1091,12 @@ async def terminal_ws(websocket: WebSocket, session_id: str) -> None:
                 return
             if data:
                 await asyncio.to_thread(chan.sendall, data)
+        await websocket.close(code=1000)
     except WebSocketDisconnect:
         pass
     finally:
-        connector.close()
-        with SessionLocal() as db:
-            term = db.get(TerminalSession, session_id)
-            if term and term.state == "ACTIVE":
-                term.state = "CLOSED"
-                term.closed_at = utcnow()
-                db.commit()
+        with CancelScope(shield=True):
+            await run_in_threadpool(release_terminal)
 
 
 # --- 预览 ------------------------------------------------------------------
