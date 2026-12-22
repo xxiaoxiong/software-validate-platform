@@ -80,8 +80,8 @@
 |R3-09|IN_PROGRESS|Chrome 已使用用途、用户、项目、对象及 Guest 文件路径绑定的单次下载和 SSE 票据。实际到期、撤销、重放和用途不符均拒绝，断网后按序补取事件。WebSocket 一次性票据与受控预览分别验证。完整生产 CSP 与凭据专项待复核|[下载与 SSE](../../artifacts/v2/test-evidence/browser-read-tickets.json) · [终端](../../artifacts/v2/test-evidence/browser-guest.json) · [预览](../../artifacts/v2/test-evidence/preview-expiry.json)|
 |R3-10|PASS|真实原生与 Docker 样例分别绑定不同的固定清单版本，集成测试核对未绑定的旧记录|[browser-validation.json](../../artifacts/v2/test-evidence/browser-validation.json) · [browser-docker.json](../../artifacts/v2/test-evidence/browser-docker.json) · [current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 |R3-11|PASS|实际原生运行 35 保留五项记录修订与独立签验审计。实测失败、证据缺失、补交截图、带理由跳过选测和通过签验，前后端门禁与四版归档均已核对|[浏览器](../../artifacts/v2/test-evidence/browser-acceptance-evidence.json) · [审计](../../artifacts/v2/test-evidence/browser-acceptance-audit.json)|
-|R3-12|IN_PROGRESS|本机 23 份真实归档的 HTML 与内容摘要均吻合。10 份范围内通过均具备五阶段、签验、两份环境快照与制品摘要。另 7 份未完成，6 份失败。条件通过的独立归档回归待补|[归档复核](../../artifacts/v2/test-evidence/report-live-archive-audit.json) · [签验历史](../../artifacts/v2/test-evidence/browser-acceptance-archive/result.json)|
-|R3-13|IN_PROGRESS|已覆盖漏测、伪造身份、诊断及旧绑定；镜像和跨项目专项待完善|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
+|R3-12|PASS|归档区分失败、未完成、范围内通过及有条件通过。真实 KVM 样例的时区漂移可追溯，必测缺项拒绝签验，补充实际网页写入凭证后生成有条件通过 v2，v1 未完成及摘要保持。缺绑定镜像证据的已签验样例仍未完成。复核本机 23 份实际归档及自动检查重跑与诊断门禁|[条件归档](../../artifacts/v2/test-evidence/browser-conditional-report.json) · [镜像证据缺项](../../artifacts/v2/test-evidence/conditional-report-unbound-plan-archives.txt) · [归档复核](../../artifacts/v2/test-evidence/report-live-archive-audit.json) · [自动检查重跑](../../artifacts/v2/test-evidence/browser-automatic-checks.json) · [诊断](../../artifacts/v2/test-evidence/arm64-tcg-deployment-scope/report-gate.json)|
+|R3-13|IN_PROGRESS|已覆盖漏测、伪造身份、诊断、旧绑定，以及有签验但缺每次 Guest 绑定的镜像实测证据。镜像证据引用校验和跨项目专项待完善|[current-ci.log](../../artifacts/v2/test-evidence/current-ci.log)|
 
 ## R4
 
