@@ -1,7 +1,7 @@
 """部署运行、检查、人工验收与报告 API（P5/P6）。"""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import paramiko
 from fastapi import APIRouter, Query, Request, Response
@@ -553,6 +553,8 @@ def list_reports(
     project_id: int, user: CurrentUser, session: DbSession, page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),
     customer_id: int | None = Query(default=None, ge=1), product_id: int | None = Query(default=None, ge=1),
     version_id: int | None = Query(default=None, ge=1), verdict: str = Query(default="", max_length=24),
+    report_id: int | None = Query(default=None, gt=0, le=2147483647),
+    sort: Literal["newest", "oldest"] = "newest",
 ) -> dict:
     ensure_project_access(session, user, project_id)
     scoped = (
@@ -573,8 +575,10 @@ def list_reports(
         scoped = scoped.where(ProductVersion.id == version_id, Product.id.is_not(None))
     if verdict:
         scoped = scoped.where(Report.verdict == verdict)
+    if report_id is not None:
+        scoped = scoped.where(Report.id == report_id)
     total = session.scalar(select(func.count()).select_from(scoped.with_only_columns(Report.id).subquery())) or 0
-    rows = session.execute(scoped.options(defer(Report.content)).order_by(Report.id.desc())
+    rows = session.execute(scoped.options(defer(Report.content)).order_by(Report.id.asc() if sort == "oldest" else Report.id.desc())
                            .offset((page - 1) * page_size).limit(page_size)).all()
     return {
         "items": [

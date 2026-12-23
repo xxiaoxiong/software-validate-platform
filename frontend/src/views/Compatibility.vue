@@ -33,7 +33,7 @@ const number = computed(() => /^\d+$/.test(route.query.number) && Number(route.q
 const numberInput = ref('')
 const sort = computed(() => route.query.sort === 'oldest' ? 'oldest' : 'newest')
 const runFilters = { PASS: '通过', PASS_WITH_RISK: '有风险通过', BLOCKED: '阻断', UNVERIFIED: '未验证', UNKNOWN: '未知' }
-const planFilters = { DRAFT: '待确认', CONFIRMED: '已确认' }
+const planFilters = { DRAFT: '待确认', CONFIRMED: '已确认', SUPERSEDED: '已替换' }
 const filterOptions = computed(() => section.value === 'runs' ? runFilters : planFilters)
 const status = computed(() => Object.hasOwn(filterOptions.value, route.query.status) ? route.query.status : '')
 const copied = ref('')
@@ -202,19 +202,28 @@ async function openRun(row, trigger) {
   }
 }
 
+function isDraft(plan) {
+  return plan.state === 'DRAFT' || plan.state === 'DRAFT_MANUAL_REVIEW'
+}
+
 async function confirmPlan(plan) {
+  if (planBusyId.value || !canConfirm.value || !isDraft(plan)) return
+  const project = props.projectId
+  const note = String(planNotes[plan.id] || '').trim()
+  if (!note) return
   error.value = ''
   planMessage.value = ''
   if (!await confirmAction(`确认复现计划 #${plan.id}？`, { title: '确认复现计划', confirmLabel: '确认计划' })) return
+  if (project !== props.projectId || !canConfirm.value || planBusyId.value) return
   planBusyId.value = plan.id
   try {
-    const note = planNotes[plan.id] || ''
-    const data = await api.confirmPlan(props.projectId, plan.id, note)
+    const data = await api.confirmPlan(project, plan.id, note)
+    if (project !== props.projectId) return
     planMessage.value = `计划 #${data.id} 已确认`
     await loadHistory()
     await grid.value?.load()
   } catch (e) {
-    planMessage.value = `确认计划 #${plan.id} 失败：${describeError(e)}`
+    if (project === props.projectId) planMessage.value = `确认计划 #${plan.id} 失败：${describeError(e)}`
   } finally {
     planBusyId.value = null
   }
@@ -232,6 +241,7 @@ watch([() => props.projectId, section, page, number, sort, status], () => {
   return loadHistory()
 }, { immediate: true })
 watch([() => props.projectId, section, number], () => { numberInput.value = number.value }, { immediate: true })
+watch(() => props.projectId, () => { planMessage.value = '' })
 onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort() })
 </script>
 
@@ -373,18 +383,19 @@ onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort() })
             <td class="muted"><time :datetime="plan.created_at">{{ relativeTime(plan.created_at) }}</time><div>{{ formatTime(plan.created_at) }}</div></td>
             <td class="muted history-copy">{{ plan.confirm_note || '—' }}</td>
             <td>
-              <template v-if="canConfirm && plan.state !== 'CONFIRMED'">
-                <input v-model="planNotes[plan.id]" placeholder="确认说明（必填）" style="width: 180px" />
+              <template v-if="canConfirm && isDraft(plan)">
+                <input v-model="planNotes[plan.id]" :aria-label="`计划 #${plan.id} 确认说明`" placeholder="确认说明（必填）" style="width: 180px" />
                 <button
                   class="primary"
                   style="margin-left: 6px"
-                  :disabled="planBusyId === plan.id || !String(planNotes[plan.id] || '').trim()"
+                  :disabled="planBusyId !== null || !String(planNotes[plan.id] || '').trim()"
                   @click="confirmPlan(plan)"
                 >
                   {{ planBusyId === plan.id ? '提交中…' : '确认计划' }}
                 </button>
               </template>
               <span v-else-if="plan.state === 'CONFIRMED'" class="muted">已确认 {{ formatTime(plan.confirmed_at) }}</span>
+              <span v-else-if="plan.state === 'SUPERSEDED'" class="muted">请确认当前版本</span>
               <span v-else class="muted">待具备权限的成员确认</span>
             </td>
           </tr>

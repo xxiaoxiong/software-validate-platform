@@ -1,9 +1,9 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ArrowLeft, Download, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, downloadReport } from '../api'
-import { formatTime } from '../app/presentation'
+import { formatTime, relativeTime } from '../app/presentation'
 import PageHeader from '../components/ui/PageHeader.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import DataTable from '../components/ui/DataTable.vue'
@@ -23,11 +23,14 @@ function idQuery(key) {
 }
 const selection = computed(() => Number(idQuery('report')) || null)
 const page = computed(() => Number(idQuery('page')) || 1)
+const sort = computed(() => route.query.sort === 'oldest' ? 'oldest' : '')
 const filters = computed(() => ({
   customer_id: idQuery('customer_id'),
   product_id: idQuery('product_id'),
   version_id: idQuery('product_id') ? idQuery('version_id') : '',
   verdict: verdicts.includes(route.query.verdict) ? route.query.verdict : '',
+  report_id: idQuery('report_id'),
+  sort: sort.value,
 }))
 const listQuery = computed(() => ({
   ...Object.fromEntries(Object.entries(filters.value).filter(([, value]) => value)),
@@ -35,16 +38,24 @@ const listQuery = computed(() => ({
 }))
 const rows = ref([])
 const total = ref(0)
+const pageSize = ref(20)
 const current = ref(null)
 const error = ref('')
 const busy = ref(false)
 const downloading = ref(false)
+const downloadError = ref('')
+const reportNumber = ref('')
+const numberError = ref('')
+const copied = ref('')
+const listSection = ref(null)
+const reportSummary = ref(null)
 const customers = ref([])
 const products = ref([])
 const versions = ref([])
 const optionsError = ref('')
 const versionsError = ref('')
-const hasFilters = computed(() => Object.values(filters.value).some(Boolean))
+const hasFilters = computed(() => !!(filters.value.report_id || filters.value.customer_id || filters.value.product_id
+  || filters.value.verdict || filters.value.version_id))
 const archivedChecks = computed(() => current.value?.content?.checks || [])
 const checklistTitles = computed(() => new Map((current.value?.content?.checklist?.items || []).map(item => [item.id, item.title])))
 const checkSummary = computed(() => {
@@ -61,43 +72,93 @@ function valueText(value) {
   if (value == null || value === '') return '未记录'
   return typeof value === 'object' ? JSON.stringify(value) : String(value)
 }
-let requestNumber = 0
+let listRequest
+let pendingQuery
 let productRequest = 0
 let optionsRequest = 0
+let returnToReport
+let focusSummary = false
 
 async function load() {
-  const request = ++requestNumber
+  listRequest?.abort()
+  const request = new AbortController()
+  listRequest = request
   const id = selection.value
   error.value = ''
+  downloadError.value = ''
+  copied.value = ''
   busy.value = true
   current.value = null
   try {
     if (id) {
-      const result = await api.report(props.projectId, id)
-      if (request === requestNumber) current.value = result
+      const result = await api.report(props.projectId, id, request.signal)
+      if (!request.signal.aborted) current.value = result
     } else {
-      const data = await api.reports(props.projectId, page.value, filters.value)
-      if (request !== requestNumber) return
+      const data = await api.reports(props.projectId, page.value, filters.value, request.signal)
+      if (request.signal.aborted) return
+      pageSize.value = data.page_size
+      const lastPage = Math.max(1, Math.ceil(data.total / data.page_size))
+      if (page.value > lastPage) {
+        await changeListQuery({ page: lastPage > 1 ? String(lastPage) : undefined })
+        return
+      }
       rows.value = data.items
       total.value = data.total
     }
   } catch (failure) {
-    if (request === requestNumber && failure.name !== 'AbortError') error.value = failure.message
+    if (!request.signal.aborted) error.value = failure.message
   } finally {
-    if (request === requestNumber) busy.value = false
+    if (!request.signal.aborted) {
+      busy.value = false
+      await nextTick()
+      if (!request.signal.aborted && !error.value) {
+        if (id && focusSummary) {
+          reportSummary.value?.focus()
+          focusSummary = false
+        } else if (!id && returnToReport) {
+          if (document.activeElement === document.body) {
+            const trigger = listSection.value?.querySelector(`[data-report-link="${returnToReport}"]`)
+            ;(trigger || listSection.value)?.focus()
+          }
+          returnToReport = null
+        }
+      }
+    }
   }
 }
 
 async function download() {
   if (!current.value || downloading.value) return
   downloading.value = true
-  error.value = ''
+  downloadError.value = ''
+  const project = props.projectId
+  const { id, version } = current.value
   try {
-    await downloadReport(props.projectId, current.value.id, current.value.version)
+    await downloadReport(project, id, version)
   } catch (failure) {
-    error.value = failure.message
+    if (project === props.projectId && id === selection.value) downloadError.value = failure.message
   } finally {
     downloading.value = false
+  }
+}
+
+async function copyNumber(id) {
+  try {
+    await navigator.clipboard.writeText(String(id))
+    copied.value = `已复制报告编号 #${id}`
+  } catch {
+    copied.value = '复制失败，请手动记录报告编号。'
+  }
+}
+
+async function changeListQuery(patch) {
+  const base = pendingQuery || listQuery.value
+  const query = { ...base, ...patch }
+  pendingQuery = query
+  try {
+    return await router.replace({ query })
+  } finally {
+    if (pendingQuery === query) pendingQuery = null
   }
 }
 
@@ -106,9 +167,25 @@ function go(next) {
 }
 
 function selectFilter(name, value) {
-  const query = { ...listQuery.value, page: undefined, [name]: value || undefined }
+  const query = { page: undefined, [name]: value || undefined }
   if (name === 'product_id') query.version_id = undefined
-  router.replace({ query })
+  changeListQuery(query)
+}
+
+function searchNumber() {
+  const number = reportNumber.value.trim()
+  if (number && (!/^[1-9]\d{0,9}$/.test(number) || Number(number) > 2147483647)) {
+    numberError.value = '请输入 1 至 2147483647 之间的报告编号。'
+    return
+  }
+  selectFilter('report_id', number)
+}
+
+function resetFilters() {
+  reportNumber.value = ''
+  numberError.value = ''
+  return changeListQuery({ page: undefined, report_id: undefined, customer_id: undefined, product_id: undefined,
+    version_id: undefined, verdict: undefined, sort: undefined })
 }
 
 async function loadOptions(projectId) {
@@ -140,9 +217,24 @@ async function loadVersions(projectId, productId) {
   }
 }
 
-watch(() => props.projectId, loadOptions, { immediate: true })
+watch(() => props.projectId, project => {
+  returnToReport = null
+  focusSummary = false
+  return loadOptions(project)
+}, { immediate: true })
 watch(() => [props.projectId, filters.value.product_id], ([project, product]) => loadVersions(project, product), { immediate: true })
-watch(() => [props.projectId, selection.value, page.value, filters.value], load, { immediate: true })
+watch([() => props.projectId, () => filters.value.report_id], () => {
+  reportNumber.value = filters.value.report_id
+  numberError.value = ''
+}, { immediate: true })
+watch(() => [props.projectId, selection.value, page.value, filters.value], ([project, id], [priorProject, priorId] = []) => {
+  if (project === priorProject && id !== priorId) {
+    focusSummary = !!id
+    returnToReport = id ? null : priorId
+  }
+  return load()
+}, { immediate: true })
+onBeforeUnmount(() => listRequest?.abort())
 </script>
 
 <template>
@@ -156,9 +248,12 @@ watch(() => [props.projectId, selection.value, page.value, filters.value], load,
       </template>
     </PageHeader>
     <StatePanel v-if="error" kind="error" title="操作未完成" :detail="error"><button @click="load">重试</button></StatePanel>
+    <StatePanel v-if="downloadError" kind="error" title="报告下载失败" :detail="downloadError">
+      <button type="button" @click="download">重试下载</button>
+    </StatePanel>
     <StatePanel v-if="busy" kind="loading" title="正在读取报告" />
     <template v-if="current">
-      <section class="surface job-summary" aria-label="归档信息">
+      <section ref="reportSummary" class="surface job-summary" aria-label="归档信息" tabindex="-1">
         <div><span class="muted">最终结论</span><StatusBadge :status="current.verdict" /></div>
         <div><span class="muted">版本</span><strong>v{{ current.version }}</strong></div>
         <div><span class="muted">生成时间</span><time :datetime="current.created_at">{{ formatTime(current.created_at) }}</time></div>
@@ -239,27 +334,45 @@ watch(() => [props.projectId, selection.value, page.value, filters.value], load,
         </div>
       </section>
     </template>
-    <section v-else-if="!selection" class="surface" aria-label="归档报告">
+    <section v-else-if="!selection" ref="listSection" class="surface" aria-label="归档报告" tabindex="-1">
+      <form class="toolbar" aria-label="按报告编号查找" @submit.prevent="searchNumber">
+        <label for="report-number">报告编号</label>
+        <input id="report-number" v-model="reportNumber" type="text" inputmode="numeric"
+          :aria-invalid="numberError ? 'true' : undefined" :aria-describedby="numberError ? 'report-number-error' : undefined"
+          @input="numberError = ''" />
+        <button type="submit">查找</button>
+        <button v-if="hasFilters || sort || page > 1" type="button" @click="resetFilters">清除筛选</button>
+        <span v-if="numberError" id="report-number-error" class="inline-error" role="alert">{{ numberError }}</span>
+      </form>
       <div class="toolbar">
         <div class="row"><label for="report-customer">客户</label><select id="report-customer" :value="filters.customer_id" @change="selectFilter('customer_id', $event.target.value)"><option value="">全部客户</option><option v-for="row in customers" :key="row.id" :value="row.id">{{ row.name }}</option></select></div>
         <div class="row"><label for="report-product">产品</label><select id="report-product" :value="filters.product_id" @change="selectFilter('product_id', $event.target.value)"><option value="">全部产品</option><option v-for="row in products" :key="row.id" :value="row.id">{{ row.name }}</option></select></div>
         <div class="row"><label for="report-product-version">产品版本</label><select id="report-product-version" :value="filters.version_id" :disabled="!versions.length" @change="selectFilter('version_id', $event.target.value)"><option value="">全部版本</option><option v-for="row in versions" :key="row.id" :value="row.id">{{ row.version }}</option></select></div>
         <div class="row"><label for="report-verdict">最终结论</label><select id="report-verdict" :value="filters.verdict" @change="selectFilter('verdict', $event.target.value)"><option value="">全部结论</option><option v-for="value in verdicts" :key="value" :value="value">{{ verdictLabels[value] }}</option></select></div>
+        <div class="row"><label for="report-sort">生成顺序</label><select id="report-sort" :value="sort" @change="selectFilter('sort', $event.target.value)">
+          <option value="">最新优先</option><option value="oldest">最早优先</option>
+        </select></div>
       </div>
-      <StatePanel v-if="optionsError || versionsError" kind="error" title="部分筛选项不可用" :detail="[optionsError, versionsError].filter(Boolean).join(' ')" />
-      <DataTable v-if="rows.length && !busy" label="报告列表">
-        <thead><tr><th scope="col">报告</th><th scope="col">客户与产品</th><th scope="col">最终结论</th><th scope="col">版本</th><th scope="col">生成时间</th></tr></thead>
+      <StatePanel v-if="optionsError || versionsError" kind="error" title="部分筛选项不可用" :detail="[optionsError, versionsError].filter(Boolean).join(' ')">
+        <button v-if="optionsError" type="button" @click="loadOptions(projectId)">重试读取客户与产品</button>
+        <button v-if="versionsError" type="button" @click="loadVersions(projectId, filters.product_id)">重试读取产品版本</button>
+      </StatePanel>
+      <p v-if="copied" class="toolbar" role="status">{{ copied }}</p>
+      <DataTable v-if="rows.length && !busy && !error" class="report-table" label="报告列表">
+        <thead><tr><th scope="col">报告编号</th><th scope="col">报告</th><th scope="col">客户与产品</th><th scope="col">最终结论</th><th scope="col">版本</th><th scope="col">生成时间</th></tr></thead>
         <tbody><tr v-for="row in rows" :key="row.id">
-          <td><RouterLink :to="{ name: 'reports', params: { projectId }, query: { ...listQuery, report: row.id } }">{{ row.title || '报告 #' + row.id }}</RouterLink></td>
+          <td><button type="button" class="text-button" :aria-label="`复制报告编号 ${row.id}`" @click="copyNumber(row.id)">#{{ row.id }}</button></td>
+          <td><RouterLink :data-report-link="row.id" :to="{ name: 'reports', params: { projectId }, query: { ...listQuery, report: row.id } }">{{ row.title || '报告 #' + row.id }}</RouterLink></td>
           <td>{{ row.customer || '—' }}<div class="muted">{{ row.product || '—' }} {{ row.product_version || '' }}</div></td>
-          <td><StatusBadge :status="row.verdict" /></td><td>v{{ row.version }}</td><td><time :datetime="row.created_at">{{ formatTime(row.created_at) }}</time></td>
+          <td><StatusBadge :status="row.verdict" /></td><td>v{{ row.version }}</td>
+          <td class="report-date"><time :datetime="row.created_at">{{ relativeTime(row.created_at) }}</time><div class="muted">{{ formatTime(row.created_at) }}</div></td>
         </tr></tbody>
       </DataTable>
-      <footer v-if="rows.length && !busy" class="pagination">
+      <nav v-if="rows.length && !busy && !error" class="pagination" aria-label="报告分页">
         <span>共 {{ total }} 条 · 第 {{ page }} 页</span>
         <button :disabled="page === 1 || busy" @click="go(page - 1)">上一页</button>
-        <button :disabled="page * 20 >= total || busy" @click="go(page + 1)">下一页</button>
-      </footer>
+        <button :disabled="page * pageSize >= total || busy" @click="go(page + 1)">下一页</button>
+      </nav>
       <StatePanel v-if="!rows.length && !busy && !error" :title="hasFilters ? '暂无匹配的归档报告' : '暂无归档报告'">
         <RouterLink v-if="!hasFilters" class="button" :to="{ name: 'wizard', params: { projectId } }">进入验证任务</RouterLink>
       </StatePanel>
@@ -268,6 +381,11 @@ watch(() => [props.projectId, selection.value, page.value, filters.value], load,
 </template>
 
 <style scoped>
+#report-number { width: 10rem; }
+.report-table :deep(table) { min-width: 48rem; }
+.report-table :deep(th),
+.report-table :deep(.status-badge),
+.report-date { white-space: nowrap; }
 .archive-detail { margin: var(--space-3) var(--space-4); }
 .archive-detail > summary { cursor: pointer; width: fit-content; margin-block: var(--space-3); font-weight: 600; }
 .archive-detail :deep(table) { min-width: 35rem; }

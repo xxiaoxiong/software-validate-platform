@@ -334,7 +334,7 @@ export const api = {
     for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value)
     return get(`/projects/${projectId}/reports?${query}`, signal)
   },
-  report: (projectId, id) => get(`/projects/${projectId}/reports/${id}`),
+  report: (projectId, id, signal) => get(`/projects/${projectId}/reports/${id}`, signal),
 
   knowledgeNotes: (projectId, params = {}, signal) => {
     const query = new URLSearchParams()

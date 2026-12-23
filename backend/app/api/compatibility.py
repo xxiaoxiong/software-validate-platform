@@ -371,7 +371,7 @@ def create_plan(project_id: int, payload: PlanCreate, user: CurrentUser, session
 def list_plans(
     project_id: int, user: CurrentUser, session: DbSession, page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),
     number: int | None = Query(default=None, gt=0, le=2147483647),
-    state: Literal["DRAFT", "CONFIRMED"] | None = None,
+    state: Literal["DRAFT", "CONFIRMED", "SUPERSEDED"] | None = None,
     sort: Literal["newest", "oldest"] = "newest",
 ) -> dict:
     ensure_project_access(session, user, project_id)

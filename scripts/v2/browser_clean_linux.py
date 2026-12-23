@@ -88,6 +88,20 @@ def verify_empty_report_workspace(page, nav, project_id, destination):
     page.reload()
     expect(page.get_by_text("暂无匹配的归档报告", exact=True)).to_be_visible()
     expect(verdict).to_have_value("CONDITIONAL")
+    if os.environ.get("AT14_REPORT_SEARCH") == "1":
+        find = page.get_by_label("报告编号", exact=True)
+        order = page.get_by_label("生成顺序", exact=True)
+        find.fill("1")
+        order.select_option("oldest")
+        expect(page).to_have_url(re.compile("sort=oldest"))
+        with page.expect_response(re.compile(rf"/projects/{project_id}/reports\?.*report_id=1")) as result:
+            find.press("Enter")
+        assert result.value.status == 200 and result.value.json()["total"] == 0
+        assert "verdict=CONDITIONAL" in result.value.url and "sort=oldest" in result.value.url
+        page.reload()
+        expect(find).to_have_value("1")
+        expect(order).to_have_value("oldest")
+        expect(page.get_by_text("暂无匹配的归档报告", exact=True)).to_be_visible()
     no_overflow(page)
     page.screenshot(path=destination / "clean-workbench-report-filter.jpg", quality=87, animations="disabled")
 
@@ -310,6 +324,8 @@ def main():
         if os.environ.get("AT14_REPORT_WORKSPACE") == "1":
             verify_empty_report_workspace(page, nav, result["project_id"], destination)
             checks["packaged_report_workspace_filters_empty_project"] = True
+            if os.environ.get("AT14_REPORT_SEARCH") == "1":
+                checks["packaged_archive_exact_search"] = True
         if os.environ.get("AT14_DEPLOYMENT_WORKSPACE") == "1":
             result["packaged_deployment_workspace"] = verify_empty_deployment_workspace(page, nav, result["project_id"], destination)
             checks["packaged_deployment_workspace_persists_exact_search"] = True

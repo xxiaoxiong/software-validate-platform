@@ -97,9 +97,9 @@ def regression_evidence(item):
                   "scheduled-reconciliation/scheduled-reconciliation.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
         "AT-14": (
-            "offline-inventory-e1-compat-history.json", "compat-history-build-binding.json",
-            "clean-linux-e1-compat-history-jammy/result.json", "clean-linux-e1-compat-history-jammy/web-e2e-result.json",
-            "clean-linux-e1-compat-history-noble/result.json", "clean-linux-e1-compat-history-noble/web-e2e-result.json",
+            "offline-inventory-e1-report-search.json", "report-search-build-binding.json",
+            "clean-linux-e1-report-search-jammy/result.json", "clean-linux-e1-report-search-jammy/web-e2e-result.json",
+            "clean-linux-e1-report-search-noble/result.json", "clean-linux-e1-report-search-noble/web-e2e-result.json",
         ),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
@@ -199,7 +199,8 @@ def regression_evidence(item):
         required_platform = ("offline_sha256", "agent_install", "backup_restore", "host_reboot_recovery", "web_e2e", "guest_removed")
         required_browser = ("packaged_snapshot_detail_and_verified_download", "packaged_job_workspace_preserves_scope_and_filters",
                             "packaged_knowledge_workspace_persists_note_and_filters", "packaged_report_workspace_filters_empty_project",
-                            "packaged_deployment_workspace_persists_exact_search", "packaged_deployment_recovery_is_scoped")
+                            "packaged_archive_exact_search", "packaged_deployment_workspace_persists_exact_search",
+                            "packaged_deployment_recovery_is_scoped")
         passed = (
             binding["status"] == "PASS"
             and binding["bundle_sha256"] == inventory["artifacts"]["platform-bundle.tar.gz"]["sha256"]
