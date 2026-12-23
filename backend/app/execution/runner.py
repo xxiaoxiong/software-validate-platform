@@ -259,9 +259,12 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                     hashing = hashlib.sha256()
                     measured = 0
                     expected_size = entry["size_bytes"] or local_path.stat().st_size
+                    next_checkpoint = 0.0
                     with local_path.open("rb") as local:
                         for block in iter(lambda: local.read(1024 * 1024), b""):
-                            before_step()
+                            if time.monotonic() >= next_checkpoint:
+                                before_step()
+                                next_checkpoint = time.monotonic() + 1
                             hashing.update(block)
                             measured += len(block)
                             trace.progress(measured, expected_size)
@@ -316,11 +319,26 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                 if update:
                     trace.publish("step_output", "", update)
 
-            result = connector.exec_deployment_step(
-                run_id, command, timeout=timeout, checkpoint=before_step, run_as=run_as, credentials=credentials,
-                on_unit=lambda unit: trace.start(name, run_as=run_as, output_hidden=bool(credentials), unit=unit),
-                on_output=show_output if job and not credentials else None,
-            )
+            try:
+                result = connector.exec_deployment_step(
+                    run_id, command, timeout=timeout, checkpoint=before_step, run_as=run_as, credentials=credentials,
+                    on_unit=lambda unit: trace.start(name, run_as=run_as, output_hidden=bool(credentials), unit=unit),
+                    on_output=show_output if job and not credentials else None,
+                )
+            except ApiError as failure:
+                details = failure.details or {}
+                if (failure.error_code == "DEPLOYMENT_RECOVERY_REQUIRED" and details.get("cause") == "TimeoutError"
+                        and details.get("unit_stopped")):
+                    # 步骤超时且已停止并复核执行单元：记录为明确的超时失败步骤（exit 124），保留现场与日志，
+                    # 让用户看到具体步骤与修复建议；其余不确定副作用的恢复错误仍按 RECOVERY_REQUIRED 处理。
+                    from app.sandbox.guest import CommandResult
+
+                    message = f"执行超时：超过 {timeout}s，已停止并复核执行单元（{details.get('unit', '')}），请核对部分安装副作用"
+                    result = CommandResult(exit_code=124, stdout="", stderr=message + "\n", duration_seconds=float(timeout))
+                    if job and not credentials:
+                        show_output(b"", (message + "\n").encode(), final=True)
+                else:
+                    raise
             if job and not credentials:
                 show_output(b"", b"", final=True)
             return result
@@ -388,8 +406,11 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                     trace.publish("step_output", "", {"stdout": f"{redact_log(name)[:128]} · {status}\n"})
 
                 with trace.phase("automatic-checks", "运行配方登记的 Guest 自动检查", "check") as checking:
-                    check_results = run_checks(connector, check_specs, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)),
-                                               checkpoint=before_step, on_result=publish_check)
+                    check_results = run_checks(
+                        connector, check_specs, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)),
+                        ready_timeout_seconds=int((recipe.spec or {}).get("ready_timeout_seconds", 0)),
+                        check_interval_seconds=float((recipe.spec or {}).get("check_interval_seconds", 2)),
+                        checkpoint=before_step, on_result=publish_check)
                     checking.exit_code = int(any(check["status"] in {"FAIL", "ERROR", "UNKNOWN"} for check in check_results))
                     checking.stdout = "\n".join(f"{check['name']} · {check['status']}" for check in check_results)
             before_step()
@@ -458,8 +479,11 @@ def rerun_checks(run_id: int, job: Job | None = None) -> dict[str, Any]:
     checks_started = utcnow()
     try:
         connector.wait_ready(timeout=60)
-        results = run_checks(connector, checks, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)),
-                             checkpoint=checkpoint)
+        results = run_checks(
+            connector, checks, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)),
+            ready_timeout_seconds=int((recipe.spec or {}).get("ready_timeout_seconds", 0)),
+            check_interval_seconds=float((recipe.spec or {}).get("check_interval_seconds", 2)),
+            checkpoint=checkpoint)
     finally:
         connector.close()
     with SessionLocal() as session:

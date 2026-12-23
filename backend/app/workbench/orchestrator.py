@@ -169,6 +169,10 @@ def _resolve_template_id(preflight: dict[str, Any], draft: dict[str, Any], plan_
 
 
 def orchestrate_task(session: Session, project_id: int, task: ValidationTask, user: User, payload: dict[str, Any]) -> dict[str, Any]:
+    # 串行化同一任务的并发确认（多标签/重复点击）：同一 request_key 幂等返回，不同 request_key 见到活动尝试即明确拒绝。
+    task = session.get(ValidationTask, task.id, with_for_update=True)
+    if task is None or task.project_id != project_id:
+        raise ApiError("NOT_FOUND", "验证任务不存在", status_code=404)
     draft = validate_draft(task.draft or {})
     if payload.get("draft_revision") is not None and payload["draft_revision"] != task.draft_revision:
         raise ApiError("STALE_DRAFT", "草稿已更新，请刷新后确认最新方案", status_code=409)
@@ -229,21 +233,40 @@ def orchestrate_task(session: Session, project_id: int, task: ValidationTask, us
     bundle = resolve_bundle(session, project_id, bundle_id)
     if bundle.product_version_id is None:
         raise ApiError("BUNDLE_PRODUCT_REQUIRED", "交付包尚未绑定产品与版本，请补充产品名称和版本后重试", status_code=409)
-    if bundle.state == "draft":
-        bundle = publish_bundle(session, bundle, user)
-    else:
-        bundle = publish_bundle(session, bundle, user)
-    pairs = bundle_artifacts(session, bundle)
-    version = session.get(ProductVersion, bundle.product_version_id)
-    product = session.get(Product, version.product_id)
-    if version is None or product is None or product.project_id != project_id:
+    # 锁产品版本行：同一产品版本的并发确认串行发布交付包并分配契约/部署方案/清单版本号，避免唯一约束竞争。
+    version = session.get(ProductVersion, bundle.product_version_id, with_for_update=True)
+    if version is None:
         raise ApiError("NOT_FOUND", "交付包绑定的产品版本不存在", status_code=404)
+    product = session.get(Product, version.product_id)
+    if product is None or product.project_id != project_id:
+        raise ApiError("NOT_FOUND", "交付包绑定的产品版本不存在", status_code=404)
+    bundle = publish_bundle(session, bundle, user)
+    pairs = bundle_artifacts(session, bundle)
 
     snapshot_id = draft.get("snapshot_id")
     if not diagnostic:
         if not snapshot_id:
             raise ApiError("SNAPSHOT_REQUIRED", "正式验证需要客户环境画像", status_code=409)
-    deploy_mode = draft.get("deploy_mode")
+    chosen_recipe: DeploymentRecipe | None = None
+    if draft.get("recipe_id"):
+        chosen_recipe = session.get(DeploymentRecipe, int(draft["recipe_id"]))
+        if chosen_recipe is None or chosen_recipe.project_id != project_id:
+            raise ApiError("RECIPE_NOT_FOUND", "所选部署方案不存在或不属于当前项目", status_code=404)
+        if chosen_recipe.state != "published":
+            raise ApiError("RECIPE_NOT_PUBLISHED", "所选部署方案仍是草稿，需要工程师审阅并发布后才能重放", status_code=409)
+        if chosen_recipe.product_version_id != version.id:
+            raise ApiError("RECIPE_MISMATCH", "所选部署方案与交付包的产品版本不一致", status_code=409)
+    deploy_mode = draft.get("deploy_mode") or ""
+    if chosen_recipe is not None:
+        strategy_hint = str((chosen_recipe.spec or {}).get("install_strategy") or "")
+        derived = ("docker_compose" if chosen_recipe.mode == "docker"
+                   else "script" if strategy_hint == "script" else "commands")
+        if not deploy_mode:
+            deploy_mode = derived
+            draft["deploy_mode"] = deploy_mode
+        allowed_modes = {"docker_compose"} if chosen_recipe.mode == "docker" else {"script", "commands"}
+        if deploy_mode not in allowed_modes:
+            raise ApiError("RECIPE_MODE_MISMATCH", "所选部署方案与当前安装方式不一致", status_code=409)
     if not deploy_mode:
         raise ApiError("DEPLOY_MODE_REQUIRED", "请选择安装方式", status_code=409)
 
@@ -265,7 +288,10 @@ def orchestrate_task(session: Session, project_id: int, task: ValidationTask, us
         recipe_spec = None
         recipe_mode = ""
         checks = preflight.get("deploy", {}).get("checks") or []
-        if deploy_mode != "manual":
+        if chosen_recipe is not None:
+            recipe_mode = chosen_recipe.mode
+            recipe_spec = json.loads(json.dumps(chosen_recipe.spec or {}))
+        elif deploy_mode != "manual":
             built_checks = checks or [{"name": "Guest 磁盘余量", "type": "disk", "min_free_mb": 128, "required": True}]
             recipe_mode, recipe_spec = build_recipe_spec({**draft, "deploy_mode": deploy_mode}, pairs, built_checks)
             checks = built_checks
@@ -285,7 +311,10 @@ def orchestrate_task(session: Session, project_id: int, task: ValidationTask, us
             contract = _create_contract(session, project_id=project_id, version_id=version.id, rules=rules, user=user)
             contract_id = contract.id
         checks = preflight.get("deploy", {}).get("checks") or []
-        if deploy_mode != "manual":
+        if chosen_recipe is not None:
+            recipe_mode = chosen_recipe.mode
+            recipe_spec = json.loads(json.dumps(chosen_recipe.spec or {}))
+        elif deploy_mode != "manual":
             recipe_mode, recipe_spec = build_recipe_spec(
                 {**draft, "deploy_mode": deploy_mode}, pairs, checks)
         else:
@@ -300,8 +329,10 @@ def orchestrate_task(session: Session, project_id: int, task: ValidationTask, us
             raise ApiError("TEMPLATE_REQUIRED", "没有同时满足镜像实测、架构与容量的环境模板", status_code=409)
         template_id = int(template_id)
 
-    # 内部生成的部署方案与清单
-    if deploy_mode != "manual" and recipe_spec is not None:
+    # 内部生成的部署方案与清单（复用已发布方案时不新增版本）
+    if chosen_recipe is not None and deploy_mode != "manual":
+        recipe_id = chosen_recipe.id
+    elif deploy_mode != "manual" and recipe_spec is not None:
         recipe = _create_recipe(
             session, project_id=project_id, version_id=version.id,
             name=f"{product.name} {version.version} · {deploy_mode} 部署方案", mode=recipe_mode, spec=recipe_spec, user=user,

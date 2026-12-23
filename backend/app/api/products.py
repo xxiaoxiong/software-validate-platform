@@ -611,6 +611,14 @@ def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
         seconds = spec.get(key, 5)
         if type(seconds) is not int or not 0 <= seconds <= 300:
             raise ApiError("INVALID_RECIPE", f"{key} 需要 0–300 的整数", status_code=422)
+    if "ready_timeout_seconds" in spec:
+        ready = spec["ready_timeout_seconds"]
+        if type(ready) is not int or not 0 <= ready <= 600:
+            raise ApiError("INVALID_RECIPE", "ready_timeout_seconds 需要 0–600 的整数", status_code=422)
+    if "check_interval_seconds" in spec:
+        interval = spec["check_interval_seconds"]
+        if type(interval) not in (int, float) or not 0.1 <= float(interval) <= 60:
+            raise ApiError("INVALID_RECIPE", "check_interval_seconds 需要 0.1–60 的数字", status_code=422)
     steps = spec.get("steps")
     # V3 Compose 方案由内置 Compose 适配器执行步骤；允许 steps 为空（仍需登记自动检查）
     compose_builtin = mode == "docker" and spec.get("install_strategy") == "compose"

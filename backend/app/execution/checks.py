@@ -80,29 +80,68 @@ def _evaluate_condition(connector: GuestConnector, check: dict) -> dict[str, Any
             "detail": (result.stderr.strip() or f"stat 退出码 {result.exit_code}")[:500]}
 
 
+LIVENESS_CHECK_TYPES = {"process", "systemd", "port", "http", "external", "container"}
+
+
+def _evaluate_check(connector: GuestConnector, check: dict, index: int) -> dict[str, Any]:
+    kind = check.get("type")
+    result: dict[str, Any]
+    if kind not in CHECK_TYPES:
+        result = {"status": "ERROR", "detail": f"未知检查类型 {kind}"}
+    else:
+        try:
+            result = _evaluate_condition(connector, check) or _run_single(connector, check)
+        except Exception as exc:
+            result = {"status": "UNKNOWN", "detail": str(exc)[:500]}
+    result["name"] = check_name(check, index)
+    result["type"] = kind
+    result["required"] = check.get("required", True)
+    return result
+
+
 def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds: int = 5,
+               ready_timeout_seconds: int = 0, check_interval_seconds: float = 2,
                checkpoint: Callable[[], None] | None = None,
                on_result: Callable[[str, str], None] | None = None) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
-    for check in checks:
+    for index, check in enumerate(checks):
         if checkpoint:
             checkpoint()
-        kind = check.get("type")
-        name = check_name(check, len(results))
-        required = check.get("required", True)
-        if kind not in CHECK_TYPES:
-            result = {"status": "ERROR", "detail": f"未知检查类型 {kind}"}
-        else:
-            try:
-                result = _evaluate_condition(connector, check) or _run_single(connector, check)
-            except Exception as exc:
-                result = {"status": "UNKNOWN", "detail": str(exc)[:500]}
-        result["name"] = name
-        result["type"] = kind
-        result["required"] = required
-        results.append(result)
-        if on_result:
-            on_result(name, result["status"])
+        results.append(_evaluate_check(connector, check, index))
+    if ready_timeout_seconds > 0 and checks:
+        # 启动耗时不确定：在总时限内按间隔（带退避）重试未通过的存活类检查，
+        # 成功后再进入观察窗口复查；超时则保留最后一次真实失败状态。
+        started = time.monotonic()
+        deadline = started + ready_timeout_seconds
+        initial_failed = [index for index, result in enumerate(results)
+                          if result["type"] in LIVENESS_CHECK_TYPES and result["status"] == "FAIL"]
+        attempts = {index: 1 for index in initial_failed}
+        pending = list(initial_failed)
+        delay = max(0.05, min(5.0, float(check_interval_seconds)))
+        while pending and time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(delay, remaining))
+            if checkpoint:
+                checkpoint()
+            for index in list(pending):
+                fresh = _evaluate_check(connector, checks[index], index)
+                attempts[index] += 1
+                results[index] = fresh
+                if fresh["status"] != "FAIL":
+                    pending.remove(index)
+            delay = min(5.0, delay * 1.5)
+        waited = round(time.monotonic() - started, 2)
+        for index in initial_failed:
+            result = results[index]
+            result["readiness"] = {
+                "attempts": attempts[index], "waited_seconds": waited if result["status"] == "PASS" else round(min(waited, ready_timeout_seconds), 2),
+                "timeout_seconds": ready_timeout_seconds, "ready": result["status"] == "PASS",
+            }
+    if on_result:
+        for result in results:
+            on_result(result["name"], result["status"])
     if observe_seconds:
         deadline = time.monotonic() + observe_seconds
         while (remaining := deadline - time.monotonic()) > 0:
@@ -123,6 +162,7 @@ def run_checks(connector: GuestConnector, checks: list[dict], *, observe_seconds
                     status = "FAIL" if recheck.get("status") == "SKIP" else recheck["status"]
                     result.update(status=status, actual=recheck.get("actual"),
                                   detail=f"观察窗口后的复查：{recheck.get('detail', '')}"[:500])
+                result["observed_seconds"] = observe_seconds
                 if on_result:
                     on_result(result["name"] + "（复查）", result["status"])
     return results

@@ -372,10 +372,12 @@ def get_deployment_run(project_id: int, run_id: int, user: CurrentUser, session:
                     "expected": i.expected,
                     "actual": i.actual,
                     "detail": i.detail,
+                    "evidence": i.evidence or {},
                 }
                 for i in cr.items
             ],
             "started_at": cr.started_at.isoformat() if cr.started_at else None,
+            "finished_at": cr.finished_at.isoformat() if cr.finished_at else None,
         }
         for cr in checks
     ]

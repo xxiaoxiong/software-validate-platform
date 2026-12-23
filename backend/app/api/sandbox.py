@@ -134,6 +134,10 @@ class SandboxCreate(BaseModel):
     validation_attempt_id: int | None = None
 
 
+class SandboxExtend(BaseModel):
+    ttl_hours: int = Field(ge=1, le=720)
+
+
 class FileWrite(BaseModel):
     path: str
     content: str = Field(max_length=GUEST_TEXT_LIMIT)
@@ -593,6 +597,25 @@ def start_sandbox_endpoint(project_id: int, sandbox_id: int, user: CurrentUser, 
 def stop_sandbox_endpoint(project_id: int, sandbox_id: int, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "delivery")
     return _queue_lifecycle_action(session, project_id, sandbox_id, user, "sandbox.stop", 300)
+
+
+@router.post("/projects/{project_id}/sandboxes/{sandbox_id}/extend")
+def extend_sandbox_endpoint(project_id: int, sandbox_id: int, payload: SandboxExtend, user: CurrentUser, session: DbSession) -> dict:
+    """显式授权续期：从当前到期时间与现在较晚者起延长，不改变已运行 Guest 或部署现场。"""
+    ensure_project_access(session, user, project_id, "engineer")
+    sandbox = session.scalar(select(Sandbox).where(Sandbox.id == sandbox_id, Sandbox.project_id == project_id).with_for_update())
+    if sandbox is None:
+        raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
+    if sandbox.state not in {"RUNNING", "STOPPED"}:
+        raise ApiError("SANDBOX_STATE", f"沙箱状态 {sandbox.state} 不支持续期", status_code=409)
+    now = utcnow()
+    base = max(now, sandbox.expires_at or now)
+    sandbox.expires_at = base + __import__("datetime").timedelta(hours=payload.ttl_hours)
+    sandbox.detail = {**(sandbox.detail or {}), "ttl_last_extend": {"by": user.username, "hours": payload.ttl_hours, "at": now.isoformat()}}
+    record_audit(session, action="sandbox.extend", user=user, project_id=project_id, object_type="sandbox", object_id=sandbox.id,
+                 detail={"ttl_hours": payload.ttl_hours, "expires_at": sandbox.expires_at.isoformat()})
+    session.commit()
+    return sandbox_to_dict(sandbox)
 
 
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/reset", status_code=202)

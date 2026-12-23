@@ -283,6 +283,20 @@ class NativeAdapter(DeploymentExecutor):
 
         steps.append(self.preflight())
         steps.append(self._run_step("prepare-dir", f"sudo mkdir -p {shlex.quote(remote_dir)} && sudo chown $(id -u):$(id -g) {shlex.quote(remote_dir)}", timeout=120))
+        if self.spec.get("ensure_docker"):
+            # 自管 Docker 脚本：只保障运行时，不加载镜像、不启动 Compose（由安装脚本唯一执行）
+            docker = str(self.spec.get("docker_cmd") or "sudo docker")
+            install = self.spec.get("install_docker")
+            presence = self._run_step(
+                "docker-presence",
+                f"if command -v docker >/dev/null 2>&1; then {docker} version --format '{{{{.Server.Version}}}}'; "
+                f"{docker} compose version --short 2>/dev/null || {docker}-compose --version; else echo DOCKER_ABSENT; exit 3; fi",
+                timeout=120, required=not bool(install),
+            )
+            steps.append(presence)
+            if presence.exit_code != 0:
+                steps.append(self._run_step("install-docker-runtime", str(install), timeout=DOCKER_INSTALL_TIMEOUT))
+                steps.append(self._run_step("verify-docker", f"{docker} version --format '{{{{.Server.Version}}}}'", timeout=180))
         if not strategy:
             # 历史单制品配方：沿用按类型自动安装/解包
             if artifact.kind == "rpm":

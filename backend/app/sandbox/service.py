@@ -1,6 +1,7 @@
 """沙箱编排（P4-04/P4-05/P4-07/P4-10）。"""
 from __future__ import annotations
 
+import datetime as dt
 import os
 import logging
 import re
@@ -22,6 +23,7 @@ from app.compatibility.cpu import normalize_arch
 from app.db import SessionLocal
 from app.errors import ApiError
 from app.models import (
+    DeploymentRun,
     EnvironmentFact,
     EnvironmentProfile,
     EnvironmentSnapshot,
@@ -36,6 +38,8 @@ from app.models import (
     SandboxOperation,
     SandboxTemplate,
     TerminalSession,
+    ValidationAttempt,
+    ValidationTask,
     utcnow,
 )
 from app.sandbox.agent_client import HostAgentClient
@@ -1664,11 +1668,63 @@ def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
     }
 
 
+def _sandbox_has_active_work(session: Session, sandbox_id: int) -> bool:
+    """活动部署/编排中的沙箱不得被 TTL 回收静默删除。"""
+    job_ids: set[int] = set()
+    runs = session.scalars(select(DeploymentRun).where(
+        DeploymentRun.sandbox_id == sandbox_id, DeploymentRun.state.in_(("QUEUED", "RUNNING")))).all()
+    for run in runs:
+        if run.job_id:
+            job_ids.add(run.job_id)
+    attempts = session.scalars(select(ValidationAttempt).where(ValidationAttempt.sandbox_id == sandbox_id)).all()
+    for attempt in attempts:
+        task = session.get(ValidationTask, attempt.task_id)
+        if task is not None and attempt.revision == task.revision:
+            for job_id in (attempt.sandbox_job_id, attempt.deployment_job_id):
+                if job_id:
+                    job_ids.add(job_id)
+    if not job_ids:
+        return False
+    active = session.scalar(select(func.count()).select_from(Job).where(
+        Job.id.in_(job_ids), Job.status.in_(("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED"))))
+    return bool(active)
+
+
+def _sandbox_pending_acceptance(session: Session, sandbox_id: int) -> bool:
+    """已部署成功但尚未业务签验（且非诊断）期间，自动续期避免长验收被 TTL 回收。"""
+    run = session.scalar(select(DeploymentRun).where(
+        DeploymentRun.sandbox_id == sandbox_id).order_by(DeploymentRun.id.desc()).limit(1))
+    if run is None or run.state not in {"SUCCEEDED", "CHECKS_FAILED"}:
+        return False
+    if run.acceptance_signed_at is not None or bool((run.result or {}).get("diagnostic_mode")):
+        return False
+    return True
+
+
 def reap_expired(session: Session) -> dict[str, Any]:
     # Both scheduled and operator-triggered cleanup call this entry point.
     if not session.scalar(select(func.pg_try_advisory_xact_lock(REAP_LOCK_KEY))):
         return {"processed": 0, "results": [], "busy": True}
     now = utcnow()
+    # 1) 长安装/部署活动期间与长验收未签验期间不静默回收，并自动续期；2) 显式授权续期由 API 延长 expires_at。
+    renewed: list[dict[str, Any]] = []
+    for sandbox in session.scalars(select(Sandbox).where(
+            Sandbox.state == "RUNNING", Sandbox.expires_at.is_not(None),
+            Sandbox.expires_at < now + dt.timedelta(minutes=10))).all():
+        active_work = _sandbox_has_active_work(session, sandbox.id)
+        pending_acceptance = (not active_work) and _sandbox_pending_acceptance(session, sandbox.id)
+        if not active_work and not pending_acceptance:
+            continue
+        if active_work and sandbox.expires_at < now + dt.timedelta(minutes=30):
+            sandbox.expires_at = now + dt.timedelta(hours=1)
+            sandbox.detail = {**(sandbox.detail or {}), "ttl_auto_extend": {"reason": "active_work", "at": now.isoformat()}}
+            renewed.append({"sandbox_id": sandbox.id, "reason": "active_work", "expires_at": sandbox.expires_at.isoformat()})
+        elif pending_acceptance:
+            sandbox.expires_at = now + dt.timedelta(hours=24)
+            sandbox.detail = {**(sandbox.detail or {}), "ttl_auto_extend": {"reason": "pending_acceptance", "at": now.isoformat()}}
+            renewed.append({"sandbox_id": sandbox.id, "reason": "pending_acceptance", "expires_at": sandbox.expires_at.isoformat()})
+    if renewed:
+        session.commit()
     expired = session.scalars(
         select(Sandbox).where(
             or_(
@@ -1692,7 +1748,10 @@ def reap_expired(session: Session) -> dict[str, Any]:
             results.append({"sandbox_id": sandbox_id, "result": "FAILED", "error": str(exc)})
     reap_preview_relays()
     purge_expired_read_tickets()
-    return {"processed": len(targets), "results": results}
+    payload: dict[str, Any] = {"processed": len(targets), "results": results}
+    if renewed:
+        payload["renewed"] = renewed
+    return payload
 
 
 def sandbox_to_dict(sandbox: Sandbox) -> dict[str, Any]:

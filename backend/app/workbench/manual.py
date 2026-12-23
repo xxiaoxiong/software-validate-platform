@@ -185,6 +185,7 @@ def convert_manual_to_recipe(session: Session, row: ManualInstallationSession, u
         "install_strategy": "commands", "offline_only": True, "bundle_layout": True,
         "remote_dir": "/opt/vvp-app", "variables": payload.get("variables") or {},
         "steps": steps, "checks": checks, "settle_seconds": 5, "observe_seconds": 5,
+        "ready_timeout_seconds": 60, "check_interval_seconds": 2,
     }
     from app.workbench.planning import validate_generated_spec
 

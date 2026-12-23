@@ -35,6 +35,7 @@ from app.models import (
     ReproductionPlan,
     Reservation,
     Sandbox,
+    User,
     ValidationTask,
     utcnow,
 )
@@ -463,6 +464,13 @@ def preview_authorize(session: DbSession, x_preview_token: str = Header(default=
     sandbox = session.get(Sandbox, preview.sandbox_id)
     if sandbox is None or sandbox.state != "RUNNING":
         raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，预览已关闭", status_code=403)
+    # 授权用户必须仍然有效且保有项目访问权限（移除角色/停用账号后旧链接立即拒绝）。
+    if preview.created_by:
+        from app.deps import project_role
+
+        owner = session.get(User, preview.created_by)
+        if owner is None or not owner.is_active or project_role(session, owner, preview.project_id) is None:
+            raise ApiError("PREVIEW_DENIED", "授权用户已失效或已无项目访问权限", status_code=403)
     preview.last_access_at = utcnow()
     session.commit()
     host_address = (sandbox.gateway_config or {}).get("preview_host") or settings.preview_backend_host

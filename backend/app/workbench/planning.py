@@ -550,6 +550,8 @@ def build_recipe_spec(
             "checks": checks,
             "settle_seconds": 5,
             "observe_seconds": 5,
+            "ready_timeout_seconds": 60,
+            "check_interval_seconds": 2,
             "expected_environment_changes": ["container.docker.version"],
         }
         assets_dir = Path(get_settings().runtime_assets_dir)
@@ -593,7 +595,17 @@ def build_recipe_spec(
             "checks": checks,
             "settle_seconds": 5,
             "observe_seconds": 5,
+            "ready_timeout_seconds": 60,
+            "check_interval_seconds": 2,
         }
+        # 脚本自管 Docker：平台只准备 Guest Docker 运行时，不执行镜像加载/Compose 启动（由脚本唯一执行）。
+        if any(artifact.kind in {"docker-archive", "oci-image"} for artifact, _ in bundle_pairs):
+            assets_dir = Path(get_settings().runtime_assets_dir)
+            if (assets_dir / "docker-27.5.1.tgz").is_file() and (assets_dir / "docker-compose-linux-x86_64").is_file():
+                spec["assets"] = ["docker-27.5.1.tgz", "docker-compose-linux-x86_64"]
+                spec["install_docker"] = DOCKER_OFFLINE_INSTALL
+                spec["ensure_docker"] = True
+                spec["expected_environment_changes"] = ["container.docker.version"]
         return "native", spec
     if mode == "commands":
         raw_commands = draft.get("commands") or []
@@ -619,6 +631,8 @@ def build_recipe_spec(
             "checks": checks,
             "settle_seconds": 5,
             "observe_seconds": 5,
+            "ready_timeout_seconds": 60,
+            "check_interval_seconds": 2,
         }
         return "native", spec
     raise ApiError("DEPLOY_MODE_MISSING", "请选择安装方式", status_code=409)
@@ -860,9 +874,39 @@ def build_preflight(session: Session, project_id: int, task: ValidationTask, use
 
     # 3. 安装方式与部署方案
     hints = bundle_info.get("deploy_hints") or {"compose": [], "scripts": [], "env": []}
-    mode = draft.get("deploy_mode") or ""
+    selected_recipe: DeploymentRecipe | None = None
+    if draft.get("recipe_id"):
+        candidate_recipe = session.get(DeploymentRecipe, draft["recipe_id"])
+        recipe_problem = ""
+        if candidate_recipe is None or candidate_recipe.project_id != project_id:
+            recipe_problem = "所选部署方案不存在或不属于当前项目"
+        elif candidate_recipe.state != "published":
+            recipe_problem = "所选部署方案仍是草稿，需工程师审阅并发布后才能在干净 Guest 重放"
+        elif bundle is not None and bundle.product_version_id and candidate_recipe.product_version_id != bundle.product_version_id:
+            recipe_problem = "所选部署方案与交付包的产品版本不一致"
+        if recipe_problem:
+            blockers.append(_blocker("recipe_invalid", recipe_problem, action="fix_deploy_plan"))
+            items.append(_item("deploy", "安装方式", "blocked", recipe_problem, "fix_deploy_plan"))
+        else:
+            selected_recipe = candidate_recipe
+    recipe_mode = ""
+    recipe_spec: dict[str, Any] | None = None
+    effective_checks: list[dict[str, Any]] = []
+    if selected_recipe is not None:
+        strategy = str((selected_recipe.spec or {}).get("install_strategy") or "")
+        if selected_recipe.mode == "docker":
+            recipe_derived_mode = "docker_compose"
+        elif strategy == "script":
+            recipe_derived_mode = "script"
+        else:
+            recipe_derived_mode = "commands"
+    else:
+        recipe_derived_mode = ""
+    mode = draft.get("deploy_mode") or recipe_derived_mode
     suggestion = ""
-    if mode == "":
+    if selected_recipe is not None:
+        mode_for_rules = mode
+    elif mode == "":
         if hints["compose"]:
             suggestion = "docker_compose"
         elif hints["scripts"]:
@@ -875,40 +919,49 @@ def build_preflight(session: Session, project_id: int, task: ValidationTask, use
     compose_entry = find_bundle_entry(pairs, draft.get("compose_file") or "") if pairs else None
     compose_ports = parse_compose_ports(compose_entry) if compose_entry is not None else []
 
-    recipe_spec: dict[str, Any] | None = None
-    recipe_mode = ""
-    effective_checks: list[dict[str, Any]] = []
     if mode:
         try:
-            check_entrypoints = draft.get("entrypoints") or (compose_ports if mode == "docker_compose" else [])
-            candidate_checks_list = draft.get("checks") if draft.get("checks") is not None else candidate_checks(
-                {**draft, "deploy_mode": mode, "entrypoints": check_entrypoints}, service=draft.get("service") or "")
-            if draft.get("checks") is None and mode in {"docker_compose", "script", "commands"} and not candidate_checks_list:
-                raise ApiError("CHECKS_MISSING", "缺少可自动检查的业务入口或服务；请声明应用端口或 systemd 服务", status_code=409)
-            effective_checks = normalize_check_specs(candidate_checks_list) if candidate_checks_list else []
-            if mode != "manual" and not effective_checks:
-                raise ApiError("CHECKS_MISSING", "正式部署至少需要一项可执行检查（应用端口/HTTP 或服务）", status_code=409)
-            if mode == "docker_compose":
-                for image_artifact, image_item in pairs:
-                    if image_artifact.kind in {"docker-archive", "oci-image"}:
-                        fmt = ((image_artifact.analysis or {}).get("details") or {}).get("format")
-                        if fmt and fmt != "docker-archive":
-                            raise ApiError(
-                                "UNSUPPORTED_IMAGE_FORMAT",
-                                f"{image_item['logical_path']} 是 {fmt}，不能直接 docker load；请转换为 docker save 归档或改用手工安装",
-                                status_code=409,
-                            )
-            built = build_recipe_spec({**draft, "deploy_mode": mode}, pairs, effective_checks)
-            if built is not None:
-                recipe_mode, recipe_spec = built
-                validate_generated_spec(recipe_mode, recipe_spec)
-            items.append(_item("deploy", "安装方式", "ready",
-                               {
-                                   "docker_compose": "使用 Docker Compose（离线加载交付包内镜像）",
-                                   "script": f"运行安装脚本 {draft.get('script_path') or ''}",
-                                   "commands": f"执行 {len(draft.get('commands') or [])} 条命令步骤",
-                                   "manual": "手动安装：确认后进入终端与文件工作区，结果不直接签正式结论",
-                               }[mode], "review_deploy"))
+            if selected_recipe is not None:
+                recipe_mode = selected_recipe.mode
+                recipe_spec = copy.deepcopy(selected_recipe.spec or {})
+                raw_recipe_checks = recipe_spec.get("checks") or []
+                if not isinstance(raw_recipe_checks, list) or not raw_recipe_checks:
+                    raise ApiError("CHECKS_MISSING", "已发布部署方案缺少自动检查项；请先在产品页为配方添加检查并发布新版本", status_code=409)
+                effective_checks = normalize_check_specs(raw_recipe_checks)
+                items.append(_item(
+                    "deploy", "安装方式", "ready",
+                    f"复用已发布部署方案「{selected_recipe.name}」v{selected_recipe.version}（{recipe_spec.get('install_strategy') or selected_recipe.mode}）；确认时不再生成新方案",
+                    "review_deploy"))
+            else:
+                check_entrypoints = draft.get("entrypoints") or (compose_ports if mode == "docker_compose" else [])
+                candidate_checks_list = draft.get("checks") if draft.get("checks") is not None else candidate_checks(
+                    {**draft, "deploy_mode": mode, "entrypoints": check_entrypoints}, service=draft.get("service") or "")
+                if draft.get("checks") is None and mode in {"docker_compose", "script", "commands"} and not candidate_checks_list:
+                    raise ApiError("CHECKS_MISSING", "缺少可自动检查的业务入口或服务；请声明应用端口或 systemd 服务", status_code=409)
+                effective_checks = normalize_check_specs(candidate_checks_list) if candidate_checks_list else []
+                if mode != "manual" and not effective_checks:
+                    raise ApiError("CHECKS_MISSING", "正式部署至少需要一项可执行检查（应用端口/HTTP 或服务）", status_code=409)
+                if mode == "docker_compose":
+                    for image_artifact, image_item in pairs:
+                        if image_artifact.kind in {"docker-archive", "oci-image"}:
+                            fmt = ((image_artifact.analysis or {}).get("details") or {}).get("format")
+                            if fmt and fmt != "docker-archive":
+                                raise ApiError(
+                                    "UNSUPPORTED_IMAGE_FORMAT",
+                                    f"{image_item['logical_path']} 是 {fmt}，不能直接 docker load；请转换为 docker save 归档或改用手工安装",
+                                    status_code=409,
+                                )
+                built = build_recipe_spec({**draft, "deploy_mode": mode}, pairs, effective_checks)
+                if built is not None:
+                    recipe_mode, recipe_spec = built
+                    validate_generated_spec(recipe_mode, recipe_spec)
+                items.append(_item("deploy", "安装方式", "ready",
+                                   {
+                                       "docker_compose": "使用 Docker Compose（离线加载交付包内镜像）",
+                                       "script": f"运行安装脚本 {draft.get('script_path') or ''}",
+                                       "commands": f"执行 {len(draft.get('commands') or [])} 条命令步骤",
+                                       "manual": "手动安装：确认后进入终端与文件工作区，结果不直接签正式结论",
+                                   }[mode], "review_deploy"))
         except ApiError as exc:
             code = exc.error_code
             code_map = {"COMPOSE_FILE_MISSING": "compose_file_missing", "SCRIPT_MISSING": "script_missing",
@@ -921,18 +974,22 @@ def build_preflight(session: Session, project_id: int, task: ValidationTask, use
     # 4. 架构与文件约束（逐个交付文件）
     index = fact_map(facts)
     target_arch = normalize_arch(str(_fact_value(index, "cpu.arch") or ""))
-    if mode_for_rules == "docker_compose" and snapshot is not None:
+    script_managed_docker = mode_for_rules in {"script", "commands"} and bool(
+        artifacts) and any(artifact.kind in {"docker-archive", "oci-image"} for artifact in artifacts)
+    if (mode_for_rules == "docker_compose" or script_managed_docker) and snapshot is not None:
         docker_fact = index.get("container.docker.present")
         docker_version = index.get("container.docker.version")
+        origin_note = ("脚本自管 Docker：平台仅确保 Guest 有 Docker 运行时，镜像加载与 Compose 启动由安装脚本唯一执行"
+                       if script_managed_docker else "Compose 离线方案需要目标环境 Docker 运行时")
         if docker_fact is not None and ((docker_fact.status == "COLLECTED" and docker_fact.value is False)
                                         or docker_fact.status == "NOT_PRESENT"):
-            blockers.append(_blocker("docker_missing", "客户目标环境未安装 Docker；Compose 离线方案需要目标环境 Docker 运行时", action="provide_docker_runtime"))
+            blockers.append(_blocker("docker_missing", f"客户目标环境未安装 Docker；{origin_note}", action="provide_docker_runtime"))
             items.append(_item("docker", "Docker 运行时", "blocked", "客户环境未安装 Docker", "provide_docker_runtime"))
         elif docker_fact is not None and docker_fact.status == "COLLECTED":
             version_text = str(docker_version.value) if docker_version is not None and docker_version.status == "COLLECTED" else "版本未采集"
-            items.append(_item("docker", "Docker 运行时", "ready", f"客户环境 Docker {version_text}；Guest 未内置时将按授权离线运行时安装并核对架构"))
+            items.append(_item("docker", "Docker 运行时", "ready", f"客户环境 Docker {version_text}；{origin_note}"))
         else:
-            items.append(_item("docker", "Docker 运行时", "needs_review", "客户环境未确认 Docker 状态；部署时将在 Guest 内核验或按授权离线运行时安装"))
+            items.append(_item("docker", "Docker 运行时", "needs_review", f"客户环境未确认 Docker 状态；{origin_note}"))
         assets_dir = Path(get_settings().runtime_assets_dir)
         if not ((assets_dir / "docker-27.5.1.tgz").is_file() and (assets_dir / "docker-compose-linux-x86_64").is_file()):
             items.append(_item("docker_assets", "离线 Docker 运行时", "needs_review", "Worker 未提供授权离线 Docker 运行时资产；目标 Guest 必须已内置 Docker", "admin_setup"))
@@ -1063,7 +1120,15 @@ def build_preflight(session: Session, project_id: int, task: ValidationTask, use
                                          action="adjust_template", detail=estimate))
                 items.append(_item("capacity", "容量估算", "blocked", "候选模板磁盘不足", "adjust_template"))
             else:
-                items.append(_item("capacity", "容量估算", "blocked", "没有满足镜像/节点/架构条件的模板", "admin_templates"))
+                tcg_only = all(row.get("backend") == "tcg" for row in candidate_templates)
+                if tcg_only and not diagnostic:
+                    message = "仅有隔离 TCG 环境模板；TCG 只能用于诊断/探索，不能签发正式结论，请管理员准备 KVM 模板或改用探索模式"
+                    blockers.append(_blocker("template_missing", message, action="admin_templates"))
+                    items.append(_item("capacity", "容量估算", "blocked", message, "admin_templates"))
+                else:
+                    message = "候选环境模板没有兼容执行节点（核对镜像实测证明、CPU 基线、架构与节点资源）"
+                    blockers.append(_blocker("node_unavailable", message, action="admin_nodes"))
+                    items.append(_item("capacity", "容量估算", "blocked", message, "admin_nodes"))
 
     # 8. 应用入口与检查候选
     declared_eps = draft.get("entrypoints") or []
@@ -1073,7 +1138,7 @@ def build_preflight(session: Session, project_id: int, task: ValidationTask, use
         "suggested": [ep for ep in compose_ports if ep["port"] not in {d["port"] for d in declared_eps}] if declared_eps else compose_ports,
         "source": "declared" if declared_eps else ("compose" if compose_ports else ""),
     }
-    if mode in {"docker_compose", "script", "commands"} and not endpoints_candidate and not draft.get("service"):
+    if selected_recipe is None and mode in {"docker_compose", "script", "commands"} and not endpoints_candidate and not draft.get("service"):
         if not any(b["code"] == "checks_missing" for b in blockers):
             blockers.append(_blocker("checks_missing", "请声明应用端口或服务，以便平台部署后自动探测并生成应用入口", action="declare_entrypoint"))
             items.append(_item("endpoint", "应用入口", "missing", "尚未声明业务端口", "declare_entrypoint"))
@@ -1102,8 +1167,11 @@ def build_preflight(session: Session, project_id: int, task: ValidationTask, use
         "bundle": bundle_info,
         "deploy": {
             "mode": mode, "suggested_mode": suggestion, "recipe_mode": recipe_mode,
+            "reuse_recipe": selected_recipe.id if selected_recipe is not None else None,
+            "recipe_name": selected_recipe.name if selected_recipe is not None else "",
+            "recipe_version": selected_recipe.version if selected_recipe is not None else None,
             "compose_ports": compose_ports, "checks": checks_final,
-            "checks_source": "declared" if draft.get("checks") is not None else "candidate",
+            "checks_source": "recipe" if selected_recipe is not None else ("declared" if draft.get("checks") is not None else "candidate"),
         },
         "contract": contract_info,
         "precheck": run_info,

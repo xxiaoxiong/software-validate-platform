@@ -517,3 +517,242 @@ def test_workbench_summary_aggregates_actions(client, auth, project_id):
     assert data["counts"]["needs_action"] >= 1
     # 没有尝试的草稿不进入“从历史任务复验”列表
     assert all(row["id"] != draft_task["id"] for row in data["recent_tasks"])
+
+
+def test_published_recipe_is_reused_without_creating_new_version(client, auth, project_id):
+    from app.models import DeploymentRecipe
+
+    platform = _seed_platform(project_id)
+    snapshot_id = _seed_snapshot(project_id)
+    script_id = _script_artifact(project_id)
+    bundle = _create_bundle(client, auth, project_id, [script_id])
+    with SessionLocal() as session:
+        version_id = session.get(DeliveryBundle, bundle["id"]).product_version_id
+        recipe = DeploymentRecipe(
+            project_id=project_id, product_version_id=version_id, name="手工整理重放配方", mode="native", version=1,
+            state="published",
+            spec={
+                "install_strategy": "commands", "offline_only": True, "bundle_layout": True,
+                "remote_dir": "/opt/vvp-app", "variables": {}, "steps": [
+                    {"name": "运行安装脚本", "command": "echo replay", "timeout_seconds": 60, "run_as": "guest",
+                     "expected_exit_code": 0, "required": True}],
+                "checks": [{"name": "Guest 磁盘余量", "type": "disk", "min_free_mb": 128, "required": True}],
+                "settle_seconds": 5, "observe_seconds": 5,
+            },
+            created_by=1,
+        )
+        session.add(recipe)
+        session.flush()
+        recipe_id = recipe.id
+        draft_recipe = DeploymentRecipe(
+            project_id=project_id, product_version_id=version_id, name="未发布草稿配方", mode="native", version=2,
+            state="draft", spec=recipe.spec, created_by=1,
+        )
+        session.add(draft_recipe)
+        session.flush()
+        draft_recipe_id = draft_recipe.id
+        session.commit()
+    task = _make_task(client, auth, project_id, {
+        "snapshot_id": snapshot_id, "bundle_id": bundle["id"], "recipe_id": recipe_id,
+        "deploy_mode": "commands", "template_id": platform["template_id"],
+    })
+    preflight = client.post(f"/api/v1/projects/{project_id}/validation-tasks/{task['id']}/preflight", headers=auth, json={}).json()
+    assert preflight["ready"] is True, preflight.get("blockers")
+    assert preflight["deploy"]["reuse_recipe"] == recipe_id
+    assert preflight["deploy"]["checks_source"] == "recipe"
+    with SessionLocal() as session:
+        before = session.query(DeploymentRecipe).filter(DeploymentRecipe.project_id == project_id).count()
+    result = client.post(f"/api/v1/projects/{project_id}/validation-tasks/{task['id']}/orchestrate", headers=auth, json={
+        "draft_revision": task["draft_revision"], "request_key": "recipe-" + uuid.uuid4().hex[:12]})
+    assert result.status_code == 200, result.text
+    assert result.json()["binding"]["recipe_id"] == recipe_id
+    with SessionLocal() as session:
+        after = session.query(DeploymentRecipe).filter(DeploymentRecipe.project_id == project_id).count()
+    assert after == before
+    # 草稿配方不可直接正式重放
+    draft_task = _make_task(client, auth, project_id, {
+        "snapshot_id": snapshot_id, "bundle_id": bundle["id"], "recipe_id": draft_recipe_id,
+        "deploy_mode": "commands", "template_id": platform["template_id"],
+    })
+    blocked = client.post(f"/api/v1/projects/{project_id}/validation-tasks/{draft_task['id']}/preflight", headers=auth, json={}).json()
+    assert blocked["ready"] is False and any(row["code"] == "recipe_invalid" for row in blocked["blockers"])
+
+
+def test_preflight_blocks_missing_facts_and_missing_os_image(client, auth, project_id):
+    platform = _seed_platform(project_id)
+    with SessionLocal() as session:
+        customer = Customer(project_id=project_id, name="缺事实客户")
+        session.add(customer)
+        session.flush()
+        profile = EnvironmentProfile(project_id=project_id, customer_id=customer.id, host_alias="nofacts")
+        session.add(profile)
+        session.flush()
+        snapshot = EnvironmentSnapshot(
+            project_id=project_id, profile_id=profile.id, report_id="nofacts-" + uuid.uuid4().hex[:6], collected_at=utcnow(),
+            source="collector", origin="customer", anonymous_host_alias="nofacts",
+            raw_sha256=hashlib.sha256(b"nofacts").hexdigest(), summary={}, warnings=[], facts=[],
+        )
+        session.add(snapshot)
+        session.commit()
+        missing_facts_snapshot = snapshot.id
+    compose_id = _compose_artifact(project_id)
+    image_id = _image_artifact(project_id)
+    bundle = _create_bundle(client, auth, project_id, [compose_id, image_id])
+    task = _make_task(client, auth, project_id, {
+        "snapshot_id": missing_facts_snapshot, "bundle_id": bundle["id"], "deploy_mode": "docker_compose",
+        "compose_file": "compose.yaml", "template_id": platform["template_id"],
+    })
+    result = client.post(f"/api/v1/projects/{project_id}/validation-tasks/{task['id']}/preflight", headers=auth, json={}).json()
+    assert result["ready"] is False
+    assert any(row["code"] == "environment_missing" and "关键事实" in row["message"] for row in result["blockers"])
+
+    # 客户 OS 无匹配合法镜像时保持 image_missing 阻断
+    kylin_snapshot = _seed_snapshot(project_id, arch="x86_64", os_id="kylin", version="V10")
+    task2 = _make_task(client, auth, project_id, {
+        "snapshot_id": kylin_snapshot, "bundle_id": bundle["id"], "deploy_mode": "docker_compose",
+        "compose_file": "compose.yaml", "template_id": platform["template_id"],
+    })
+    blocked = client.post(f"/api/v1/projects/{project_id}/validation-tasks/{task2['id']}/preflight", headers=auth, json={}).json()
+    assert blocked["ready"] is False
+    codes = {row["code"] for row in blocked["blockers"]}
+    assert codes & {"image_missing", "template_missing", "node_unavailable"}, codes
+
+
+def test_access_denied_after_member_role_removed(client, auth, project_id, monkeypatch):
+    from app.models import ProjectMember, User
+    from app.security import hash_password
+
+    platform = _seed_platform(project_id)
+    with SessionLocal() as session:
+        sandbox = Sandbox(
+            project_id=project_id, name="v3-member-sandbox", template_id=platform["template_id"], node_id=platform["node_id"],
+            backend="kvm", state="RUNNING", repro_status="VERIFIED", domain_name="vvp-v3-member", ssh_port=23005,
+            detail={}, network_config={"mode": "isolated"},
+        )
+        user = User(username="v3-delivery-" + uuid.uuid4().hex[:6], display_name="V3 交付成员", role="delivery",
+                    password_hash=hash_password("DeliveryPass-12345"))
+        session.add_all([sandbox, user])
+        session.flush()
+        session.add(ProjectMember(project_id=project_id, user_id=user.id, role="delivery"))
+        session.commit()
+        sandbox_id = sandbox.id
+        user_id = user.id
+        username = user.username
+    from app.sandbox.agent_client import HostAgentClient
+
+    monkeypatch.setattr(HostAgentClient, "add_relays", lambda self, name, relays: {"ok": True})
+    monkeypatch.setattr(HostAgentClient, "remove_relays", lambda self, name, ports, **kw: {"ok": True})
+    monkeypatch.setenv("VVP_APP_ACCESS_DOMAIN", "verify-apps.localhost")
+    monkeypatch.setenv("VVP_APP_ACCESS_PUBLIC_BASE", "http://verify-apps.localhost:8090")
+    get_settings.cache_clear()
+    try:
+        login = client.post("/api/v1/auth/login", json={"username": username, "password": "DeliveryPass-12345"})
+        assert login.status_code == 200, login.text
+        member_auth = {"Authorization": "Bearer " + login.json()["access_token"]}
+        endpoint = client.post(f"/api/v1/projects/{project_id}/application-endpoints", headers=member_auth, json={
+            "sandbox_id": sandbox_id, "name": "成员入口", "port": 8080}).json()
+        access = client.post(f"/api/v1/projects/{project_id}/application-endpoints/{endpoint['id']}/access", headers=member_auth, json={}).json()
+        host = access["app_host"]
+        assert client.get("/api/v1/preview/authorize", headers={"Host": host}).status_code == 200
+        removed = client.delete(f"/api/v1/projects/{project_id}/members/{user_id}", headers=auth)
+        assert removed.status_code in {200, 204}, removed.text
+        denied = client.get("/api/v1/preview/authorize", headers={"Host": host})
+        assert denied.status_code == 403
+        assert client.post(f"/api/v1/projects/{project_id}/application-endpoints/{endpoint['id']}/access", headers=member_auth, json={}).status_code in {403, 404}
+    finally:
+        monkeypatch.delenv("VVP_APP_ACCESS_DOMAIN", raising=False)
+        monkeypatch.delenv("VVP_APP_ACCESS_PUBLIC_BASE", raising=False)
+        get_settings.cache_clear()
+
+
+def test_ttl_reaper_protects_active_work_and_explicit_extend(client, auth, project_id):
+    from datetime import timedelta
+
+    from app.jobs.queue import enqueue
+    from app.models import ValidationAttempt, ValidationTask
+    from app.sandbox.service import reap_expired
+
+    platform = _seed_platform(project_id)
+    with SessionLocal() as session:
+        sandbox = Sandbox(
+            project_id=project_id, name="v3-ttl-sandbox", template_id=platform["template_id"], node_id=platform["node_id"],
+            backend="kvm", state="RUNNING", repro_status="VERIFIED", domain_name="vvp-v3-ttl", ssh_port=23006,
+            detail={}, network_config={"mode": "isolated"}, expires_at=utcnow() - timedelta(hours=1),
+        )
+        session.add(sandbox)
+        session.flush()
+        task = ValidationTask(project_id=project_id, created_by=1, title="TTL 保护任务", request_key="ttl-" + uuid.uuid4().hex[:8],
+                              revision=1, mode="standard", draft={}, draft_revision=0)
+        session.add(task)
+        session.flush()
+        job, _ = enqueue(session, project_id=project_id, type="validation.orchestrate",
+                         payload={"attempt_id": 0, "project_id": project_id, "user_id": 1}, created_by=1,
+                         idempotency_key="ttl-job-" + uuid.uuid4().hex[:8], timeout_seconds=600)
+        attempt = ValidationAttempt(task_id=task.id, revision=1, request_key="ttl-attempt-" + uuid.uuid4().hex[:8],
+                                    binding={}, sandbox_id=sandbox.id, sandbox_job_id=job.id)
+        session.add(attempt)
+        session.commit()
+        sandbox_id = sandbox.id
+    with SessionLocal() as session:
+        result = reap_expired(session)
+        assert any(row["sandbox_id"] == sandbox_id and row["reason"] == "active_work" for row in result.get("renewed", [])), result
+    with SessionLocal() as session:
+        refreshed = session.get(Sandbox, sandbox_id)
+        assert refreshed.state == "RUNNING" and refreshed.expires_at > utcnow() + timedelta(minutes=50)
+        base_expiry = refreshed.expires_at
+    extended = client.post(f"/api/v1/projects/{project_id}/sandboxes/{sandbox_id}/extend", headers=auth, json={"ttl_hours": 6})
+    assert extended.status_code == 200, extended.text
+    new_expiry = extended.json()["expires_at"]
+    assert new_expiry and extended.json()["detail"].get("ttl_last_extend", {}).get("hours") == 6
+    from datetime import datetime
+
+    delta_hours = (datetime.fromisoformat(new_expiry) - base_expiry).total_seconds() / 3600
+    assert 5.9 <= delta_hours <= 6.1, delta_hours
+
+
+def test_bundle_keeps_same_basename_in_different_directories(client, auth, project_id):
+    first = _make_artifact(project_id, "config.ini", "config", b"mode=web\n")
+    second = _make_artifact(project_id, "config.ini", "config", b"mode=api\n")
+    bundle = _create_bundle(client, auth, project_id, [], files=[
+        {"artifact_id": first, "logical_path": "web/config.ini"},
+        {"artifact_id": second, "logical_path": "api/config.ini"},
+    ])
+    by_path = {item["logical_path"]: item for item in bundle["files"]}
+    assert set(by_path) == {"web/config.ini", "api/config.ini"}
+    assert by_path["web/config.ini"]["sha256"] != by_path["api/config.ini"]["sha256"]
+    duplicate = client.post(f"/api/v1/projects/{project_id}/delivery-bundles", headers=auth, json={
+        "product_name": "同目录冲突", "version_name": "1", "files": [
+            {"artifact_id": first, "logical_path": "web/config.ini"},
+            {"artifact_id": second, "logical_path": "web/config.ini"},
+        ],
+    })
+    assert duplicate.status_code == 409 and duplicate.json()["error_code"] == "DUPLICATE_PATH"
+
+
+def test_run_checks_waits_for_slow_start_and_records_observation():
+    from app.execution.checks import run_checks
+
+    class SlowConnector:
+        def __init__(self, ready: bool):
+            self.ready = ready
+            self.calls = 0
+
+        def exec(self, command, timeout=30):
+            if "ss -lnt" in command:
+                self.calls += 1
+                if self.ready and self.calls >= 2:
+                    return types.SimpleNamespace(exit_code=0, stdout="0.0.0.0:8081\n", stderr="")
+                return types.SimpleNamespace(exit_code=0, stdout="", stderr="")
+            if "/dev/tcp" in command:
+                output = "OPEN\n" if self.ready and self.calls >= 2 else "CLOSED\n"
+                return types.SimpleNamespace(exit_code=0, stdout=output, stderr="")
+            return types.SimpleNamespace(exit_code=0, stdout="", stderr="")
+
+    checks = [{"name": "慢启动端口", "type": "port", "port": 8081, "required": True}]
+    ok = run_checks(SlowConnector(True), checks, observe_seconds=1, ready_timeout_seconds=2, check_interval_seconds=0.05)
+    assert ok[0]["status"] == "PASS"
+    assert ok[0]["readiness"]["ready"] is True and ok[0]["readiness"]["attempts"] >= 2
+    assert ok[0]["readiness"]["waited_seconds"] > 0 and ok[0]["observed_seconds"] == 1
+    failed = run_checks(SlowConnector(False), checks, observe_seconds=0, ready_timeout_seconds=0.2, check_interval_seconds=0.05)
+    assert failed[0]["status"] == "FAIL"
+    assert failed[0]["readiness"]["ready"] is False and failed[0]["readiness"]["attempts"] >= 2
