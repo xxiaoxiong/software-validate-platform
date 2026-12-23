@@ -26,6 +26,18 @@
       </form>
       <ul id="records" data-testid="records"></ul>
       <p class="muted">共 <output id="record-count" data-testid="record-count">0</output> 条记录（PostgreSQL 持久化）</p>
+      <section class="panel-block" data-testid="dataset-panel">
+        <strong>离线资料库校验</strong>
+        <p id="dataset-info" data-testid="dataset-info" class="muted">正在读取并校验交付资料库…</p>
+      </section>
+      <section class="panel-block">
+        <strong>业务附件上传 / 下载</strong>
+        <div class="inline-row">
+          <input id="attachment-file" data-testid="attachment-file" type="file" />
+          <button id="upload-attachment" data-testid="upload-attachment" type="button">上传附件</button>
+        </div>
+        <p id="attachment-result" data-testid="attachment-result" class="muted"></p>
+      </section>
     </section>
   </main>
   <script src="/app.js" defer></script>

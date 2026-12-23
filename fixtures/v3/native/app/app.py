@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -17,6 +18,28 @@ PASSWORD = "Demo@12345"
 SALT = "native-demo-salt"
 TITLE = "原生安装样例系统"
 DATA_PATH = "/var/lib/vvp-native-demo/data.db"
+_DATASET_LOCK = threading.Lock()
+_DATASET_CACHE: dict | None = None
+
+
+def dataset_stats(dataset_dir: str) -> dict:
+    """真实读取并校验交付的离线资料库文件（不是空壳占位）。"""
+    global _DATASET_CACHE
+    if _DATASET_CACHE is not None:
+        return _DATASET_CACHE
+    with _DATASET_LOCK:
+        if _DATASET_CACHE is not None:
+            return _DATASET_CACHE
+        files = sorted(glob.glob(os.path.join(dataset_dir, "**", "*.bin"), recursive=True))
+        digest = hashlib.sha256()
+        total = 0
+        for path in files:
+            with open(path, "rb") as handle:
+                for block in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+                    digest.update(block)
+                    total += len(block)
+        _DATASET_CACHE = {"files": len(files), "total_bytes": total, "sha256": digest.hexdigest(), "dir": dataset_dir}
+        return _DATASET_CACHE
 
 PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -45,12 +68,14 @@ li{padding:10px 12px;background:#f2faf6;border-radius:6px;border:1px solid #cfe6
 <form id="record-form" data-testid="record-form"><label>资产名称 <input id="record-title" maxlength="160" required placeholder="例如：原生交付测试资产" /></label>
 <button type="submit" data-testid="record-submit">登记记录</button></form>
 <ul id="records" data-testid="records"></ul>
-<p class="muted">共 <output id="record-count" data-testid="record-count">0</output> 条记录（SQLite 持久化）</p></section>
+<p class="muted">共 <output id="record-count" data-testid="record-count">0</output> 条记录（SQLite 持久化）</p>
+<p class="muted" id="dataset-info" data-testid="dataset-info">正在读取交付资料库…</p></section>
 </main><script>
 const q=s=>document.querySelector(s);const api=async(p,o={})=>{const r=await fetch(p,{credentials:'same-origin',headers:o.body?{'Content-Type':'application/json'}:undefined,...o});const d=await r.json().catch(()=>({}));if(!r.ok){const e=new Error(d.error||('HTTP '+r.status));e.status=r.status;throw e}return d};
 const showLogin=()=>{q('#login-panel').hidden=false;q('#app-panel').hidden=true;q('#logout').hidden=true};
 async function loadRecords(){const d=await api('/api/records');q('#records').replaceChildren(...(d.records||[]).map(x=>{const li=document.createElement('li');li.dataset.id=x.id;li.textContent=x.title+' · '+x.created_by+' · '+x.created_at;return li}));q('#record-count').textContent=String((d.records||[]).length)}
-const showApp=async me=>{q('#login-panel').hidden=true;q('#app-panel').hidden=false;q('#logout').hidden=false;if(me.app)q('#app-title').textContent=me.app;await loadRecords()};
+async function loadDataset(){try{const d=await api('/api/dataset');q('#dataset-info').textContent='离线资料库：'+d.files+' 个文件 · '+(d.total_bytes/1073741824).toFixed(3)+' GiB · SHA-256 '+d.sha256.slice(0,16)+'…'}catch(f){q('#dataset-info').textContent='资料库读取失败：'+f.message}}
+const showApp=async me=>{q('#login-panel').hidden=true;q('#app-panel').hidden=false;q('#logout').hidden=false;if(me.app)q('#app-title').textContent=me.app;await Promise.all([loadRecords(),loadDataset()])};
 q('#login-form').addEventListener('submit',async e=>{e.preventDefault();q('#login-error').textContent='';try{await api('/api/login',{method:'POST',body:JSON.stringify({username:q('#username').value.trim(),password:q('#password').value})});await showApp(await api('/api/me'))}catch(f){q('#login-error').textContent=f.status===401?'用户名或密码错误':'登录失败：'+f.message}});
 q('#record-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/records',{method:'POST',body:JSON.stringify({title:q('#record-title').value.trim()})});q('#record-title').value='';await loadRecords()}catch(f){if(f.status===401)showLogin();else alert('登记失败：'+f.message)}});
 q('#logout').addEventListener('click',async()=>{await api('/api/logout',{method:'POST'});showLogin()});
@@ -92,7 +117,7 @@ def init_db() -> None:
         conn.execute("insert or ignore into users values (?, ?)", (USER, digest(PASSWORD)))
 
 
-def make_handler(title: str):
+def make_handler(title: str, dataset_dir: str = "/opt/vvp-native-app/data"):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "vvp-native-demo/1.0"
@@ -154,6 +179,12 @@ def make_handler(title: str):
                     rows = conn.execute("select id, title, created_by, created_at from records order by id desc limit 50").fetchall()
                 self._send(200, {"records": [dict(row) for row in rows]})
                 return
+            if path == "/api/dataset":
+                if not self._session():
+                    self._send(401, {"error": "unauthenticated"})
+                    return
+                self._send(200, dataset_stats(dataset_dir))
+                return
             self._send(404, {"error": "not_found"})
 
         def do_POST(self):  # noqa: N802
@@ -204,11 +235,12 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8081)
     parser.add_argument("--data", default=DATA_PATH)
     parser.add_argument("--config", default="/opt/vvp-native-app/app.yaml")
+    parser.add_argument("--dataset", default="/opt/vvp-native-app/data")
     args = parser.parse_args()
     DATA_PATH = args.data
     init_db()
     title = load_title(args.config)
-    ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(title)).serve_forever()
+    ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(title, args.dataset)).serve_forever()
 
 
 if __name__ == "__main__":

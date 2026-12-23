@@ -13,3 +13,5 @@ li { padding: 10px 12px; background: #f5f8fd; border-radius: 6px; border: 1px so
 .error { color: #9d293b; margin: 0; min-height: 1.2em; }
 .muted { color: #5c6c83; font-size: 13px; }
 [hidden] { display: none !important; }
+.panel-block { margin-top: 18px; padding-top: 14px; border-top: 1px solid #dde4ee; display: grid; gap: 8px; }
+.inline-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }

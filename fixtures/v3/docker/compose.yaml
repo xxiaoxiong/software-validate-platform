@@ -19,8 +19,12 @@ services:
     environment:
       DATABASE_URL: postgresql://demo:demo-pass-local@db:5432/demo
       APP_NAME: ${APP_NAME:-交付示例资产登记}
+      DATASET_DIR: /srv/app/data
+      UPLOAD_DIR: /var/lib/vvp-uploads
     volumes:
       - ./config:/srv/config:ro
+      - ./data:/srv/app/data:ro
+      - uploads:/var/lib/vvp-uploads
     depends_on:
       db:
         condition: service_healthy
@@ -42,3 +46,4 @@ networks:
 
 volumes:
   dbdata: {}
+  uploads: {}

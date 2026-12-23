@@ -6,6 +6,7 @@ BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="/opt/vvp-native-app"
 DATA_DIR="/var/lib/vvp-native-demo"
 SERVICE="vvp-native-demo.service"
+echo "install.sh args: $* ; BASE_DIR=${BASE_DIR}"
 
 if ! command -v python3 >/dev/null 2>&1; then
   echo "python3 is required on target system" >&2
@@ -29,7 +30,7 @@ After=network.target
 [Service]
 User=vvpapp
 WorkingDirectory=${APP_DIR}
-ExecStart=/usr/bin/python3 ${APP_DIR}/app.py --port 8081 --data ${DATA_DIR}/data.db --config ${APP_DIR}/app.yaml
+ExecStart=/usr/bin/python3 ${APP_DIR}/app.py --port 8081 --data ${DATA_DIR}/data.db --config ${APP_DIR}/app.yaml --dataset ${BASE_DIR}/data
 Restart=on-failure
 RestartSec=2
 
