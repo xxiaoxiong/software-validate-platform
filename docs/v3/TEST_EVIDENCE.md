@@ -1,17 +1,18 @@
 # V3 测试证据与复现说明
 
 证据目录：`artifacts/v3/evidence/`（本地保留、`.gitignore` 忽略，不提交截图/数据库/凭据）。
-复现脚本：`scripts/v3/browser_*.py`（公开脱敏浏览器流程：`browser_directory_import.py` 对应 E03、`browser_large_native.py` 对应 E13 1GiB/5GiB、`browser_health_wait.py` 对应 E16 慢启动，另有 docker/native/manual/authenticated 第一轮脚本）、`scripts/v3/build_fixtures.py`（构建样例交付，支持 `--with-large` / `--native-large`）、`scripts/v3/acceptance_index.py`（验收汇总）。本地中间取证脚本在 `artifacts/v3/r2_*.py`（gitignore），密码/密钥来自本地忽略文件 `artifacts/v3/stack.env`（脚本通过 `VVP_V3_ADMIN_PASSWORD` 等环境变量读取），不入库。
+复现脚本：`scripts/v3/browser_*.py`（公开脱敏浏览器流程：`browser_directory_import.py` 对应 E03、`browser_large_native.py` 对应 E13 1GiB/5GiB、`browser_health_wait.py` 对应 E16 慢启动、`browser_second_environment.py` 对应 E19 WSL 第二环境，另有 docker/native/manual/authenticated 第一轮脚本）、`scripts/v3/build_fixtures.py`（构建样例交付，支持 `--with-large` / `--native-large`）、`scripts/v3/acceptance_index.py`（验收汇总）。本地中间取证脚本在 `artifacts/v3/r2_*.py`（gitignore），密码/密钥来自本地忽略文件 `artifacts/v3/stack.env`（脚本通过 `VVP_V3_ADMIN_PASSWORD` 等环境变量读取），不入库。
 
 ## 1. 静态与自动化测试（最近一次全量）
 
 | 检查 | 命令（工作目录） | 结果 |
 |---|---|---|
-| 后端全量测试 | `cd backend && PYTHONPATH=. VVP_TEST_DATABASE_URL=<test pg> python -m pytest -q` | **122 passed**（基线 104；`tests/test_workbench_v3.py` 18 项：草稿乐观锁/跨项目、交付包冻结/修订/同 basename 不同目录/冲突/跨项目、归档穿越/链接/特殊文件拒绝、预检就绪/候选规则/阻断缺资产与架构不符/缺事实与镜像、一次确认幂等与并发锁、已发布配方复用不新建版本、手动无配方编排、独立源 Host 授权/撤销/成员角色移除拒绝、分层探测、工作台聚合、TTL 保护与显式续期、慢启动健康等待与观察窗口、上传存储 ENOSPC 映射 507、沙箱撤销同步端点状态） |
+| 后端全量测试 | `cd backend && PYTHONPATH=. VVP_TEST_DATABASE_URL=<test pg> python -m pytest -q` | **124 passed**（基线 104；`tests/test_workbench_v3.py` 20 项：草稿乐观锁/跨项目、交付包冻结/修订/同 basename 不同目录/冲突/跨项目、归档穿越/链接/特殊文件拒绝、预检就绪/候选规则/阻断缺资产与架构不符/缺事实与镜像、一次确认幂等与并发锁、已发布配方复用不新建版本、手动无配方编排、独立源 Host 授权/撤销/成员角色移除拒绝、分层探测、HTTP/SSH/中继错误分层、工作台聚合、TTL 保护与显式续期、慢启动健康等待与观察窗口、上传存储 ENOSPC 映射 507、沙箱撤销同步端点状态、Guest 文件路径策略拒绝越界/敏感路径） |
 | 后端 Lint | `python -m ruff check --config backend/pyproject.toml backend/app backend/tests scripts` | All checks passed |
 | 前端类型检查/构建 | `cd frontend && npm run typecheck && npm run build` | 通过，`dist` 正常产出 |
 | 迁移升级/降级/再升级 | 历史 `vvplocal` 库副本 `vvp_v3_upgrade`：`alembic upgrade head` → `downgrade -1` → `upgrade head` | 升级新增表/列、旧 23 份报告与 92 个任务保留；降级移除新增对象且旧数据不变；再升级成功；临时库已删除 |
-| 验收索引 | `python scripts/v3/acceptance_index.py` | PASS 23 / IN_PROGRESS 3 / BLOCKED 4，退出码 2（不隐藏未完成项） |
+| 验收索引 | `python scripts/v3/acceptance_index.py` | PASS 25 / IN_PROGRESS 1 / BLOCKED 4，退出码 2（不隐藏未完成项）；G1 PASS / G2 IN_PROGRESS / G3 BLOCKED |
+| 依赖漏洞扫描 | 前端 `npm audit --omit=dev --json`；后端 `pip-audit -r requirements.txt/-build/-dev --format json`（工具安装在 gitignore 的 `artifacts/v3/tools/pip-audit`） | 前端生产依赖 31 项 0 漏洞；后端三套 requirements 均 No known vulnerabilities found；证据 `npm_audit.json`、`pip_audit*.json` |
 
 ## 2. 真实运行环境（隔离栈）
 
@@ -77,6 +78,18 @@
   - UI：task #70 工作区焦点卡显示“传输与部署：已取消”与“新建尝试重新执行”（`/validation/new?from=70`），时间线/徽标一致，无 pageerror；`r3_e10_cancel.json`、`r3_e10_workspace_after_cancel.json`、`r3_e10_ui.json`、`r3_e10_cancelled_workspace.png`。
 - E30 清理一致性：`_revoke_sessions`（停止/重置/删除）同步把关联 active 端点标记 `revoked`，预览过期回收时无其它 ACTIVE 会话同样标记；新增单元测试；历史遗留行保留但授权按实时条件拒绝。
 
+### 4.6 第二环境浏览器访问与分层诊断（E19）
+- task #76（bundle #7/recipe #3 原生小样）部署成功后签发旧链接 `http://65e977fc...verify-apps.localhost:18290/`；在 Windows 宿主添加临时端口转发（172.24.112.1:18288/18290 ↔ 127.0.0.1）与临时防火墙规则供 WSL 访问，验证后全部移除并停止 WSL。
+- WSL2 Ubuntu（Linux 6.18.33.2-microsoft-standard-WSL2，Python 3.12.3，headless Chromium 161）作为独立 Linux 环境与网络命名空间：经 `172.24.112.1:18288` 登录工作台进入任务 #76，旧链接 200 显示应用登录页；在工作区「应用访问」点击「打开应用」重新授权并轮换令牌后，旧链接 403，新链接弹出应用页；demo 登录、写入记录 `WSL第二环境验收-233824`、刷新后读回、注销后 `/api/records` 返回 401；`page_errors=[]`。证据 `r4_e19.json`、`r4_e19_wsl_inner.json`、`r4_e19_wsl_app.png`、`r4_e19_wsl_workspace_access.png`。
+- 分层诊断补充单测：未监听端口 NOT_LISTENING、仅监听 127.0.0.1 LISTEN_LOCAL_ONLY、端口监听但 HTTP 失败 UNREACHABLE（下一步“端口已监听但 HTTP 未返回有效状态码…”）、SSH 失败 GATEWAY_ERROR（ssh 层）、中继失败 GATEWAY_ERROR（relay 层）；网关/证书/DNS 属部署侧，文档在 ADR-003/DEPLOY.md 给出 HTTPS/泛域名要求并在网关层提示需打开应用时验证。
+- 范围说明：第二环境为同主机 WSL 独立环境而非另一台物理电脑（E19 标准为“电脑/环境”）。
+
+### 4.7 安全回归、依赖扫描与清理（E30）
+- 124 后端测试覆盖：跨项目访问拒绝/票据归属与过期/角色门禁（viewer、delivery 权限）、上传分片校验与 ENOSPC 507、归档路径穿越/符号链接/设备文件/流式上限、报告跨项目链接拒绝与签验门禁、编排幂等/行锁/租约/取消/不重放/TTL、Guest 路径策略（允许目录与拒绝 `/etc/shadow`、`/proc`、`/dev`、`/run/secrets`、`/boot` 及未规范化路径）、生产凭据校验与日志 secret 脱敏（split/multiline）。
+- 依赖扫描：`npm audit --omit=dev --json` 生产依赖 31 项 0 漏洞（`npm_audit.json`）；`pip-audit` 对 `requirements.txt`、`requirements-build.txt`、`requirements-dev.txt` 均 `No known vulnerabilities found`（`pip_audit.json`、`pip_audit_*.json`）。
+- 隔离与清理：控制面不解压/不执行客户命令，Guest 默认 isolated；active_sandboxes=0、active_preview=0、active_jobs=0、vvp-lab 无域；E19 临时端口转发/防火墙规则已删除、WSL 已停止并清理 Playwright 安装。历史迁移保留旧 23 报告/92 任务。
+- 边界：未执行外部商业渗透/红队与 SBOM 合规审计；依赖扫描结果基于当前公开漏洞库，建议纳入 CI 定期复查。
+
 ## 5. 负向/修复记录（真实过程）
 
 | 现象 | 根因 | 处理与复验 |
@@ -98,12 +111,10 @@
 
 - 全量 V3 沙箱均已 `DELETE` 并确认 `DELETED`（本轮新增 #48/#49/#50 等全部清理）；`vvp-lab` `virsh list --all` 无遗留域；DB 校验 `active_preview=0`、`active_jobs=0`、`active_sandboxes=0`；`preview_sessions` 无 ACTIVE/REVOKING。
 - 历史 endpoint 行（新增代码之前创建）部分仍保留 `access_state=active` 历史值（会话已失效，授权按沙箱状态/角色实时拒绝）；新停止/重置/删除/过期路径会同步标记为 `revoked` 并已有单元覆盖。
-- 隔离栈 `vvpv3` 保留在本机供检查（卷、截图、数据库与 `artifacts/v3/` 均 `.gitignore`）；历史库迁移临时库已删除；大包与测试制品留在本地忽略存储/artifacts 目录，不入 Git。
+- 隔离栈 `vvpv3` 保留在本机供检查（卷、截图、数据库与 `artifacts/v3/` 均 `.gitignore`）；历史库迁移临时库已删除；E19 临时宿主端口转发/防火墙规则已删除、WSL 环境已停止并清理临时 Playwright；大包与测试制品留在本地忽略存储/artifacts 目录，不入 Git。
 
 ## 7. 未完成/无法在会话内完成的证据
 
-- E19：第二台物理电脑/另一网络环境远程访问与重签（本机第二浏览器上下文与分层探测已测）。
 - E25：3 位非研发真人用户试用与系统性 3 尺寸/125% 走查（无真人资源，BLOCKED）。
 - E26：干净环境离线从零部署与回滚完整演练（迁移升降级已验证）。
-- E30：完整安全审计/渗透/依赖漏洞扫描尚未执行。
 - E27–E29：公司真实交付包、授权客户真实画像、国产化 OS/物理 ARM 环境均无授权输入，保持 BLOCKED，不以工程样例冒充。

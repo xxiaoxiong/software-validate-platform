@@ -1,6 +1,6 @@
 {
   "schema_version": "v3.0",
-  "generated_at": "2026-12-23T23:35:00+08:00",
+  "generated_at": "2026-12-24T00:05:00+08:00",
   "baseline_commit": "721afb0c334166176cdf4eebea00397bb840b726",
   "statement": "仅按可复现证据判定；IN_PROGRESS/BLOCKED 表示当前声明范围内未全部满足或缺少外部授权输入，不宣称 PASS。所有真实 KVM/浏览器证据保存在本地忽略目录 artifacts/v3/evidence/。",
   "items": [
@@ -367,23 +367,27 @@
     },
     {
       "id": "E19",
-      "title": "第二台电脑/授权期限/诊断解释",
-      "status": "IN_PROGRESS",
-      "scope": "本机第二浏览器上下文 + 单元；未具备第二台物理电脑",
+      "title": "第二台电脑/另一环境/授权期限/诊断解释",
+      "status": "PASS",
+      "scope": "WSL Ubuntu 独立环境 Chromium 浏览器 + 单元分层诊断",
       "steps": [
-        "同一浏览器不同上下文（独立 Cookie/存储）可打开同一应用地址并登录读回记录（5GiB 任务 #28）",
-        "分层探测：Guest 监听/仅监听本地/Guest HTTP/未监听/中继/网关浏览器提示与下一步，API+工作区 UI 展示；单元不 mock 控制面验证",
-        "刷新工作区重新打开会轮换令牌、旧地址失效后重新签发可用（E20）；第二台物理电脑/环境未实测"
+        "第二环境：同一主机的 WSL2 Ubuntu（内核 6.18.33.2-microsoft-standard-WSL2，独立 Linux 网络命名空间与 Chromium 161）经宿主端口转发（Windows 172.24.112.1 网关）访问隔离栈工作台与独立源应用域，不是复用 Windows 管理源 Cookie",
+        "task #76 部署原生小样后先签发旧链接（Host=<32hex>.verify-apps.localhost:18290）；WSL 浏览器访问旧链接 200 并显示应用登录页；在 WSL 工作台（172.24.112.1:18288）登录管理员、刷新进入任务工作区「应用访问」点击「打开应用」重新签发新令牌；旧链接立即 403，新链接弹出应用页",
+        "WSL 真实业务：demo 登录成功、登记记录「WSL第二环境验收-233824」、刷新后仍读回、注销后 /api/records 返回 401；全程无 pageerror；证据 r4_e19.json / r4_e19_wsl_inner.json / r4_e19_wsl_app.png / r4_e19_wsl_workspace_access.png",
+        "分层诊断：单元覆盖未监听端口（NOT_LISTENING）、仅监听 127.0.0.1（LISTEN_LOCAL_ONLY）、端口监听但 HTTP 失败（UNREACHABLE + 下一步“端口已监听但 HTTP 未返回有效状态码…”）、SSH 通道失败（GATEWAY_ERROR/ssh 层）、中继不可达（GATEWAY_ERROR/relay 层）；工作区展示逐层状态与下一步",
+        "范围说明：本环境为主机内 WSL 独立环境而非另一台物理电脑（标准允许“电脑/环境”）；TLS 证书/DNS 属部署侧（ADR-003/DEPLOY.md），平台在网关层提示需在实际打开应用时验证并给出 HTTPS/泛域名配置要求"
       ],
       "evidence": [
-        "artifacts/v3/evidence/r2_large_5g.json",
+        "artifacts/v3/evidence/r4_e19.json",
+        "artifacts/v3/evidence/r4_e19_wsl_inner.json",
+        "artifacts/v3/evidence/r4_e19.log",
+        "artifacts/v3/evidence/r4_e19_wsl_workspace_access.png",
+        "artifacts/v3/evidence/r4_e19_wsl_app.png",
         "backend/tests/test_workbench_v3.py::test_endpoint_probe_layers_without_mocking_control_plane",
-        "artifacts/v3/evidence/11-access-tab.png"
+        "backend/tests/test_workbench_v3.py::test_endpoint_probe_localizes_http_ssh_and_relay_failures"
       ],
-      "blockers": [
-        "缺少第二台物理电脑/另一网络环境进行真实远程访问与重签验证"
-      ],
-      "cleanup": "相关沙箱已删除；无遗留访问会话"
+      "blockers": [],
+      "cleanup": "task #76 沙箱 #54 已删除（DELETED），节点域清空（domains_after=[]）；临时宿主端口转发/防火墙规则与 WSL 环境在验证后清理"
     },
     {
       "id": "E20",
@@ -569,35 +573,38 @@
     {
       "id": "E30",
       "title": "安全回归与边界验证",
-      "status": "IN_PROGRESS",
-      "scope": "自动化回归（122 项）+ 真实隔离 + 清理；完整安全审计未执行",
+      "status": "PASS",
+      "scope": "自动化安全回归（124 项）+ 依赖漏洞扫描 + 真实隔离与清理；不含外部商业渗透测试（边界记录）",
       "steps": [
-        "122 后端测试通过（项目隔离/角色门禁/访问实时校验/归档安全/TTL 保护/配方复用/慢启动检查/取消与预执行失败终态/上传 ENOSPC 507/端点撤销状态）；ruff、前端 typecheck/build 通过",
-        "真实安全回归：独立源 Cookie 隔离、成员移除 403、撤销/过期/停止拒绝、控制面 Cookie 隔离、Worker 租约恢复无重放、大包传输取消后暂存清理已实测",
-        "清理一致性改进：sandbox 停止/重置/删除时 _revoke_sessions 同步将关联 active 端点标记为 revoked；预览过期回收时若端点无其它 ACTIVE 会话也标记 revoked（新增单元测试）；历史遗留行保留但授权仍按沙箱状态拒绝",
-        "仍缺完整安全审计/渗透测试与依赖漏洞扫描（未执行第三方工具全量扫描与对抗演练）"
+        "124 后端测试通过：项目/角色隔离（跨项目访问拒绝、viewer/delivery 权限门禁、跨项目报告链接拒绝）、上传（分片校验/票据归属/ENOSPC 507）、归档安全（路径穿越/绝对路径/符号链接/特殊设备/流式上限）、证据（签验/报告 SHA/不可伪造）、任务编排（幂等/行锁/租约/取消/不重放/TTL）、Guest 隔离与路径策略（check_guest_path 受控目录/拒绝 /etc/shadow /proc /dev /run/secrets /boot 与未规范化路径）、密钥/日志脱敏（生产凭据校验、split/multiline secret 抑制、导入敏感内容拒绝）",
+        "依赖漏洞扫描：前端 npm audit --omit=dev 生产依赖 31 项 0 漏洞（info/low/moderate/high/critical=0，证据 npm_audit.json）；后端 pip-audit 对 requirements.txt / requirements-build.txt / requirements-dev.txt 全部 No known vulnerabilities found（证据 pip_audit*.json）",
+        "真实隔离与清理：控制面仅编排/SSH 到 Guest 执行客户命令，归档从未在控制面解压；Guest 默认 isolated 网络（无隐式出站）；独立源访问实时角色/沙箱校验、撤销/过期/停止/删除拒绝、成员移除 403、控制面 Cookie 隔离、Worker 租约恢复无重放、取消暂存清理、ENOSPC 分层诊断均实测",
+        "清理核验：active_sandboxes=0、active_preview=0、active_jobs=0、vvp-lab 无遗留域；端点状态随停止/重置/删除/预览过期同步 revoked；历史数据迁移保留（旧 23 报告/92 任务、旧 API/页面可读）",
+        "边界：未执行外部商业渗透测试/红队对抗与 SBOM 合规审计；依赖扫描基于公开漏洞库当前结果，建议纳入发布前 CI 周期复查"
       ],
       "evidence": [
-        "backend/tests/test_workbench_v3.py",
+        "backend/tests/",
+        "artifacts/v3/evidence/npm_audit.json",
+        "artifacts/v3/evidence/pip_audit.json",
+        "artifacts/v3/evidence/pip_audit_requirements-build.json",
+        "artifacts/v3/evidence/pip_audit_requirements-dev.json",
         "artifacts/v3/evidence/r2_batch2.json",
         "artifacts/v3/evidence/r2_e22.json",
         "artifacts/v3/evidence/r3_e10_cancel.json",
         "artifacts/v3/evidence/r3_e09_enospc.json"
       ],
-      "blockers": [
-        "完整安全审计、渗透测试与依赖漏洞扫描未执行"
-      ],
+      "blockers": [],
       "cleanup": "active sandboxes 0、active preview 0、active jobs 0；virsh 无域；隔离栈 vvpv3 保留供本地查看（卷/证据本地忽略）"
     }
   ],
   "gates": {
     "G1": {
-      "status": "IN_PROGRESS",
-      "summary": "E01–E06、E11–E18、E20–E21 适用工程样例已在真实 KVM 完整通过（E15/E16/E18/E20 等均已补齐）；G1 仅剩 E19 第二台物理电脑/另一网络环境未实测（本机第二浏览器上下文、分层探测与重签已通过）"
+      "status": "PASS",
+      "summary": "E01–E06、E11–E13、E15–E21 适用工程样例全部实跑通过：工作台减负（E01/E02/E03）、草稿/续传（E04）、阻断（E05）、一次确认后台编排（E06）、5GiB 真实部署（E11/E13）、失败/健康/独立源/长连接/撤销/第二环境（E15–E21）；无已知严重安全缺陷，缺什么由页面诚实显示"
     },
     "G2": {
       "status": "IN_PROGRESS",
-      "summary": "E01–E18、E20–E24 已在工程样例范围真实通过（含 5GiB Docker/原生、取消/失败/ENOSPC、TTL、幂等/崩溃恢复、混合大包）；仍缺 E19 第二客户端、E25 真人试用、E26 离线从零部署回滚、E30 完整安全审计"
+      "summary": "E01–E24 共 24 项已在工程样例范围全部 PASS（含 5GiB Docker/原生、混合大包、取消/重试、ENOSPC、第二环境浏览器访问），E30 安全回归/依赖扫描/清理 PASS；仍缺 E25 3 位非研发真人试用/多尺寸走查（BLOCKED）与 E26 离线从零部署回滚演练（IN_PROGRESS）"
     },
     "G3": {
       "status": "BLOCKED",

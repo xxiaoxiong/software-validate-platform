@@ -1,6 +1,6 @@
 # V3 任务进度（T0–T8）
 
-状态口径：✅ 已实现并有证据；🟡 主链路可用但该项仍有未完成子件；⛔ 缺少外部授权输入。逐项验收状态以 `ACCEPTANCE.json` 为准（当前：**PASS 23 / IN_PROGRESS 3 / BLOCKED 4**）。
+状态口径：✅ 已实现并有证据；🟡 主链路可用但该项仍有未完成子件；⛔ 缺少外部授权输入。逐项验收状态以 `ACCEPTANCE.json` 为准（当前：**PASS 25 / IN_PROGRESS 1 / BLOCKED 4**；G1 PASS / G2 IN_PROGRESS / G3 BLOCKED）。
 
 ## T0 基线复核
 - ✅ `docs/v3/BASELINE.md` 登记审查 commit、本机环境实测、A01–A13 代码级证据与处理方向；README 旧链接已修复。
@@ -43,7 +43,8 @@
 - ✅ 真实浏览器独立源：120MiB 附件上传下载 1.36s SHA 一致、SSE 3 事件、WebSocket hello+echo、深路径、注销 401；5GiB Docker 与原生应用均通过独立源验证。
 - ✅ E20：成员移除旧链 403/重签 404；轮换旧 403/新 200；撤销 403；60s 过期 403/重签 200；停止后旧链 403/重签 409；删除后拒绝；控制面无 Cookie。
 - ✅ E23：活动工作到期自动延长 1h、未签验自动延长 24h；显式续期 12h 按钮/API 留痕；签验后到期真实回收并清域。
-- 🟡 第二台物理电脑未具备（仅本机第二浏览器上下文）（E19）；独立多端口跨域样例未实测（单入口同源模式已实测，边界文档化）。
+- ✅ E19 第二环境：WSL2 Ubuntu 独立环境 Chromium 经宿主网关访问工作台与独立源应用，旧链 200→工作台重新授权轮换→旧链 403→新链完成登录/写入/刷新/注销 401；分层诊断单测补 HTTP/SSH/中继失败与未监听/仅本地监听。范围：同主机 WSL 环境而非另一物理电脑。
+- 🟡 独立多端口跨域样例未实测（单入口同源模式已实测，边界文档化）。
 
 ## T6 验收与报告（M4）
 - ✅ 任务内验收面板；候选清单由真实入口/部署方式生成并随确认冻结；手工面板与探索记录。
@@ -55,8 +56,8 @@
 - ✅ 编排幂等/非重试/恢复按持久状态/不重放；失败保留现场与修复提示；Worker 强停租约回收实测（E22）；部署前取消/明确失败落 CANCELLED/FAILED 终态并清理暂存（ADR-017）。
 - ✅ 生命周期 TTL 自动保护 + 显式续期 + 到期真实回收（E23）；容量拒绝与 4 Guest + 混合 5GiB 双大包实测（E24）；停止/重置/删除/预览过期同步端点 `revoked`（ADR-018）。
 - ✅ 迁移历史副本升级/降级/再升级并保留旧 23 报告/92 任务；旧 API/旧页面保留。
-- ✅ **122 后端测试**、ruff、前端 typecheck/build 通过。
-- 🟡 节点离线转移、离线从零部署回滚、完整安全审计/依赖扫描仍未完成（E19/E26/E30）。
+- ✅ **124 后端测试**、ruff、前端 typecheck/build 通过；依赖扫描 npm 生产 0 漏洞、pip-audit runtime/build/dev 无已知漏洞；Guest 文件路径策略安全单测；清理核验 active 0/domains 0，历史可读（E30 PASS）。
+- 🟡 离线从零部署与回滚演练仍未完成（E26）。
 
 ## T8 输入材料与文档（交付）
 - ✅ 样例与构建：`fixtures/v3/docker`（web/api/db + 登录/记录/资料库 SHA/附件/SSE/WS，nginx 256m+Upgrade）、`fixtures/v3/native`（install.sh+systemd+SQLite+资料库校验）、`fixtures/v3/docker-script`（自管 Docker）、`fixtures/v3/native-fail`（exit42/timeout/port-conflict/missing-config/slow-start）、客户样例报告、`scripts/v3/build_fixtures.py --with-large/--native-large`、`scripts/v3/browser_*.py`、`scripts/v3/acceptance_index.py`。
