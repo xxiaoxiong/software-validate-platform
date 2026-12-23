@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -11,6 +12,48 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_oci_analysis import open_analysis, upload
 from browser_workbench import ROOT, VIEWS, no_overflow
+
+
+def verify_account_directory(page, nav, project_id, destination):
+    nav.get_by_role("link", name="系统管理", exact=True).click()
+    tabs = page.get_by_role("navigation", name="系统管理栏目", exact=True)
+    tabs.get_by_role("button", name="用户", exact=True).click()
+    page.get_by_role("button", name="新建账号", exact=True).click()
+    dialog = page.get_by_role("dialog", name="新建平台账号", exact=True)
+    dialog.get_by_label("用户名", exact=True).fill("offline-directory-viewer")
+    dialog.get_by_label("初始密码", exact=True).fill(secrets.token_urlsafe(24))
+    with page.expect_response(lambda response: response.url.endswith("/users") and response.request.method == "POST") as created:
+        dialog.get_by_role("button", name="创建账号", exact=True).click()
+    assert created.value.status == 201
+    account = created.value.json()["id"]
+    base = page.url.split("/projects/", 1)[0] + "/api/v1"
+    headers = {"Authorization": "Bearer " + page.evaluate("localStorage.getItem('vvp_token')")}
+    try:
+        search = page.get_by_label("查找账号", exact=True)
+        search.fill(f"#{account}")
+        search.press("Enter")
+        expect(page).to_have_url(re.compile("users_q="))
+        page.reload()
+        directory = page.get_by_role("region", name="平台账号列表", exact=True)
+        expect(directory.locator("tbody tr")).to_have_count(1)
+        expect(directory.get_by_role("rowheader", name="offline-directory-viewer", exact=True)).to_be_visible()
+        tabs.get_by_role("button", name="项目与成员", exact=True).click()
+        page.get_by_role("button", name="添加成员", exact=True).click()
+        picker = page.get_by_role("dialog", name="添加项目成员", exact=True)
+        lookup = picker.get_by_label("查找可添加账号", exact=True)
+        lookup.fill(f"#{account}")
+        with page.expect_response(re.compile(r"/member-candidates\?.*q=%23")) as candidate:
+            lookup.press("Enter")
+        assert candidate.value.ok and candidate.value.json()["total"] == 1
+        picker.get_by_label("账号", exact=True).select_option(str(account))
+        picker.get_by_role("button", name="保存成员", exact=True).click()
+        grid = page.get_by_role("region", name="项目成员列表", exact=True)
+        expect(grid.get_by_text("offline-directory-viewer", exact=True).first).to_be_visible()
+        page.screenshot(path=destination / "clean-workbench-account-directory.jpg", quality=87, animations="disabled")
+    finally:
+        path = f"{base}/projects/{project_id}/members/{account}"
+        assert page.request.delete(path, headers=headers).status in (204, 404)
+        assert page.request.patch(f"{base}/users/{account}", headers=headers, data={"is_active": False}).status == 200
 
 
 def verify_job_workspace(page, nav, project_id, destination):
@@ -351,6 +394,9 @@ def main():
             assert archive, "Asset context verification needs the actual product version prepared by OCI verification"
             result["packaged_asset_context"] = check_asset_context(page, destination, result["packaged_oci_analysis"]["version_id"], imported_snapshot)
             checks["packaged_validation_starts_from_asset_version"] = True
+        if os.environ.get("AT14_ACCOUNT_DIRECTORY") == "1":
+            verify_account_directory(page, nav, result["project_id"], destination)
+            checks["packaged_account_search_and_membership"] = True
         if os.environ.get("AT14_JOB_WORKSPACE") == "1":
             assert archive, "The project version must be prepared before submitting the lab cleanup job"
             result["packaged_job_workspace"] = verify_job_workspace(page, nav, result["project_id"], destination)

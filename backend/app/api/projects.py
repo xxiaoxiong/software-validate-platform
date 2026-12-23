@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.audit import record_audit
 from app.deps import (
@@ -18,6 +18,7 @@ from app.deps import (
 )
 from app.errors import ApiError
 from app.models import Project, ProjectMember, User
+from app.user_directory import match_account
 
 router = APIRouter(tags=["projects"])
 
@@ -104,16 +105,55 @@ def update_project(project_id: int, payload: dict[str, Any], user: CurrentUser, 
 
 
 @router.get("/projects/{project_id}/members")
-def list_members(project_id: int, user: CurrentUser, session: DbSession) -> list[dict[str, Any]]:
+def list_members(
+    project_id: int, user: CurrentUser, session: DbSession,
+    page: int | None = Query(default=None, ge=1, le=2147483647),
+    page_size: int | None = Query(default=None, ge=1, le=100),
+    q: str = Query(default="", max_length=160),
+    role: Literal["engineer", "delivery", "viewer"] | None = None,
+    sort: Literal["oldest", "newest"] = "oldest",
+) -> list[dict[str, Any]] | dict[str, Any]:
     ensure_project_access(session, user, project_id)
-    rows = session.execute(
-        select(ProjectMember, User).join(User, User.id == ProjectMember.user_id).where(ProjectMember.project_id == project_id)
-    ).all()
-    return [
+    conditions = [ProjectMember.project_id == project_id]
+    if q.strip():
+        conditions.append(match_account(q))
+    if role:
+        conditions.append(ProjectMember.role == role)
+    scoped = select(ProjectMember, User).join(User, User.id == ProjectMember.user_id).where(*conditions)
+    query = scoped.order_by(ProjectMember.id.desc() if sort == "newest" else ProjectMember.id.asc())
+    paginated = page is not None or page_size is not None
+    if paginated:
+        page, page_size = page or 1, page_size or 20
+        total = session.scalar(select(func.count()).select_from(scoped.with_only_columns(ProjectMember.id).subquery())) or 0
+        query = query.offset((page - 1) * page_size).limit(page_size)
+    items = [
         {"id": m.id, "user_id": u.id, "username": u.username, "display_name": u.display_name, "role": m.role,
-         "effective_role": "admin" if u.role == "admin" else effective_member_role(u.role, m.role)}
-        for m, u in rows
+         "effective_role": "admin" if u.role == "admin" else effective_member_role(u.role, m.role),
+         **({"account_role": u.role, "assigned_at": m.created_at.isoformat()} if paginated and user.role == "admin" else {})}
+        for m, u in session.execute(query)
     ]
+    return {"items": items, "total": total, "page": page, "page_size": page_size} if paginated else items
+
+
+@router.get("/projects/{project_id}/member-candidates")
+def list_member_candidates(
+    project_id: int, user: CurrentUser, session: DbSession,
+    page: int = Query(default=1, ge=1, le=2147483647),
+    page_size: int = Query(default=20, ge=1, le=100),
+    q: str = Query(default="", max_length=160),
+) -> dict[str, Any]:
+    require_admin(user)
+    ensure_project_access(session, user, project_id)
+    existing = select(ProjectMember.id).where(ProjectMember.project_id == project_id, ProjectMember.user_id == User.id)
+    conditions = [User.is_active.is_(True), User.role != "admin", ~existing.exists()]
+    if q.strip():
+        conditions.append(match_account(q))
+    total = session.scalar(select(func.count(User.id)).where(*conditions)) or 0
+    query = (
+        select(User.id, User.username, User.display_name, User.role)
+        .where(*conditions).order_by(User.id.desc()).offset((page - 1) * page_size).limit(page_size)
+    )
+    return {"items": [dict(row) for row in session.execute(query).mappings()], "total": total, "page": page, "page_size": page_size}
 
 
 @router.post("/projects/{project_id}/members", status_code=201)

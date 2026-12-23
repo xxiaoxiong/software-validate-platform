@@ -3,6 +3,7 @@ import { confirmAction } from "../app/confirm"
 import PageHeader from "../components/ui/PageHeader.vue"
 import ImageRegistrationDialog from '../components/domain/ImageRegistrationDialog.vue'
 import ProjectAdministration from "../components/domain/ProjectAdministration.vue"
+import AccountDirectory from "../components/domain/AccountDirectory.vue"
 import DataTable from '../components/ui/DataTable.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
@@ -38,10 +39,8 @@ let auditRequest = 0
 const settings = ref(null)
 const settingsLoading = ref(false)
 const settingsError = ref('')
-const users = ref([])
-const userDialog = ref(null)
-const userForm = ref({ username: '', password: '', display_name: '', role: 'viewer' })
-const userError = ref('')
+const accounts = ref(null)
+const projectAdministration = ref(null)
 const nodeDialog = ref(null)
 const imageProbeDialog = ref(null)
 const imageRegistration = ref(null)
@@ -240,49 +239,10 @@ function settingValue(value, unit) {
   return `${new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(value / scale)} ${suffix}`
 }
 
-async function loadUsers() {
-  users.value = await api.users()
-}
-
-async function registerUser() {
-  if (busy.value) return
-  busy.value = '新建账号'
-  userError.value = ''
-  try {
-    const created = await api.createUser(userForm.value)
-    users.value = [...users.value, created]
-    userForm.value = { username: '', password: '', display_name: '', role: 'viewer' }
-    userDialog.value.close()
-    notice.value = '已创建账号 ' + created.username
-  } catch (failure) {
-    userError.value = failure.message
-  } finally {
-    busy.value = ''
-  }
-}
-
-async function toggleUser(row) {
-  if (busy.value || row.id === props.user.id) return
-  const enabling = !row.is_active
-  const action = enabling ? '启用账号' : '停用账号'
-  if (!await confirmAction(`账号 ${row.username} ${enabling ? '将恢复登录权限。' : '及其现有会话将失去访问权限。'}`, {
-    title: action, confirmLabel: action,
-  })) return
-  busy.value = action
-  error.value = ''
-  try {
-    const updated = await api.updateUser(row.id, { is_active: enabling })
-    users.value = users.value.map(user => user.id === updated.id ? updated : user)
-    notice.value = action + '已生效'
-  } catch (failure) {
-    error.value = failure.message
-  } finally {
-    busy.value = ''
-  }
-}
-
-async function loadAll() {
+async function loadAll(refreshDirectory = true) {
   if (!isAdmin.value) return
+  if (refreshDirectory && section.value === 'users' && accounts.value) return accounts.value.refresh()
+  if (refreshDirectory && section.value === 'project' && projectAdministration.value) return projectAdministration.value.refresh()
   loading.value = true
   error.value = ''
   try {
@@ -290,7 +250,6 @@ async function loadAll() {
     await loadTemplates()
     await loadNodes()
     await loadResources()
-    await loadUsers()
     if (section.value === 'audit') await refreshAudit()
     if (section.value === 'settings') await refreshSettings()
   } catch (e) {
@@ -485,7 +444,7 @@ function imageName(id) {
   return image ? image.name : `#${id}`
 }
 
-onMounted(loadAll)
+onMounted(() => loadAll(false))
 watch(section, value => {
   if (!isAdmin.value) return
   if (value === 'audit') refreshAudit(1)
@@ -750,7 +709,7 @@ watch(section, value => {
         </article>
       </section>
 
-      <ProjectAdministration v-if="section === 'project'" :key="projectId" :project-id="projectId" :users="users" />
+      <ProjectAdministration v-if="section === 'project'" ref="projectAdministration" :key="projectId" :project-id="projectId" />
 
       <div v-show="section === 'resources'" class="card">
         <h3>项目资源</h3>
@@ -824,40 +783,7 @@ watch(section, value => {
         </div>
       </section>
 
-      <div v-show="section === 'users'" class="card">
-        <div class="row"><h3>用户列表</h3><button class="primary" type="button" @click="userDialog.showModal()">新建账号</button></div>
-        <dialog ref="userDialog" class="confirm-dialog" aria-labelledby="admin-user-title" @close="userForm.password = ''; userError = ''">
-          <form class="dialog-form" @submit.prevent="registerUser">
-            <h2 id="admin-user-title">新建平台账号</h2>
-            <label for="admin-user-name">用户名</label><input id="admin-user-name" v-model.trim="userForm.username" required minlength="3" maxlength="64" />
-            <label for="admin-user-display">显示名</label><input id="admin-user-display" v-model.trim="userForm.display_name" maxlength="128" />
-            <label for="admin-user-role">账号角色</label>
-            <select id="admin-user-role" v-model="userForm.role">
-              <option value="viewer">查看者</option><option value="delivery">交付人员</option>
-              <option value="engineer">工程师</option><option value="admin">管理员</option>
-            </select>
-            <label for="admin-user-password">初始密码</label><input id="admin-user-password" type="password" minlength="10" maxlength="256" v-model="userForm.password" autocomplete="new-password" required />
-            <p v-if="userError" role="alert" class="inline-error">{{ userError }}</p>
-            <div class="dialog-actions"><button type="button" @click="userDialog.close()" :disabled="!!busy">取消</button>
-              <button class="primary" :disabled="!!busy">创建账号</button></div>
-          </form>
-        </dialog>
-        <div style="overflow-x: auto">
-          <table>
-            <tr><th>ID</th><th>用户名</th><th>显示名</th><th>角色</th><th>启用</th><th>操作</th></tr>
-            <tr v-for="u in users" :key="u.id">
-              <td>{{ u.id }}</td>
-              <td>{{ u.username }}</td>
-              <td>{{ u.display_name }}</td>
-              <td>{{ u.role }}</td>
-              <td>{{ u.is_active ? '是' : '否' }}</td>
-              <td><button v-if="u.id !== user.id" type="button" :disabled="!!busy" @click="toggleUser(u)">{{ u.is_active ? '停用' : '启用' }}</button>
-                <span v-else class="muted">当前账号</span></td>
-            </tr>
-          </table>
-          <p v-if="!users.length" class="muted">暂无用户</p>
-        </div>
-      </div>
+      <AccountDirectory v-if="section === 'users'" ref="accounts" :current-user-id="user.id" />
     </template>
   </div>
 </template>

@@ -1,16 +1,18 @@
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime
+from typing import Any, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, require_admin
 from app.errors import ApiError
 from app.models import User
 from app.security import create_access_token, hash_password, verify_password
+from app.user_directory import match_account
 
 router = APIRouter(tags=["auth"])
 
@@ -90,10 +92,45 @@ def change_password(payload: PasswordChange, user: CurrentUser, session: DbSessi
     return {"ok": True}
 
 
-@router.get("/users", response_model=list[UserOut])
-def list_users(user: CurrentUser, session: DbSession) -> list[UserOut]:
+class UserDirectoryItem(UserOut):
+    created_at: datetime
+
+
+class UserPage(BaseModel):
+    items: list[UserDirectoryItem]
+    total: int
+    page: int
+    page_size: int
+
+
+@router.get("/users", response_model=list[UserOut] | UserPage)
+def list_users(
+    user: CurrentUser, session: DbSession,
+    page: int | None = Query(default=None, ge=1, le=2147483647),
+    page_size: int | None = Query(default=None, ge=1, le=100),
+    q: str = Query(default="", max_length=160),
+    role: Literal["admin", "engineer", "delivery", "viewer"] | None = None,
+    active: bool | None = None,
+    sort: Literal["oldest", "newest"] = "oldest",
+) -> list[UserOut] | UserPage:
     require_admin(user)
-    return [UserOut.of(u) for u in session.scalars(select(User).order_by(User.id)).all()]
+    conditions = []
+    if q.strip():
+        conditions.append(match_account(q))
+    if role:
+        conditions.append(User.role == role)
+    if active is not None:
+        conditions.append(User.is_active.is_(active))
+    query = select(User).where(*conditions).order_by(User.id.desc() if sort == "newest" else User.id.asc())
+    if page is None and page_size is None:
+        return [UserOut.of(row) for row in session.scalars(query)]
+    page, page_size = page or 1, page_size or 20
+    total = session.scalar(select(func.count(User.id)).where(*conditions)) or 0
+    rows = session.scalars(query.offset((page - 1) * page_size).limit(page_size))
+    return UserPage(
+        items=[UserDirectoryItem(**UserOut.of(row).model_dump(), created_at=row.created_at) for row in rows],
+        total=total, page=page, page_size=page_size,
+    )
 
 
 @router.post("/users", response_model=UserOut, status_code=201)
