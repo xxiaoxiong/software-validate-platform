@@ -70,3 +70,12 @@
 - **决策**：`/api/v1/preview/authorize` 除校验 Host 令牌/完整 `app_host`/会话状态/沙箱运行外，每次请求解析会话所属用户并校验其仍为启用状态且仍具备项目成员角色（含 owner/engineer/delivery/viewer 等项目角色）；成员被移除或用户停用后旧链接立即 403，重新签发 404/409。
 - **理由**：访问授权不能只在签发时检查；E20 实测成员移除后旧链接 403，停止沙箱后旧链接 403 且重新签发 409。
 - **边界**：旧长连接（已建立的 WebSocket）按网关/上游关闭收敛，新请求立即拒绝；路径预览与独立源令牌不互通。
+
+## ADR-017 取消与部署前失败必须落明确终态并清理暂存
+- **决策**：`runner.execute_deployment` 在安装尚未开始（交付传输/前置阶段）捕获 `ApiError` 时：取消 → 部署运行置 `CANCELLED`，其它明确错误（如 `INSUFFICIENT_GUEST_SPACE`）→ 置 `FAILED` 并记录 `failed_step/error`；不再落入 `mark_deployment_failed` 的 `UNKNOWN`。`OrchestrationContext.mark` 增加 `allow_cancelled=True` 供取消处理落 `deploy/checks/endpoints=CANCELLED`（安装已开始才取消则部署阶段落 `NEEDS_MANUAL_RECOVERY`）；沙箱创建被取消时同样落 `CANCELLED` 并清理后续阶段。
+- **理由**：实测取消 5GiB 传输时旧逻辑因 `ctx.mark` 拒绝且在途状态被保守置 UNKNOWN，出现“job CANCELLED 但阶段 RUNNING/部署 UNKNOWN”的误导；修复后 job、部署运行、阶段与 UI 焦点卡一致显示已取消，未完成 `.vvp-transfer-*` 由 `publish_file finally` 清理，原制品与已完成小文件保留，可新建尝试重试成功。
+- **边界**：安装步骤已开始后的取消保持人工恢复语义，不自动回滚已执行副作用；前端取消态提供“新建尝试重新执行”入口。
+
+## ADR-018 访问端点状态随沙箱/预览生命周期同步
+- **决策**：`_revoke_sessions`（停止/重置/删除沙箱）把关联 `active` 端点同步标记 `revoked`；预览会话过期回收时若该端点无其它 ACTIVE 会话也标记 `revoked`。历史遗留行保留但授权始终按沙箱 RUNNING/用户活跃/项目角色实时拒绝。
+- **理由**：修复 E30 审计中发现的“沙箱删除后历史端点仍显示已授权”清理一致性问题，避免 UI 误示；新增单元测试覆盖 `_revoke_sessions`。

@@ -1,6 +1,6 @@
 {
   "schema_version": "v3.0",
-  "generated_at": "2026-12-23T23:05:00+08:00",
+  "generated_at": "2026-12-23T23:35:00+08:00",
   "baseline_commit": "721afb0c334166176cdf4eebea00397bb840b726",
   "statement": "仅按可复现证据判定；IN_PROGRESS/BLOCKED 表示当前声明范围内未全部满足或缺少外部授权输入，不宣称 PASS。所有真实 KVM/浏览器证据保存在本地忽略目录 artifacts/v3/evidence/。",
   "items": [
@@ -163,41 +163,47 @@
     {
       "id": "E09",
       "title": "非法归档与空间不足政策",
-      "status": "IN_PROGRESS",
-      "scope": "单元 + 真实上传",
+      "status": "PASS",
+      "scope": "真实 KVM Guest 磁盘写满分层诊断 + 单元/安全扫描",
       "steps": [
-        "路径穿越/绝对路径/越界符号链接/硬链接/特殊设备文件与可疑归档被 analyze_file 拒绝并标记 safety.safe_to_deploy=false，交付包创建/发布拒绝（ARTIFACT_UNSAFE）",
-        "归档流式上限：条目 100k、展开 256GiB、压缩比 500 倍、嵌套 500；控制面从不解压执行，解包只在隔离 Guest",
-        "真实 Guest 平台盘/数据盘 ENOSPC 故障注入未执行（目前仅单元/代码与正常 Guest 磁盘检查）"
+        "归档安全：路径穿越/绝对路径/越界符号链接/硬链接/特殊设备文件被 analyze_file 拒绝并标 safety.safe_to_deploy=false，交付包创建/发布拒绝（ARTIFACT_UNSAFE）；流式上限 条目 100k / 展开 256GiB / 压缩比 500 倍 / 嵌套 500，控制面不解压执行",
+        "平台上传存储层：ENOSPC/EDQUOT 映射为 507 UPLOAD_STORAGE_FULL（单元测试覆盖）；正常 Guest 写入前的 publish_file 先以 df -Pk 检查父目录剩余空间",
+        "真实 Guest 写满：task #72 在 Guest 内 fallocate 填充根盘至 100%（剩 179MB / 29GB）→ 5GiB 原生交付传输 part-001.bin(1GiB) 在写入前被明确拒绝：失败步骤 transfer-data/library/part-001.bin FAILED/exit 1，日志 `INSUFFICIENT_GUEST_SPACE · Guest 文件系统空间不足或无法确认`",
+        "运行终态与现场：部署运行 FAILED、阶段 deploy FAILED / checks SKIPPED / endpoints SKIPPED、页面可解释；Guest 内无 .vvp-transfer-* 临时文件、无 part-001.bin 半成品，已传输的 README/app/app.yaml 保留、沙箱保持 RUNNING；清理沙箱后 DELETED、domains=0"
       ],
       "evidence": [
+        "artifacts/v3/evidence/r3_e09_enospc.json",
+        "artifacts/v3/evidence/r3_e09_disk.log",
+        "artifacts/v3/evidence/r3_e09_workspace.json",
         "backend/tests/test_workbench_v3.py::test_archive_safety_rejects_traversal_symlink_and_special_files",
-        "backend/app/product/analysis.py"
+        "backend/tests/test_workbench_v3.py::test_upload_storage_enospc_maps_to_507",
+        "backend/app/sandbox/guest.py::publish_file"
       ],
-      "blockers": [
-        "真实 Guest 磁盘写满（ENOSPC）分层诊断与清理证据未取得"
-      ],
-      "cleanup": "未创建额外 Guest"
+      "blockers": [],
+      "cleanup": "task #72 沙箱 #50 已删除（DELETED，cleanup_status DONE）；节点 domains=0；active sandboxes 0"
     },
     {
       "id": "E10",
       "title": "大包传输中断/取消恢复审计",
-      "status": "IN_PROGRESS",
-      "scope": "浏览器上传中断已实测；Guest 大包传输中断/取消未注入",
+      "status": "PASS",
+      "scope": "真实 KVM 大包传输中取消 + 暂存清理 + 文件级重传重试",
       "steps": [
-        "浏览器上传阶段：E04 真实关闭标签页中断 480MiB 上传并续传成功（跳过已确认分片、SHA 一致）",
-        "V3 部署传输阶段（runner SFTP publish_file）复用 checkpoint 与远端 SHA 校验；E22 Worker 崩溃演练验证部署中断后进入 NEEDS_MANUAL_RECOVERY 不自动重放/不重复域",
-        "Guest 侧 SFTP 传输中断/取消/暂存清理与配额恢复未单独故障注入取证"
+        "task #70（bundle #19 / recipe #20 原生 5GiB）：通过控制面容器内高频 SSH 监测发现 Guest 正在写入 `.vvp-transfer-*`（69,959,680 字节）时调用 POST /jobs/{id}/cancel",
+        "取消在安全检查点生效：job CANCELLED；部署运行 #40 状态 CANCELLED（不再停留在 RUNNING/UNKNOWN）；阶段 deploy/checks/endpoints=CANCELLED，stage hint 提示“需要继续验证时请新建尝试重新执行；当前验证环境保留供核对”",
+        "Guest 暂存清理：取消后 Guest `/opt/vvp-app` 仅剩已完成的 README/app/app.yaml（44K），无 `.vvp-transfer-*`、无 part-001.bin 半成品；原交付包仍为 published 且 10 文件 SHA-256 与本地 manifest 全部一致",
+        "配额恢复与重试：删除沙箱（DELETED，domains 0）后使用同一已发布交付包/配方新建 task #71，92.7s SUCCEEDED：5 个 1GiB 数据文件逐一文件级重传并远端 SHA 校验通过、4/4 自动检查 PASS、8081 REACHABLE；清理后 domains 0",
+        "UI 复核：task #70 工作区焦点卡显示“传输与部署：已取消”及“新建尝试重新执行”链接（/validation/new?from=70），状态徽标/时间线均为已取消，无 pageerror；浏览器上传中断续传由 E04 单独覆盖"
       ],
       "evidence": [
-        "artifacts/v3/evidence/r2_e04.json",
-        "artifacts/v3/evidence/r2_e22.json",
-        "backend/app/execution/runner.py"
+        "artifacts/v3/evidence/r3_e10_cancel.json",
+        "artifacts/v3/evidence/r3_e10_cancel.log",
+        "artifacts/v3/evidence/r3_e10_workspace_after_cancel.json",
+        "artifacts/v3/evidence/r3_e10_ui.json",
+        "artifacts/v3/evidence/r3_e10_cancelled_workspace.png",
+        "artifacts/v3/evidence/r2_e04.json"
       ],
-      "blockers": [
-        "Guest 大包传输中断/取消及暂存清理恢复的真实故障注入未执行"
-      ],
-      "cleanup": "相关沙箱已删除"
+      "blockers": [],
+      "cleanup": "task #70/#71 沙箱 #48/#49 均已 DELETED；节点 domains=0；active sandboxes 0"
     },
     {
       "id": "E11",
@@ -564,17 +570,19 @@
       "id": "E30",
       "title": "安全回归与边界验证",
       "status": "IN_PROGRESS",
-      "scope": "自动化回归 + 真实隔离；完整安全审计未执行",
+      "scope": "自动化回归（122 项）+ 真实隔离 + 清理；完整安全审计未执行",
       "steps": [
-        "120 后端测试通过（项目隔离/角色门禁/访问实时校验/归档安全/TTL 保护/配方复用/慢启动检查）；ruff、前端 typecheck/build 通过",
-        "真实独立源 Cookie 隔离、成员移除 403、撤销/过期/停止拒绝、控制面 Cookie 隔离、Worker 租约恢复无重放已实测",
-        "完整安全审计/渗透与依赖漏洞扫描未执行；端点记录历史 access_state 未随沙箱删除回写（授权仍按沙箱状态拒绝）"
+        "122 后端测试通过（项目隔离/角色门禁/访问实时校验/归档安全/TTL 保护/配方复用/慢启动检查/取消与预执行失败终态/上传 ENOSPC 507/端点撤销状态）；ruff、前端 typecheck/build 通过",
+        "真实安全回归：独立源 Cookie 隔离、成员移除 403、撤销/过期/停止拒绝、控制面 Cookie 隔离、Worker 租约恢复无重放、大包传输取消后暂存清理已实测",
+        "清理一致性改进：sandbox 停止/重置/删除时 _revoke_sessions 同步将关联 active 端点标记为 revoked；预览过期回收时若端点无其它 ACTIVE 会话也标记 revoked（新增单元测试）；历史遗留行保留但授权仍按沙箱状态拒绝",
+        "仍缺完整安全审计/渗透测试与依赖漏洞扫描（未执行第三方工具全量扫描与对抗演练）"
       ],
       "evidence": [
         "backend/tests/test_workbench_v3.py",
         "artifacts/v3/evidence/r2_batch2.json",
         "artifacts/v3/evidence/r2_e22.json",
-        "artifacts/v3/evidence/r2_e23.json"
+        "artifacts/v3/evidence/r3_e10_cancel.json",
+        "artifacts/v3/evidence/r3_e09_enospc.json"
       ],
       "blockers": [
         "完整安全审计、渗透测试与依赖漏洞扫描未执行"
@@ -585,11 +593,11 @@
   "gates": {
     "G1": {
       "status": "IN_PROGRESS",
-      "summary": "E01–E08、E11–E18、E20–E24 已按工程样例真实通过；G1 仍列 IN_PROGRESS 仅因 E19 缺第二台物理电脑/另一网络环境实测（本机第二浏览器上下文与分层探测已通过），另 E09/E10/E25/E26/E30 未闭环"
+      "summary": "E01–E06、E11–E18、E20–E21 适用工程样例已在真实 KVM 完整通过（E15/E16/E18/E20 等均已补齐）；G1 仅剩 E19 第二台物理电脑/另一网络环境未实测（本机第二浏览器上下文、分层探测与重签已通过）"
     },
     "G2": {
       "status": "IN_PROGRESS",
-      "summary": "5GiB Docker/原生、三模式、真实登录/写入/刷新、故障/幂等/生命周期/多 Guest 混合大包已通过；仍缺 E09/E10 故障注入、E19 第二客户端、E25 真人试用、E26 离线从零部署回滚、E30 完整安全审计"
+      "summary": "E01–E18、E20–E24 已在工程样例范围真实通过（含 5GiB Docker/原生、取消/失败/ENOSPC、TTL、幂等/崩溃恢复、混合大包）；仍缺 E19 第二客户端、E25 真人试用、E26 离线从零部署回滚、E30 完整安全审计"
     },
     "G3": {
       "status": "BLOCKED",

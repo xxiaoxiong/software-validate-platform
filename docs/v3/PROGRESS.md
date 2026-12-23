@@ -1,6 +1,6 @@
 # V3 任务进度（T0–T8）
 
-状态口径：✅ 已实现并有证据；🟡 主链路可用但该项仍有未完成子件；⛔ 缺少外部授权输入。逐项验收状态以 `ACCEPTANCE.json` 为准（当前：**PASS 21 / IN_PROGRESS 5 / BLOCKED 4**）。
+状态口径：✅ 已实现并有证据；🟡 主链路可用但该项仍有未完成子件；⛔ 缺少外部授权输入。逐项验收状态以 `ACCEPTANCE.json` 为准（当前：**PASS 23 / IN_PROGRESS 3 / BLOCKED 4**）。
 
 ## T0 基线复核
 - ✅ `docs/v3/BASELINE.md` 登记审查 commit、本机环境实测、A01–A13 代码级证据与处理方向；README 旧链接已修复。
@@ -25,7 +25,8 @@
 - ✅ 真实大包：1GiB Docker(12 文件 1.037GiB，18.3s 上传)、5GiB Docker(16 文件 5.569GiB，90.5s)、1GiB/5GiB 原生(6/10 文件，上传 16.1s/72.5s)；应用真实读取数据并校验合并 SHA；浏览器 JS 堆峰值约 9.9–11.6MiB。
 - ✅ E04 断点续传：480MiB 上传到 10%（6 分片确认）关页，重登恢复同会话仅 PUT 54/60 片（跳过 6 片），SHA 一致；多标签项目草稿互不串。
 - ✅ 归档安全扫描（流式上限：100k 条目 / 256GiB 展开 / 500 倍压缩比 / 500 嵌套；路径穿越/绝对路径/越界链接/设备文件拒绝并阻断）。
-- 🟡 真实 ENOSPC 注入与 Guest 传输中断/取消故障注入未做（E09/E10）。
+- ✅ E09 空间不足分层诊断：真实 Guest fallocate 填满根盘（剩 179MB）→ 大文件写入前被 `INSUFFICIENT_GUEST_SPACE` 明确拒绝（失败步骤/exit 1、部署 FAILED、checks/endpoints SKIPPED、无临时文件/半成品、小文件保留、清理后 DELETED/domains 0）；上传存储 ENOSPC→507 与归档拒绝由单元覆盖。
+- ✅ E10 大包传输取消：5GiB 原生传输中（Guest 临时文件 69,959,680 字节）取消 → job/部署运行/阶段均 CANCELLED、Guest 暂存清理、原交付包 10 文件 SHA 完整；删除沙箱后同包/配方重试 92.7s SUCCEEDED（5×1GiB 文件级重传校验、4/4 检查 PASS）；UI 焦点卡“传输与部署：已取消”+“新建尝试重新执行”。
 
 ## T4 三种安装方式与执行器（M3）
 - ✅ Compose：交付集合相对目录传输+逐文件 SHA；多镜像 load；子目录 work_dir/--env-file/-p/离线 --pull never --no-build/架构核对；Guest 缺 Docker 时离线安装运行时；5GiB 三服务真实部署+应用读取 5GiB 资料库+独立源登录/写入/刷新/注销/验收 CONDITIONAL 报告（E11）。
@@ -51,11 +52,11 @@
 - 🟡 兼容性矩阵按交付集合维度汇总仍为旧单制品粒度（SUPPORT_MATRIX 限制）。
 
 ## T7 可靠性与安全（M5）
-- ✅ 编排幂等/非重试/恢复按持久状态/不重放；失败保留现场与修复提示；Worker 强停租约回收实测（E22）。
-- ✅ 生命周期 TTL 自动保护 + 显式续期 + 到期真实回收（E23）；容量拒绝与 4 Guest + 混合 5GiB 双大包实测（E24）。
+- ✅ 编排幂等/非重试/恢复按持久状态/不重放；失败保留现场与修复提示；Worker 强停租约回收实测（E22）；部署前取消/明确失败落 CANCELLED/FAILED 终态并清理暂存（ADR-017）。
+- ✅ 生命周期 TTL 自动保护 + 显式续期 + 到期真实回收（E23）；容量拒绝与 4 Guest + 混合 5GiB 双大包实测（E24）；停止/重置/删除/预览过期同步端点 `revoked`（ADR-018）。
 - ✅ 迁移历史副本升级/降级/再升级并保留旧 23 报告/92 任务；旧 API/旧页面保留。
-- ✅ **120 后端测试**、ruff、前端 typecheck/build 通过。
-- 🟡 故障注入（ENOSPC/传输取消）、节点离线转移、离线从零部署回滚、完整安全审计/依赖扫描未完成（E09/E10/E26/E30）。
+- ✅ **122 后端测试**、ruff、前端 typecheck/build 通过。
+- 🟡 节点离线转移、离线从零部署回滚、完整安全审计/依赖扫描仍未完成（E19/E26/E30）。
 
 ## T8 输入材料与文档（交付）
 - ✅ 样例与构建：`fixtures/v3/docker`（web/api/db + 登录/记录/资料库 SHA/附件/SSE/WS，nginx 256m+Upgrade）、`fixtures/v3/native`（install.sh+systemd+SQLite+资料库校验）、`fixtures/v3/docker-script`（自管 Docker）、`fixtures/v3/native-fail`（exit42/timeout/port-conflict/missing-config/slow-start）、客户样例报告、`scripts/v3/build_fixtures.py --with-large/--native-large`、`scripts/v3/browser_*.py`、`scripts/v3/acceptance_index.py`。

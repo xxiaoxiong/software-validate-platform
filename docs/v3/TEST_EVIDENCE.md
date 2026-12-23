@@ -7,11 +7,11 @@
 
 | 检查 | 命令（工作目录） | 结果 |
 |---|---|---|
-| 后端全量测试 | `cd backend && PYTHONPATH=. VVP_TEST_DATABASE_URL=<test pg> python -m pytest -q` | **120 passed**（基线 104；`tests/test_workbench_v3.py` 16 项：草稿乐观锁/跨项目、交付包冻结/修订/同 basename 不同目录/冲突/跨项目、归档穿越/链接/特殊文件拒绝、预检就绪/候选规则/阻断缺资产与架构不符/缺事实与镜像、一次确认幂等与并发锁、已发布配方复用不新建版本、手动无配方编排、独立源 Host 授权/撤销/成员角色移除拒绝、分层探测、工作台聚合、TTL 保护与显式续期、慢启动健康等待与观察窗口） |
+| 后端全量测试 | `cd backend && PYTHONPATH=. VVP_TEST_DATABASE_URL=<test pg> python -m pytest -q` | **122 passed**（基线 104；`tests/test_workbench_v3.py` 18 项：草稿乐观锁/跨项目、交付包冻结/修订/同 basename 不同目录/冲突/跨项目、归档穿越/链接/特殊文件拒绝、预检就绪/候选规则/阻断缺资产与架构不符/缺事实与镜像、一次确认幂等与并发锁、已发布配方复用不新建版本、手动无配方编排、独立源 Host 授权/撤销/成员角色移除拒绝、分层探测、工作台聚合、TTL 保护与显式续期、慢启动健康等待与观察窗口、上传存储 ENOSPC 映射 507、沙箱撤销同步端点状态） |
 | 后端 Lint | `python -m ruff check --config backend/pyproject.toml backend/app backend/tests scripts` | All checks passed |
 | 前端类型检查/构建 | `cd frontend && npm run typecheck && npm run build` | 通过，`dist` 正常产出 |
 | 迁移升级/降级/再升级 | 历史 `vvplocal` 库副本 `vvp_v3_upgrade`：`alembic upgrade head` → `downgrade -1` → `upgrade head` | 升级新增表/列、旧 23 份报告与 92 个任务保留；降级移除新增对象且旧数据不变；再升级成功；临时库已删除 |
-| 验收索引 | `python scripts/v3/acceptance_index.py` | PASS 21 / IN_PROGRESS 5 / BLOCKED 4，退出码 2（不隐藏未完成项） |
+| 验收索引 | `python scripts/v3/acceptance_index.py` | PASS 23 / IN_PROGRESS 3 / BLOCKED 4，退出码 2（不隐藏未完成项） |
 
 ## 2. 真实运行环境（隔离栈）
 
@@ -70,6 +70,13 @@
   - 混合大包：task #59（Docker 5GiB，bundle #13，recipe #11）与 task #60（原生 5GiB，bundle #19，recipe #20）两台 2c4g Guest 并存，峰值域 2，244s 均 SUCCEEDED、检查全部 PASS、端点 8080/8081 REACHABLE；Guest 占用 5.6G+1.3G 与 5.1G；Worker 峰值内存 4.14GB、宿主 D 盘剩余最低 179.7GB、存储 20.55GB；项目 2 任务 #34 保持可读；清理 active_remaining 0/domains 0。`r2_e24_mixed.json`、`r2_e24_mixed_metrics.jsonl`。
   - 说明：当前单 Worker 顺序执行编排作业，4/2 台 Guest 并存期间安装并非同时段并行；已如实记入 SUPPORT_MATRIX 限制。
 
+### 4.5 空间不足分层诊断与大包传输取消（E09/E10）
+- E09（task #72，bundle #19/recipe #20）：沙箱 #50 创建后立即在 Guest 内 `fallocate` 填充根盘至 100%（剩余 179MB / 29GB），5GiB 原生交付传输到 `data/library/part-001.bin`(1GiB) 时在写入前被 `publish_file` 的 Guest 剩余空间检查明确拒绝：失败步骤 `transfer-data/library/part-001.bin` FAILED / exit 1，stderr `INSUFFICIENT_GUEST_SPACE · Guest 文件系统空间不足或无法确认`；部署运行 `FAILED`、阶段 deploy FAILED / checks SKIPPED / endpoints SKIPPED；Guest 内无 `.vvp-transfer-*`、无 part-001 半成品，已传小文件保留，沙箱保持 RUNNING 供核对；随后删除沙箱 DELETED、domains=0。归档越界/链接/设备拒绝由单元覆盖，上传存储 ENOSPC 映射 507 `UPLOAD_STORAGE_FULL` 由新增单元覆盖。证据 `r3_e09_enospc.json`、`r3_e09_disk.log`、`r3_e09_workspace.json`。
+- E10（task #70，bundle #19/recipe #20）：控制面容器内单个 SSH 连接高频观察 Guest `.vvp-transfer-*`，当临时文件达到 69,959,680 字节时调用 `POST /jobs/{id}/cancel`；job 变 `CANCELLED`，部署运行 #40 `CANCELLED`，阶段 deploy/checks/endpoints 均 `CANCELLED` 并给出“新建尝试重新执行；当前验证环境保留供核对”提示；Guest `/opt/vvp-app` 仅剩已完成小文件（README/app/app.py/config/app.yaml，44K），无 `.vvp-transfer-*`、无 part-001 半成品；原交付包保持 published 且 10 文件 SHA-256 与本地 manifest 全部一致。
+  - 清理与重试：删除沙箱 #48（DELETED，domains 0）后用同一已发布交付包/配方新建 task #71，92.7s `SUCCEEDED`：5 个 1GiB 数据文件逐一文件级重传并校验、4/4 检查 PASS、8081 REACHABLE；删除沙箱 #49 后 domains 0。
+  - UI：task #70 工作区焦点卡显示“传输与部署：已取消”与“新建尝试重新执行”（`/validation/new?from=70`），时间线/徽标一致，无 pageerror；`r3_e10_cancel.json`、`r3_e10_workspace_after_cancel.json`、`r3_e10_ui.json`、`r3_e10_cancelled_workspace.png`。
+- E30 清理一致性：`_revoke_sessions`（停止/重置/删除）同步把关联 active 端点标记 `revoked`，预览过期回收时无其它 ACTIVE 会话同样标记；新增单元测试；历史遗留行保留但授权按实时条件拒绝。
+
 ## 5. 负向/修复记录（真实过程）
 
 | 现象 | 根因 | 处理与复验 |
@@ -89,13 +96,12 @@
 
 ## 6. 清理与残留
 
-- 全量 V3 沙箱均已 `DELETE` 并确认 `DELETED`（共 41 条沙箱记录，active=0）；`vvp-lab` `virsh list --all` 无遗留域；DB 校验 `active_preview=0`、`active_jobs=0`、`active_sandboxes=0`；`preview_sessions` 无 ACTIVE/REVOKING。
-- 历史 `endpoint` 记录中部分历史行 `access_state` 仍为 `active`（会话已全部失效，授权按沙箱状态拒绝；记录边界见 ACCEPTANCE E30）。
+- 全量 V3 沙箱均已 `DELETE` 并确认 `DELETED`（本轮新增 #48/#49/#50 等全部清理）；`vvp-lab` `virsh list --all` 无遗留域；DB 校验 `active_preview=0`、`active_jobs=0`、`active_sandboxes=0`；`preview_sessions` 无 ACTIVE/REVOKING。
+- 历史 endpoint 行（新增代码之前创建）部分仍保留 `access_state=active` 历史值（会话已失效，授权按沙箱状态/角色实时拒绝）；新停止/重置/删除/过期路径会同步标记为 `revoked` 并已有单元覆盖。
 - 隔离栈 `vvpv3` 保留在本机供检查（卷、截图、数据库与 `artifacts/v3/` 均 `.gitignore`）；历史库迁移临时库已删除；大包与测试制品留在本地忽略存储/artifacts 目录，不入 Git。
 
 ## 7. 未完成/无法在会话内完成的证据
 
-- E09：真实 Guest 磁盘写满（ENOSPC）分层诊断与清理；E10：Guest 大包传输中断/取消与暂存配额恢复（浏览器上传中断/续传已实测）。
 - E19：第二台物理电脑/另一网络环境远程访问与重签（本机第二浏览器上下文与分层探测已测）。
 - E25：3 位非研发真人用户试用与系统性 3 尺寸/125% 走查（无真人资源，BLOCKED）。
 - E26：干净环境离线从零部署与回滚完整演练（迁移升降级已验证）。
