@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     agent_create_timeout_seconds: float = 1800.0
     # Worker 周期回收（到期沙箱 + 清理失败/创建失败待清理），多 Worker 用 advisory lock 串行化。
     reap_interval_seconds: float = 300.0
+    node_reconcile_interval_seconds: int = 300
 
     # 密码策略
     min_password_length: int = 10

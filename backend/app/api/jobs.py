@@ -27,6 +27,7 @@ def job_to_dict(job: Job) -> dict[str, Any]:
         "id": job.id,
         "project_id": job.project_id,
         "type": job.type,
+        **({"source": "scheduled" if job.payload.get("scheduled") else "manual"} if job.type == "node.reconcile" else {}),
         "status": job.status,
         "stage": job.stage,
         "progress": job.progress,

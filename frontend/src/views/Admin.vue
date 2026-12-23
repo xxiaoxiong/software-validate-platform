@@ -93,6 +93,7 @@ const settingsGroups = [
     ['job_heartbeat_seconds', '任务心跳间隔', 'seconds'], ['job_log_max_bytes', '任务日志上限', 'bytes'],
     ['agent_timeout_seconds', 'Agent 请求超时', 'seconds'], ['agent_create_timeout_seconds', 'Guest 创建超时', 'seconds'],
     ['reap_interval_seconds', '过期资源巡检间隔', 'seconds'],
+    ['node_reconcile_interval_seconds', '节点对账间隔', 'seconds'],
   ] },
   { id: 'access', title: '登录与预览', fields: [
     ['access_token_ttl_seconds', '登录凭据有效期', 'seconds'], ['preview_token_ttl_seconds', '预览链接默认有效期', 'seconds'],

@@ -216,6 +216,7 @@ onBeforeUnmount(() => {
     <template v-if="jobId && detail">
       <section class="surface job-summary" aria-label="任务摘要">
         <div><span class="muted">任务类型</span><strong>{{ jobLabel(detail.type) }}</strong></div>
+        <div v-if="detail.source"><span class="muted">触发方式</span><strong>{{ detail.source === 'scheduled' ? '定期对账' : '手动对账' }}</strong></div>
         <div><span class="muted">状态</span><StatusBadge :status="detail.status" /></div>
         <div><span class="muted">阶段</span><strong>{{ jobStage(detail) }}</strong></div>
         <div><span class="muted">开始时间</span><strong>{{ formatTime(detail.started_at) }}</strong></div>

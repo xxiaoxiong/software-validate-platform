@@ -403,6 +403,7 @@ def platform_settings(user: CurrentUser) -> dict:
             "agent_timeout_seconds": settings.agent_timeout_seconds,
             "agent_create_timeout_seconds": settings.agent_create_timeout_seconds,
             "reap_interval_seconds": settings.reap_interval_seconds,
+            "node_reconcile_interval_seconds": settings.node_reconcile_interval_seconds,
         },
         "access": {
             "access_token_ttl_seconds": settings.access_token_ttl_seconds,

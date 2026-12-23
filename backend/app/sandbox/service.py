@@ -26,6 +26,7 @@ from app.models import (
     EnvironmentProfile,
     EnvironmentSnapshot,
     ExecutionNode,
+    Job,
     OSImage,
     PreviewSession,
     Project,
@@ -1590,6 +1591,7 @@ def delete_sandbox(sandbox_id: int) -> dict[str, Any]:
 
 def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
     """Host Agent 重启后对账：以 Agent 侧 libvirt 实际域列表为准，与数据库比对。"""
+    observed_since = utcnow()
     client = HostAgentClient(node)
     report = client.reconcile()
     actual = client.list_domains()
@@ -1614,8 +1616,19 @@ def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
             if str(name) and str(name) not in INTERNAL_DOMAIN_SANDBOX_IDS
         }) - db_names
     )
-    for sandbox in db_sandboxes:
-        if sandbox.domain_name in missing and sandbox.state in {"RUNNING", "STOPPED"}:
+    missing_candidates = [sandbox for sandbox in db_sandboxes
+                          if sandbox.domain_name in missing and sandbox.state in {"RUNNING", "STOPPED"}]
+    deferred = []
+    for sandbox in missing_candidates:
+        recent_action = session.scalar(select(Job.id).where(
+            Job.project_id == sandbox.project_id,
+            Job.type.in_(("sandbox.create", "sandbox.start", "sandbox.stop", "sandbox.reset", "sandbox.delete")),
+            Job.payload["sandbox_id"].as_integer() == sandbox.id,
+            or_(Job.status.in_(("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED")), Job.finished_at >= observed_since),
+        ).limit(1))
+        if recent_action or sandbox.updated_at >= observed_since:
+            deferred.append(sandbox.id)
+        else:
             sandbox.state = "ERROR"
             sandbox.cleanup_status = "PENDING"
             detail = dict(sandbox.detail or {})
@@ -1642,6 +1655,7 @@ def reconcile_node(session: Session, node: ExecutionNode) -> dict[str, Any]:
         "node_id": node.id,
         "orphans": orphans,
         "missing": missing,
+        "deferred_sandboxes": deferred,
         "pending_cleanup": pending_cleanup,
         "repaired_deleted": repaired,
         "agent_missing": report.get("missing") or [],

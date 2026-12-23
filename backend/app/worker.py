@@ -10,6 +10,7 @@ import traceback
 from app.config import get_settings
 from app.db import SessionLocal
 from app.errors import ApiError
+from app.jobs.node_reconcile import schedule_node_reconciliation
 from app.jobs.queue import (
     claim_next,
     finish,
@@ -21,9 +22,6 @@ from app.models import DeploymentRun, Job, WorkerHeartbeat, utcnow
 from app.observability import bind_job, clear_job, setup_logging
 
 logger = logging.getLogger("app.worker")
-
-# 固定 advisory lock key：同一时刻只允许一个 Worker 执行回收扫描。
-
 
 def touch_worker(worker_id: str, *, job_id: int | None = None, stage: str = "idle") -> None:
     """Worker 心跳落库（空闲也更新），/metrics 用它判断 Worker 是否存活。"""
@@ -225,6 +223,8 @@ def run_worker(worker_id: str | None = None, *, once: bool = False) -> None:
     last_recover = 0.0
     last_beat = 0.0
     last_reap = 0.0
+    last_reconcile = 0.0
+    reconcile_interval = settings.node_reconcile_interval_seconds
     logger.info("worker.started", extra={"worker_id": worker_id, "event": "worker_started"})
     try:
         while True:
@@ -244,6 +244,10 @@ def run_worker(worker_id: str | None = None, *, once: bool = False) -> None:
                         run_reaper_once(worker_id)
                     except Exception:
                         logger.error("worker.reap_error", exc_info=True, extra={"worker_id": worker_id})
+                if reconcile_interval > 0 and time.monotonic() - last_reconcile >= min(reconcile_interval, 30):
+                    last_reconcile = time.monotonic()
+                    with SessionLocal() as session:
+                        schedule_node_reconciliation(session, reconcile_interval)
                 with SessionLocal() as session:
                     job = claim_next(session, worker_id)
                 if job is None:
