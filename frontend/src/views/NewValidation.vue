@@ -24,7 +24,7 @@ function defaultDraft() {
     entrypoints: [],
     script_path: '', interpreter: 'bash', script_args: '', script_cwd: '', script_run_as: 'guest', script_timeout_seconds: 1800,
     commands: [], variables: {}, checks: null, service: '',
-    template_id: null, node_id: null, contract_version_id: null, ttl_hours: 12,
+    template_id: null, node_id: null, contract_version_id: null, recipe_id: null, ttl_hours: 12,
   }
 }
 
@@ -56,6 +56,8 @@ const versionName = ref('')
 const bundleName = ref('')
 const bundleError = ref('')
 const bundleSaving = ref(false)
+const recipesList = ref([])
+const recipeBusy = ref(false)
 const fileInput = ref(null)
 const folderInput = ref(null)
 const uploadQueue = ref([])
@@ -89,14 +91,15 @@ function newKey() {
 
 function inferKind(name) {
   const lower = (name || '').toLowerCase()
-  if (lower.endsWith(('.yml', '.yaml'))) return 'compose'
-  if (lower.endsWith(('.sh', '.bash', '.py'))) return 'script'
-  if (lower.endsWith('.deb')) return 'deb'
-  if (lower.endsWith('.rpm')) return 'rpm'
-  if (lower.endsWith(('.tar', '.tar.gz', '.tgz'))) {
+  const base = lower.split('/').pop() || ''
+  if (/^(docker-)?compose([.-][^/]*)?\.ya?ml$/.test(base)) return 'compose'
+  if (/\.(sh|bash|py)$/.test(lower)) return 'script'
+  if (/\.deb$/.test(lower)) return 'deb'
+  if (/\.rpm$/.test(lower)) return 'rpm'
+  if (/\.(tar|tar\.gz|tgz)$/.test(lower)) {
     return /(^|\/)(image|images|docker|imgs)(\/|$)|docker|image|save/i.test(lower) ? 'docker-archive' : 'tar'
   }
-  if (lower.endsWith('.json')) return 'config'
+  if (/\.(yml|yaml|json|conf|cfg|ini|properties|css|js|html|md|txt)$/.test(lower)) return 'config'
   return 'binary'
 }
 
@@ -106,10 +109,11 @@ function inferRole(kind, name) {
   if (kind === 'compose') return 'compose'
   if (kind === 'script') return 'script'
   if (kind === 'deb' || kind === 'rpm') return 'package'
+  if (/(^|\/)\.env(\.|$)/.test(lower) || lower.endsWith('.env')) return 'env'
+  if (/\.(md|txt|pdf)$/.test(lower)) return 'docs'
+  if (/(^|\/)data(\/|$)/.test(lower)) return 'data'
   if (kind === 'config') return 'config'
   if (kind === 'binary') return 'binary'
-  if (lower.endsWith(('.md', '.txt', '.pdf'))) return 'docs'
-  if (lower.includes('.env')) return 'env'
   return 'other'
 }
 
@@ -237,8 +241,25 @@ async function loadBundles() {
   } catch { /* 列表加载失败不阻塞草稿 */ }
 }
 
+async function loadRecipes(versionId) {
+  recipesList.value = []
+  if (!versionId) return
+  recipeBusy.value = true
+  try {
+    const rows = await api.recipes(props.projectId, versionId)
+    recipesList.value = Array.isArray(rows) ? rows : (rows.items || [])
+    if (draft.value.recipe_id && !recipesList.value.some(row => row.id === draft.value.recipe_id)) {
+      recipesList.value = [...recipesList.value, { id: draft.value.recipe_id, name: `已选方案 #${draft.value.recipe_id}`, version: '', mode: '', spec: {} }]
+    }
+  } catch {
+    recipesList.value = []
+  } finally {
+    recipeBusy.value = false
+  }
+}
+
 async function loadBundleDetail(bundleId) {
-  if (!bundleId) { bundleDetail.value = null; return }
+  if (!bundleId) { bundleDetail.value = null; recipesList.value = []; return }
   bundleLoading.value = true
   bundleError.value = ''
   try {
@@ -246,12 +267,43 @@ async function loadBundleDetail(bundleId) {
     if (draft.value.bundle_id !== bundleId) draft.value.bundle_id = bundleId
     if (bundleDetail.value.product_name && !productName.value) productName.value = bundleDetail.value.product_name
     if (bundleDetail.value.version_name && !versionName.value) versionName.value = bundleDetail.value.version_name
+    await loadRecipes(bundleDetail.value.product_version_id)
   } catch (failure) {
     bundleError.value = failure.message
     bundleDetail.value = null
   } finally {
     bundleLoading.value = false
   }
+}
+
+function applyRecipeDefaults() {
+  const recipe = recipesList.value.find(row => row.id === draft.value.recipe_id)
+  if (!recipe) return
+  const spec = recipe.spec || {}
+  if (recipe.mode === 'docker') {
+    draft.value.deploy_mode = 'docker_compose'
+    const composeName = spec.compose_file || ''
+    const hint = bundleHints.value.compose.find(row => !composeName || row.logical_path.endsWith(composeName))
+    if (hint) draft.value.compose_file = hint.logical_path
+  } else if (recipe.mode === 'native') {
+    draft.value.deploy_mode = spec.install_strategy === 'script' ? 'script' : 'commands'
+    if (!draft.value.service && spec.service) draft.value.service = spec.service
+  }
+  if (!draft.value.entrypoints.length) {
+    const ports = []
+    for (const check of spec.checks || []) {
+      if (check.type === 'port' && check.port && !ports.includes(Number(check.port))) ports.push(Number(check.port))
+      if (check.type === 'http' && check.url) {
+        try {
+          const parsed = new URL(check.url)
+          const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80))
+          if (port && !ports.includes(port)) ports.push(port)
+        } catch { /* 忽略无法解析的历史 URL */ }
+      }
+    }
+    for (const port of ports) addEntrypoint({ name: `应用 ${port}`, port, protocol: 'http', path: '/' })
+  }
+  preflight.value = null
 }
 
 function fillDefaultsFromDraft() {
@@ -284,6 +336,7 @@ async function init() {
       initial.deploy_mode = binding.deploy_mode || ''
       initial.entrypoints = (binding.endpoints || []).map(ep => ({ name: ep.name, port: ep.port, protocol: ep.protocol || 'http', path: ep.path || '/' }))
       initial.template_id = binding.template_id || null
+      initial.recipe_id = binding.recipe_id || null
       if (binding.deploy_mode === 'docker_compose' && binding.recipe_id) {
         try {
           const recipe = await api.recipe(props.projectId, binding.recipe_id)
@@ -830,6 +883,19 @@ onMounted(init)
           </button>
         </div>
         <p v-if="preflight?.deploy?.suggested_mode && !draft.deploy_mode" class="muted small">根据交付文件建议：{{ MODE_LABELS[preflight.deploy.suggested_mode] || preflight.deploy.suggested_mode }}</p>
+        <div v-if="recipesList.length || draft.recipe_id" class="field recipe-pick">
+          <label for="nv-recipe">复用已发布部署方案（可选）</label>
+          <div class="row">
+            <select id="nv-recipe" v-model="draft.recipe_id" @change="applyRecipeDefaults">
+              <option :value="null">不套用已有方案（按下方选择自动生成）</option>
+              <option v-for="recipe in recipesList" :key="recipe.id" :value="recipe.id">
+                #{{ recipe.id }} {{ recipe.name }}<template v-if="recipe.version"> v{{ recipe.version }}</template> · {{ recipe.mode }}/{{ recipe.spec?.install_strategy || '—' }}
+              </option>
+            </select>
+            <span v-if="recipeBusy" class="muted small">读取方案…</span>
+          </div>
+          <p class="muted small">已发布方案将原样重放（固定步骤与自动检查），确认时不会重新生成配方；历史发布版本永久保留。</p>
+        </div>
 
         <div v-if="draft.deploy_mode === 'docker_compose'" class="mode-form">
           <div class="form-grid">

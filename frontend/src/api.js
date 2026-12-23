@@ -321,6 +321,7 @@ export const api = {
   deleteSandbox: (projectId, id) => del(`/projects/${projectId}/sandboxes/${id}`),
   startSandbox: (projectId, id) => post(`/projects/${projectId}/sandboxes/${id}/start`),
   stopSandbox: (projectId, id) => post(`/projects/${projectId}/sandboxes/${id}/stop`),
+  extendSandbox: (projectId, id, body) => post(`/projects/${projectId}/sandboxes/${id}/extend`, body),
   resetSandbox: (projectId, id) => post(`/projects/${projectId}/sandboxes/${id}/reset`),
   revokeSandboxEgress: (projectId, id) => request(`/projects/${projectId}/sandboxes/${id}/egress/revoke`, {
     method: 'POST', timeoutMs: 85000,

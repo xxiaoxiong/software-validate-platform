@@ -228,6 +228,21 @@ function schedulePoll() {
   }, 2500)
 }
 
+async function extendSandbox() {
+  if (!sandbox.value || actionBusy.value) return
+  actionBusy.value = 'extend'
+  actionError.value = ''
+  try {
+    const updated = await api.extendSandbox(props.projectId, sandbox.value.id, { ttl_hours: 12 })
+    actionNotice.value = `已延长环境有效期至 ${formatTime(updated.expires_at)}（+12 小时，需工程师权限）。`
+    await refreshWorkspace({ silent: true })
+  } catch (failure) {
+    actionError.value = failure.message
+  } finally {
+    actionBusy.value = ''
+  }
+}
+
 async function resumeOrchestration() {
   if (actionBusy.value) return
   if (!isEngineer.value) return
@@ -666,6 +681,10 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(pollTimer) })
               <div><dt>部署结果</dt><dd>{{ deployment ? `${DEPLOY_STATES[deployment.state] || deployment.state}（运行 #${deployment.id}）` : manualWaiting ? '等待手工安装' : '尚未部署' }}</dd></div>
               <div><dt>业务验收</dt><dd>{{ deployment?.acceptance_signed_at ? '已签验 ' + formatTime(deployment.acceptance_signed_at) : manualWaiting ? '手工记录不直接签正式' : deployment?.state === 'SUCCEEDED' ? '待业务验收' : '—' }}</dd></div>
             </dl>
+            <div class="row wrap">
+              <button v-if="sandboxRunning && isEngineer" type="button" :disabled="actionBusy === 'extend'" @click="extendSandbox">{{ actionBusy === 'extend' ? '正在续期…' : '延长环境有效期 12 小时' }}</button>
+              <span v-if="sandbox?.expires_at" class="muted small">环境到期时间：{{ formatTime(sandbox.expires_at) }}（活动部署/未签验期间自动保护，不静默回收）</span>
+            </div>
             <p class="muted small">诊断模式或 TCG 结果不能签发正式范围内通过结论。</p>
           </article>
           <article class="info-card">
