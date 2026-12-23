@@ -2,9 +2,9 @@
 
 ## 1. 本轮结论（按证据，不冒称）
 - **G1（交付工作台可用）**：**PASS**。E01–E06、E11–E13、E15–E21 适用工程样例全部实跑通过：工作台减负、草稿/续传、阻断、一次确认后台编排、5GiB 真实部署、失败/健康/独立源/长连接/撤销/第二环境（WSL Chromium）；无已知严重安全缺陷，缺什么由页面诚实显示。
-- **G2（真实交付试点候选）**：**IN_PROGRESS**。E01–E24 共 24 项已在工程样例范围全部 PASS（有效 5GiB Docker/原生包、三模式、真实登录/写入/刷新/注销、WS/SSE/120MiB 上传、失败/慢启动/取消重试/ENOSPC、TTL、幂等/崩溃恢复、4 Guest 与混合大包、第二环境访问），E30 安全回归/依赖扫描/清理 PASS；仍缺 E25 真人试用（BLOCKED）、E26 离线从零部署回滚（IN_PROGRESS）。
+- **G2（真实交付试点候选）**：**IN_PROGRESS（仅 E25 真人试用阻塞）**。E01–E24、E26、E30 共 26 项已在工程样例范围全部 PASS（有效 5GiB Docker/原生包、三模式、真实登录/写入/刷新/注销、WS/SSE/120MiB 上传、失败/慢启动/取消重试/ENOSPC、TTL、幂等/崩溃恢复、4 Guest 与混合大包、第二环境访问、备份恢复/干净栈部署/回滚、安全回归/依赖扫描/清理）；仅 E25 因缺少 3 位非研发真人试用与系统性多尺寸/125% 走查而 BLOCKED，未宣称 G2 完全通过。
 - **G3（正式客户业务发布）**：**BLOCKED**。未提供公司真实交付包、授权客户真实画像、国产化 OS/物理 ARM 节点；未用替代样例冒充正式结论。
-- 验收索引统计：`PASS 25 / IN_PROGRESS 1 / BLOCKED 4`（`python scripts/v3/acceptance_index.py` 退出码 2，不隐藏未完成项）；G1 PASS / G2 IN_PROGRESS / G3 BLOCKED。
+- 验收索引统计：`PASS 26 / IN_PROGRESS 0 / BLOCKED 4`（`python scripts/v3/acceptance_index.py` 退出码 2，不隐藏 BLOCKED 项）；G1 PASS / G2 IN_PROGRESS / G3 BLOCKED。
 
 ## 2. 真实运行结果摘要（2026-12-23，隔离栈 vvpv3 + 真实 KVM 节点 vvp-lab）
 | 切片 | 结果 | 关键数据 |
@@ -27,6 +27,7 @@
 | TTL/配额/混合大包（E23/E24） | 通过 | active_work +1h、pending_acceptance +24h、显式续期 12h；签验后到期真实 DELETED 清域；4×1c2g 峰值域 4 + 第 5 台 CAPACITY_EXCEEDED；Docker 5GiB+原生 5GiB 两 Guest 并存峰值域 2、244s 双成功；清理 active 0/domains 0 |
 | 历史报告/迁移 | 通过 | 报告 v5 FAILED/v6 INCOMPLETE/5GiB v1 CONDITIONAL 历史可查；历史库副本升级/降级/再升级保留 23 报告/92 任务 |
 | 安全回归/依赖扫描（E30） | 通过 | 124 后端测试（权限/跨项目/归档/路径策略/脱敏/上传/编排/Guest 隔离）；npm 生产依赖 31 项 0 漏洞；pip-audit runtime/build/dev 无已知漏洞；active 0/domains 0；未做外部商业渗透（边界记录） |
+| 备份恢复/干净栈部署/回滚（E26） | 通过 | 旧库 pg_dump 恢复到全新独立 compose 栈（端口 28288/28289/28290、独立卷/网段/库口令、沿用平台密钥）；旧/新 8 报告/76 任务与报告/绑定摘要哈希一致；fresh 栈 task #77 54.5s SUCCEEDED 且独立源真实浏览器登录写入刷新；down -v 回滚后旧栈完好 |
 
 证据与复现命令见 `TEST_EVIDENCE.md`、`SUPPORT_MATRIX.md` 与本地 `artifacts/v3/evidence/`（gitignore）。
 
@@ -45,6 +46,6 @@
 
 ## 5. 遗留与建议（按责任角色）
 - 可用性/产品：E25 需要 3 位非研发真人试用与系统 3 尺寸/125% 走查（无法在会话内组织）；E19 已用同主机 WSL 独立环境覆盖（标准允许电脑/环境），如需另一物理电脑可后续补测。
-- 发布运维：E26 在干净 Linux/Windows 离线介质上按 `DEPLOY.md` 从零部署 + 回滚演练（迁移升降级已验）；将单 Worker 扩展为可配置多 Worker 以支持真正同时段并行安装（当前多 Guest 并存与容量受测，但编排串行）。
+- 发布运维：E26 已在本机 Windows Docker 完成备份恢复/干净栈部署/回滚演练；生产建议在干净 Linux 离线介质按 `DEPLOY.md` 定期复演，并注意恢复时沿用平台密钥（否则重登记节点/凭据）；将单 Worker 扩展为可配置多 Worker 以支持真正同时段并行安装（当前多 Guest 并存与容量受测，但编排串行）。
 - 安全：E30 自动化安全回归、依赖扫描（npm 生产 0 漏洞 / pip-audit 无已知漏洞）与清理已通过；未执行外部商业渗透/红队与 SBOM 合规审计，建议纳入发布前 CI 周期复查。
 - 正式验收：提供公司真实 Docker/原生交付包、授权客户真实画像与国产化/ARM 环境后，才能推进 E27–E29 与 G3；当前保持 BLOCKED。

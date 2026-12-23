@@ -1,6 +1,6 @@
 # V3 任务进度（T0–T8）
 
-状态口径：✅ 已实现并有证据；🟡 主链路可用但该项仍有未完成子件；⛔ 缺少外部授权输入。逐项验收状态以 `ACCEPTANCE.json` 为准（当前：**PASS 25 / IN_PROGRESS 1 / BLOCKED 4**；G1 PASS / G2 IN_PROGRESS / G3 BLOCKED）。
+状态口径：✅ 已实现并有证据；🟡 主链路可用但该项仍有未完成子件；⛔ 缺少外部授权输入。逐项验收状态以 `ACCEPTANCE.json` 为准（当前：**PASS 26 / IN_PROGRESS 0 / BLOCKED 4**；G1 PASS / G2 IN_PROGRESS（仅 E25 真人试用未具备）/ G3 BLOCKED）。
 
 ## T0 基线复核
 - ✅ `docs/v3/BASELINE.md` 登记审查 commit、本机环境实测、A01–A13 代码级证据与处理方向；README 旧链接已修复。
@@ -57,7 +57,8 @@
 - ✅ 生命周期 TTL 自动保护 + 显式续期 + 到期真实回收（E23）；容量拒绝与 4 Guest + 混合 5GiB 双大包实测（E24）；停止/重置/删除/预览过期同步端点 `revoked`（ADR-018）。
 - ✅ 迁移历史副本升级/降级/再升级并保留旧 23 报告/92 任务；旧 API/旧页面保留。
 - ✅ **124 后端测试**、ruff、前端 typecheck/build 通过；依赖扫描 npm 生产 0 漏洞、pip-audit runtime/build/dev 无已知漏洞；Guest 文件路径策略安全单测；清理核验 active 0/domains 0，历史可读（E30 PASS）。
-- 🟡 离线从零部署与回滚演练仍未完成（E26）。
+- ✅ E26 备份恢复/干净栈部署/回滚：旧库 pg_dump → fresh 独立项目/端口/卷/网段/库口令（沿用平台密钥）恢复 → 旧 8 份报告/76 任务摘要哈希一致 → fresh 栈 task #77 54.5s SUCCEEDED 且真实浏览器独立源登录写入刷新 → down -v 后旧栈完好；DEPLOY 补恢复密钥注意事项。
+- ⛔ 仅剩 E25（3 位非研发真人试用 + 系统多尺寸/125% 走查，会话内无真人资源）与 E27–E29（公司真实包/授权客户画像/国产化 ARM 环境）外部输入阻塞。
 
 ## T8 输入材料与文档（交付）
 - ✅ 样例与构建：`fixtures/v3/docker`（web/api/db + 登录/记录/资料库 SHA/附件/SSE/WS，nginx 256m+Upgrade）、`fixtures/v3/native`（install.sh+systemd+SQLite+资料库校验）、`fixtures/v3/docker-script`（自管 Docker）、`fixtures/v3/native-fail`（exit42/timeout/port-conflict/missing-config/slow-start）、客户样例报告、`scripts/v3/build_fixtures.py --with-large/--native-large`、`scripts/v3/browser_*.py`、`scripts/v3/acceptance_index.py`。

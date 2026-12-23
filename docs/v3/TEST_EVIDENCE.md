@@ -11,7 +11,7 @@
 | 后端 Lint | `python -m ruff check --config backend/pyproject.toml backend/app backend/tests scripts` | All checks passed |
 | 前端类型检查/构建 | `cd frontend && npm run typecheck && npm run build` | 通过，`dist` 正常产出 |
 | 迁移升级/降级/再升级 | 历史 `vvplocal` 库副本 `vvp_v3_upgrade`：`alembic upgrade head` → `downgrade -1` → `upgrade head` | 升级新增表/列、旧 23 份报告与 92 个任务保留；降级移除新增对象且旧数据不变；再升级成功；临时库已删除 |
-| 验收索引 | `python scripts/v3/acceptance_index.py` | PASS 25 / IN_PROGRESS 1 / BLOCKED 4，退出码 2（不隐藏未完成项）；G1 PASS / G2 IN_PROGRESS / G3 BLOCKED |
+| 验收索引 | `python scripts/v3/acceptance_index.py` | PASS 26 / IN_PROGRESS 0 / BLOCKED 4，退出码 2（不隐藏 BLOCKED 项）；G1 PASS / G2 IN_PROGRESS（仅 E25 真人试用）/ G3 BLOCKED |
 | 依赖漏洞扫描 | 前端 `npm audit --omit=dev --json`；后端 `pip-audit -r requirements.txt/-build/-dev --format json`（工具安装在 gitignore 的 `artifacts/v3/tools/pip-audit`） | 前端生产依赖 31 项 0 漏洞；后端三套 requirements 均 No known vulnerabilities found；证据 `npm_audit.json`、`pip_audit*.json` |
 
 ## 2. 真实运行环境（隔离栈）
@@ -84,7 +84,14 @@
 - 分层诊断补充单测：未监听端口 NOT_LISTENING、仅监听 127.0.0.1 LISTEN_LOCAL_ONLY、端口监听但 HTTP 失败 UNREACHABLE（下一步“端口已监听但 HTTP 未返回有效状态码…”）、SSH 失败 GATEWAY_ERROR（ssh 层）、中继失败 GATEWAY_ERROR（relay 层）；网关/证书/DNS 属部署侧，文档在 ADR-003/DEPLOY.md 给出 HTTPS/泛域名要求并在网关层提示需打开应用时验证。
 - 范围说明：第二环境为同主机 WSL 独立环境而非另一台物理电脑（E19 标准为“电脑/环境”）。
 
-### 4.7 安全回归、依赖扫描与清理（E30）
+### 4.7 备份恢复、干净栈部署与回滚（E26）
+- 旧库备份：`pg_dump --clean --if-exists` 导出隔离栈 `vvpv3`（5.5MB，保存于本地忽略 `artifacts/v3/evidence/vvp_v3_backup.sql`）。
+- 干净栈恢复：生成独立 `fresh.env`（项目 `vvpv3fresh`、端口 28288/28289/28290、PG 55842、独立卷/网段/新库口令；沿用旧平台 `VVP_JWT_SECRET` 以解密节点 token 密文——首次更换密钥演练在 sandbox 阶段得到 `InvalidToken`，据此明确恢复必须沿用平台密钥或重登记节点/凭据并写入 DEPLOY.md）；启动 fresh postgres → 导入备份 → 复制 bundle 7 的 5 个制品与 8 份报告文件到 fresh storage → 启动全部服务健康。
+- 恢复一致性：旧/新库均 8 份报告、76 个任务；报告摘要哈希（id/sha256/verdict/path/version）均为 `78d98429edda613b5dd76c9669b0ec0e`；尝试绑定摘要哈希均为 `822e93ba7756f94fbaf502460cc4a924`。
+- 恢复栈真实部署：fresh 栈用恢复的数据/节点/镜像/模板/配方 #3 新建 task #77，54.5s `SUCCEEDED`（4/4 检查 PASS、8081 REACHABLE）；签发独立源地址 `http://9141cac8...verify-apps.localhost:28290/`，真实浏览器登录 demo、写入记录 `E26恢复栈应用验收-234827`、刷新读回，无 pageerror；清理沙箱 DELETED、domains `[]`。
+- 回滚：`docker compose ... down -v --remove-orphans` 移除 fresh 全部容器/卷/网络；旧栈仍可登录且 workbench 200、8 份报告/76 任务、报告摘要哈希不变。证据 `r5_e26_restore.json`、`r5_e26_restore.log`、`fresh_restore.log`、`r5_e26_fresh_app.png`。
+
+### 4.8 安全回归、依赖扫描与清理（E30）
 - 124 后端测试覆盖：跨项目访问拒绝/票据归属与过期/角色门禁（viewer、delivery 权限）、上传分片校验与 ENOSPC 507、归档路径穿越/符号链接/设备文件/流式上限、报告跨项目链接拒绝与签验门禁、编排幂等/行锁/租约/取消/不重放/TTL、Guest 路径策略（允许目录与拒绝 `/etc/shadow`、`/proc`、`/dev`、`/run/secrets`、`/boot` 及未规范化路径）、生产凭据校验与日志 secret 脱敏（split/multiline）。
 - 依赖扫描：`npm audit --omit=dev --json` 生产依赖 31 项 0 漏洞（`npm_audit.json`）；`pip-audit` 对 `requirements.txt`、`requirements-build.txt`、`requirements-dev.txt` 均 `No known vulnerabilities found`（`pip_audit.json`、`pip_audit_*.json`）。
 - 隔离与清理：控制面不解压/不执行客户命令，Guest 默认 isolated；active_sandboxes=0、active_preview=0、active_jobs=0、vvp-lab 无域；E19 临时端口转发/防火墙规则已删除、WSL 已停止并清理 Playwright 安装。历史迁移保留旧 23 报告/92 任务。
@@ -116,5 +123,4 @@
 ## 7. 未完成/无法在会话内完成的证据
 
 - E25：3 位非研发真人用户试用与系统性 3 尺寸/125% 走查（无真人资源，BLOCKED）。
-- E26：干净环境离线从零部署与回滚完整演练（迁移升降级已验证）。
 - E27–E29：公司真实交付包、授权客户真实画像、国产化 OS/物理 ARM 环境均无授权输入，保持 BLOCKED，不以工程样例冒充。

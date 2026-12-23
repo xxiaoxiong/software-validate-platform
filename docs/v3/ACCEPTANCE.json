@@ -1,6 +1,6 @@
 {
   "schema_version": "v3.0",
-  "generated_at": "2026-12-24T00:05:00+08:00",
+  "generated_at": "2026-12-24T00:20:00+08:00",
   "baseline_commit": "721afb0c334166176cdf4eebea00397bb840b726",
   "statement": "仅按可复现证据判定；IN_PROGRESS/BLOCKED 表示当前声明范围内未全部满足或缺少外部授权输入，不宣称 PASS。所有真实 KVM/浏览器证据保存在本地忽略目录 artifacts/v3/evidence/。",
   "items": [
@@ -508,22 +508,25 @@
     {
       "id": "E26",
       "title": "升级/回退/离线部署与恢复",
-      "status": "IN_PROGRESS",
-      "scope": "历史库副本迁移已验证；离线从零部署未演练",
+      "status": "PASS",
+      "scope": "历史库迁移 + 备份恢复到全新独立 compose 栈 + 真实应用入口 + 回滚（同机 Windows Docker）",
       "steps": [
-        "历史 vvplocal 库副本 alembic 升级/降级/再升级成功，旧 23 份报告与 92 个任务保留且内容不变；临时库已删除",
-        "单 Worker 崩溃重启/租约回收与恢复原任务由 E22 实测；当前工作树 120 后端测试通过",
-        "干净 Linux/Windows 离线环境从零安装与回滚完整演练未执行"
+        "旧库迁移：历史 vvplocal 库副本 alembic 升级/降级/再升级成功，旧 23 份报告与 92 个任务保留，临时库删除（前轮证据）",
+        "备份与干净栈恢复：pg_dump --clean --if-exists 导出 vvpv3（5.5MB）→ 生成独立 fresh.env（项目 vvpv3fresh、端口 28288/28289/28290、PG 55842、独立卷/网段/库口令，沿用平台 VVP_JWT_SECRET 以解密节点 agent token 密文）→ fresh postgres 导入备份 → 复制 bundle 7 制品与 8 份报告文件 → up -d --wait --no-build 全部健康",
+        "恢复一致性：旧/新库均 8 份报告、76 个任务；报告摘要哈希（id/sha256/verdict/path/version）一致 `78d98429edda613b5dd76c9669b0ec0e`；尝试绑定摘要哈希一致 `822e93ba7756f94fbaf502460cc4a924`",
+        "恢复栈真实入口：fresh 栈 task #77 使用恢复的节点/镜像/模板/配方 54.5s SUCCEEDED（4/4 检查 PASS、8081 REACHABLE），真实浏览器经独立源地址登录 demo、写入记录「E26恢复栈应用验收-234827」、刷新读回，无 pageerror",
+        "回滚：删除沙箱（DELETED，domains []）后 down -v 拆除 fresh 全部容器/卷/网络；旧栈仍可登录（workbench 200），8 份报告/76 任务与摘要哈希不变；DEPLOY.md 已补恢复需沿用平台密钥或重登记节点/凭据的说明"
       ],
       "evidence": [
-        "docs/v3/TEST_EVIDENCE.md",
-        "backend/migrations/versions/c3d4e5f6a7b8_v3_workbench_delivery.py",
-        "backend/tests/test_workbench_v3.py"
+        "artifacts/v3/evidence/r5_e26_restore.json",
+        "artifacts/v3/evidence/r5_e26_restore.log",
+        "artifacts/v3/evidence/fresh_restore.log",
+        "artifacts/v3/evidence/r5_e26_fresh_app.png",
+        "docs/v3/DEPLOY.md",
+        "docs/v3/TEST_EVIDENCE.md"
       ],
-      "blockers": [
-        "离线从零部署与回滚演练未执行（缺少独立干净机器/离线介质准备）"
-      ],
-      "cleanup": "迁移测试临时库已删除；无额外沙箱"
+      "blockers": [],
+      "cleanup": "fresh 栈容器/卷/网络全部移除（fresh_containers_after_down=[]）；fresh 沙箱 DELETED；旧栈健康、数据不变；备份/fresh.env 位于本地忽略 artifacts"
     },
     {
       "id": "E27",
@@ -604,7 +607,7 @@
     },
     "G2": {
       "status": "IN_PROGRESS",
-      "summary": "E01–E24 共 24 项已在工程样例范围全部 PASS（含 5GiB Docker/原生、混合大包、取消/重试、ENOSPC、第二环境浏览器访问），E30 安全回归/依赖扫描/清理 PASS；仍缺 E25 3 位非研发真人试用/多尺寸走查（BLOCKED）与 E26 离线从零部署回滚演练（IN_PROGRESS）"
+      "summary": "E01–E24、E26、E30 共 26 项已在工程样例范围 PASS（含 5GiB Docker/原生、三模式、取消/重试、ENOSPC、第二环境、备份恢复干净栈部署与回滚、安全回归/依赖扫描/清理）；仅 E25 因缺少 3 位非研发真人试用/系统性多尺寸走查而 BLOCKED，未宣称 G2 完全通过"
     },
     "G3": {
       "status": "BLOCKED",

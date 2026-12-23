@@ -50,10 +50,11 @@ docker compose --env-file artifacts/v3/stack.env -f docker-compose.yml -f infra/
 ```
 `artifacts/v3/stack.env` 含本地随机密钥且被 `.gitignore` 忽略，不提交。该栈绑定既有 `vvp-lab` 节点（`tcp://vvp-lab:22200`，`relay_host=vvp-lab`）与本地已下载的 jammy 镜像。用户工作台：`http://127.0.0.1:18288/`，应用访问题 8090（`*.verify-apps.localhost`）。
 
-## 7. 升级、回退与备份
+## 7. 升级、回退、备份与恢复
 - 升级：备份数据库与存储卷 → `alembic upgrade head`（或重新 `up -d` 让 `migrate` 服务执行）→ 核对旧任务/报告仍可读。
 - 回退：`alembic downgrade e1b72af937c4` 仅删除 V3 新增表/列，不修改旧表数据（已在历史数据库副本验证：23 份报告/92 个旧任务保留）。
-- 备份：PostgreSQL + `vvp-storage` 卷（包含上传制品、Guest 文件、报告归档）。
+- 备份：PostgreSQL（如 `pg_dump --clean --if-exists`）+ `vvp-storage` 卷（上传制品、Guest 文件、报告归档）+ **平台密钥与 `.env`**。节点 `agent_token` 与项目凭据以平台密钥（`VVP_JWT_SECRET` 等）派生的 Fernet 密文存库；恢复时必须沿用同一平台密钥，或恢复后重新登记节点/凭据。
+- 干净环境恢复演练（已实测，E26）：新建独立 compose 项目/端口/卷/网段/数据库口令 env → 启动 postgres → 导入 `pg_dump` → 复制所需 `vvp-storage` 文件 → `up -d --wait --no-build`（`migrate` 见已到 head 跳过）→ 核对旧报告/尝试绑定摘要一致 → 新建部署并打开真实应用入口 → `down -v` 回滚；回滚后旧栈继续可用且报告/任务摘要不变。
 
 ## 8. 容量与资源
 - 单 Guest 模板需覆盖交付包上传传输 + 镜像展开 + 容器层 + 应用数据/日志与余量；界面在就绪检查给出估算（非固定倍率），实际以 Guest 内磁盘检查/ENOSPC 为准。
