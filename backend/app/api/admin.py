@@ -1,6 +1,7 @@
 """系统管理、执行节点、审计、资源、预览授权与兼容性矩阵。"""
 from __future__ import annotations
 
+import re
 import secrets
 from typing import Any
 
@@ -436,10 +437,25 @@ def trigger_reap(user: CurrentUser, session: DbSession, project_id: int | None =
 
 
 @router.get("/preview/authorize")
-def preview_authorize(session: DbSession, x_preview_token: str = Header(default="")) -> Response:
-    """Nginx auth_request 子请求：校验预览令牌并返回上游 relay 地址。"""
+def preview_authorize(session: DbSession, x_preview_token: str = Header(default=""), host: str = Header(default="")) -> Response:
+    """Nginx auth_request 子请求：校验预览令牌并返回上游 relay 地址。
+
+    - 路径模式（/p/<token>/）：X-Preview-Token 为路径令牌；
+    - 独立站点域模式（<label>.<app_access_domain>）：Host 首标签为令牌，且 Host 必须与签发记录一致。
+    """
     settings = get_settings()
-    preview = session.scalar(select(PreviewSession).where(PreviewSession.token_hash == token_hash(x_preview_token)))
+    if x_preview_token:
+        preview = session.scalar(select(PreviewSession).where(PreviewSession.token_hash == token_hash(x_preview_token)))
+        if preview is not None and preview.access_mode != "path":
+            preview = None
+    else:
+        host_value = host.strip().lower().rstrip(".")
+        label = host_value.split(":", 1)[0].split(".", 1)[0] if host_value else ""
+        preview = None
+        if label and re.fullmatch(r"[a-f0-9]{16,64}", label):
+            candidate = session.scalar(select(PreviewSession).where(PreviewSession.token_hash == token_hash(label)))
+            if candidate is not None and candidate.access_mode == "origin" and candidate.app_host.lower() == host_value:
+                preview = candidate
     if preview is None or preview.state != "ACTIVE":
         raise ApiError("PREVIEW_DENIED", "预览链接无效或已撤销", status_code=403)
     if preview.expires_at and preview.expires_at < utcnow():
@@ -449,13 +465,14 @@ def preview_authorize(session: DbSession, x_preview_token: str = Header(default=
         raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，预览已关闭", status_code=403)
     preview.last_access_at = utcnow()
     session.commit()
-    host = (sandbox.gateway_config or {}).get("preview_host") or settings.preview_backend_host
-    upstream = f"{host}:{preview.relay_port}"
+    host_address = (sandbox.gateway_config or {}).get("preview_host") or settings.preview_backend_host
+    upstream = f"{host_address}:{preview.relay_port}"
     return Response(
         status_code=200,
         headers={
             "X-Preview-Upstream": upstream,
             "X-Preview-Sandbox": str(preview.sandbox_id),
+            "X-Preview-Mode": preview.access_mode or "path",
         },
     )
 

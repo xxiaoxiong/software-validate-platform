@@ -450,17 +450,10 @@ def list_sandboxes(
     return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
-@router.post("/projects/{project_id}/sandboxes", status_code=202)
-def create_sandbox_endpoint(
-    project_id: int, payload: SandboxCreate, user: CurrentUser, session: DbSession
-) -> dict[str, Any]:
-    ensure_project_access(session, user, project_id, "engineer")
-    attempt = lock_attempt(session, project_id, payload.validation_attempt_id, parent=("plan_id", payload.plan_id))
-    if attempt and attempt.sandbox_id:
-        existing = session.get(Sandbox, attempt.sandbox_id)
-        if existing.template_id != payload.template_id:
-            raise ApiError("ATTEMPT_BINDING_MISMATCH", "当前尝试已经绑定沙箱模板", status_code=409)
-        return {"sandbox": sandbox_to_dict(existing), "job_id": attempt.sandbox_job_id, "duplicate": True}
+def create_sandbox_record(
+    session: DbSession, project_id: int, payload: SandboxCreate, user: User, attempt: ValidationAttempt | None
+) -> Sandbox:
+    """校验并创建 Sandbox 行（不排队任务）。供沙箱 API 与 V3 编排器复用同一准入门禁。"""
     template = session.get(SandboxTemplate, payload.template_id)
     if template is None or template.project_id != project_id:
         raise ApiError("NOT_FOUND", "沙箱模板不存在", status_code=404)
@@ -532,6 +525,21 @@ def create_sandbox_endpoint(
     )
     session.add(sandbox)
     session.flush()
+    return sandbox
+
+
+@router.post("/projects/{project_id}/sandboxes", status_code=202)
+def create_sandbox_endpoint(
+    project_id: int, payload: SandboxCreate, user: CurrentUser, session: DbSession
+) -> dict[str, Any]:
+    ensure_project_access(session, user, project_id, "engineer")
+    attempt = lock_attempt(session, project_id, payload.validation_attempt_id, parent=("plan_id", payload.plan_id))
+    if attempt and attempt.sandbox_id:
+        existing = session.get(Sandbox, attempt.sandbox_id)
+        if existing.template_id != payload.template_id:
+            raise ApiError("ATTEMPT_BINDING_MISMATCH", "当前尝试已经绑定沙箱模板", status_code=409)
+        return {"sandbox": sandbox_to_dict(existing), "job_id": attempt.sandbox_job_id, "duplicate": True}
+    sandbox = create_sandbox_record(session, project_id, payload, user, attempt)
     job, created = enqueue(
         session,
         project_id=project_id,

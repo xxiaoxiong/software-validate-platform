@@ -79,6 +79,10 @@ x-vvp-env: &vvp-env
   # ---- 预览网关与沙箱入口
   VVP_PREVIEW_TOKEN_TTL_SECONDS: ${VVP_PREVIEW_TOKEN_TTL_SECONDS:-3600}
   VVP_PREVIEW_PUBLIC_BASE: ${VVP_PREVIEW_PUBLIC_BASE:-http://127.0.0.1:8089}
+  # V3 独立站点域应用访问（留空回退路径预览）。生产请使用与控制面不同的可注册域并配置泛域名 DNS/TLS。
+  VVP_APP_ACCESS_DOMAIN: ${VVP_APP_ACCESS_DOMAIN:-}
+  VVP_APP_ACCESS_PUBLIC_BASE: ${VVP_APP_ACCESS_PUBLIC_BASE:-}
+  VVP_APP_ACCESS_TTL_SECONDS: ${VVP_APP_ACCESS_TTL_SECONDS:-3600}
   # 容器内访问宿主 relay 端口：必须是宿主可达地址，默认走 host.docker.internal（进程解析可用）
   VVP_SANDBOX_SSH_HOST: ${VVP_SANDBOX_SSH_HOST:-host.docker.internal}
   # 预览上游给 nginx 变量转发，走 Docker DNS：Linux 宿主请填字面量 IP（如 vvp-net 网关），
@@ -202,6 +206,7 @@ services:
     ports:
       - "${VVP_GATEWAY_BIND:-127.0.0.1}:${VVP_GATEWAY_PORT:-8088}:80"
       - "${VVP_GATEWAY_BIND:-127.0.0.1}:${VVP_PREVIEW_PORT:-8089}:8089"
+      - "${VVP_GATEWAY_BIND:-127.0.0.1}:${VVP_APP_ACCESS_PORT:-8090}:8090"
     volumes:
       - ./frontend/dist:/usr/share/nginx/html:ro
       - ./infra/nginx/workbench.conf:/etc/nginx/conf.d/default.conf:ro

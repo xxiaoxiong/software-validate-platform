@@ -153,12 +153,10 @@ def run_to_dict(run: DeploymentRun, *, include_steps: bool = False) -> dict[str,
     return payload
 
 
-@router.post("/projects/{project_id}/deployment-runs", status_code=202)
-def create_deployment_run(
-    project_id: int, payload: DeploymentRunCreate, user: CurrentUser, session: DbSession
-) -> dict[str, Any]:
-    ensure_project_access(session, user, project_id, "delivery")
-    attempt = lock_attempt(session, project_id, payload.validation_attempt_id, parent=("sandbox_id", payload.sandbox_id))
+def create_deployment_record(
+    session: DbSession, project_id: int, payload: DeploymentRunCreate, user, attempt
+):
+    """校验门禁并创建 DeploymentRun 行（不排队任务）。返回 (run, duplicate, existing_job_id)。"""
     match_binding(attempt, artifact_id=payload.artifact_id, recipe_id=payload.recipe_id, contract_version_id=payload.contract_version_id)
     if attempt and (payload.plan_id != attempt.plan_id or (
         payload.checklist_id is not None and payload.checklist_id != attempt.binding.get("checklist_id")
@@ -168,7 +166,7 @@ def create_deployment_run(
         existing = session.get(DeploymentRun, attempt.deployment_run_id)
         if bool(existing.result.get("diagnostic_mode")) != payload.diagnostic_mode:
             raise ApiError("ATTEMPT_BINDING_MISMATCH", "当前尝试已有不同方式的部署运行", status_code=409)
-        return {"deployment_run": run_to_dict(existing), "job_id": attempt.deployment_job_id, "duplicate": True}
+        return existing, True, attempt.deployment_job_id
     sandbox = session.get(Sandbox, payload.sandbox_id, with_for_update=True)
     if sandbox is None or sandbox.project_id != project_id:
         raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
@@ -230,7 +228,7 @@ def create_deployment_run(
         if (previous.state != "UNKNOWN" and previous.artifact_id == artifact.id and previous.recipe_id == recipe.id
                 and (payload.checklist_id is None or previous.checklist_id == payload.checklist_id)
                 and bool(previous.result.get("diagnostic_mode")) == payload.diagnostic_mode):
-            return {"deployment_run": run_to_dict(previous), "job_id": previous.job_id, "duplicate": True}
+            return previous, True, previous.job_id
         raise ApiError("DEPLOYMENT_CONFLICT", "沙箱已有活动或待恢复的部署", status_code=409)
     if sandbox.state != "RUNNING":
         raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，不能部署", status_code=409)
@@ -247,16 +245,45 @@ def create_deployment_run(
         mode=recipe.mode,
         state="QUEUED",
         artifact_sha256=artifact.sha256,
+        bundle_id=artifact_bundle_id(attempt),
+        bundle_manifest_sha256=str((attempt.binding or {}).get("bundle_manifest_sha256", "")) if attempt else "",
         checklist_id=checklist.id if checklist else None,
         result={"diagnostic_mode": payload.diagnostic_mode, "recipe_version": recipe.version,
                 "image_verification": (sandbox.detail or {}).get("image_probe"),
                 "guest_snapshot_id": (sandbox.detail or {}).get("guest_snapshot_id"),
                 "reproduction": (sandbox.detail or {}).get("reproduction", {}),
-                "repro_status": sandbox.repro_status},
+                "repro_status": sandbox.repro_status,
+                "install_strategy": (recipe.spec or {}).get("install_strategy", "compose" if run_mode(recipe) == "docker" else "legacy")},
         created_by=user.id,
     )
     session.add(run)
     session.flush()
+    if attempt:
+        attempt.deployment_run_id = run.id
+    return run, False, None
+
+
+def artifact_bundle_id(attempt) -> int | None:
+    if attempt is None:
+        return None
+    value = (attempt.binding or {}).get("bundle_id")
+    return int(value) if isinstance(value, int) else None
+
+
+def run_mode(recipe) -> str:
+    return recipe.mode
+
+
+@router.post("/projects/{project_id}/deployment-runs", status_code=202)
+def create_deployment_run(
+    project_id: int, payload: DeploymentRunCreate, user: CurrentUser, session: DbSession
+) -> dict[str, Any]:
+    ensure_project_access(session, user, project_id, "delivery")
+    attempt = lock_attempt(session, project_id, payload.validation_attempt_id, parent=("sandbox_id", payload.sandbox_id))
+    run, duplicate, existing_job_id = create_deployment_record(session, project_id, payload, user, attempt)
+    if duplicate:
+        session.rollback()
+        return {"deployment_run": run_to_dict(run), "job_id": existing_job_id, "duplicate": True}
     job, created = enqueue(
         session,
         project_id=project_id,
@@ -277,7 +304,7 @@ def create_deployment_run(
         project_id=project_id,
         object_type="deployment_run",
         object_id=run.id,
-        detail={"mode": run.mode, "artifact": artifact.id, "diagnostic": payload.diagnostic_mode},
+        detail={"mode": run.mode, "artifact": run.artifact_id, "diagnostic": payload.diagnostic_mode},
     )
     session.commit()
     return {"deployment_run": run_to_dict(run), "job_id": job.id, "duplicate": not created}

@@ -139,7 +139,14 @@ def handle_image_validation(payload: dict, job: Job) -> dict[str, Any]:
     return probe_image(payload, job)
 
 
+def handle_validation_orchestrate(payload: dict, job: Job) -> dict[str, Any]:
+    from app.workbench.orchestrator import handle_validation_orchestrate as run
+
+    return run(payload, job)
+
+
 HANDLERS: dict[str, Callable[[dict, Job], dict[str, Any]]] = {
+    "validation.orchestrate": handle_validation_orchestrate,
     "sandbox.create": handle_sandbox_create,
     "sandbox.start": handle_sandbox_start,
     "sandbox.stop": handle_sandbox_stop,

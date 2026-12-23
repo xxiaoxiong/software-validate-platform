@@ -15,7 +15,8 @@ logger = logging.getLogger("app.jobs")
 
 ACTIVE_STATUSES = ("CLAIMED", "RUNNING")
 # 有不可回滚的 Guest 内副作用：失败后不自动重跑，避免在脏现场上产生错误结论。
-NON_RETRYABLE_TYPES = {"deployment.execute", "sandbox.create", "sandbox.reset", "sandbox.start", "image.validate"}
+NON_RETRYABLE_TYPES = {"deployment.execute", "sandbox.create", "sandbox.reset", "sandbox.start", "image.validate",
+                       "validation.orchestrate"}
 
 
 def _now() -> dt.datetime:

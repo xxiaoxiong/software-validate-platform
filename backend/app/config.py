@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     # 预览网关
     preview_token_ttl_seconds: int = 3600
     preview_public_base: str = "http://127.0.0.1:8089"
+    # 独立站点域应用访问（V3）：留空表示未配置，端点访问回退到路径预览并声明 Cookie 限制。
+    # 生产环境应配置与控制面不同的可注册域（如 verify-apps.example），并配置泛域名 DNS 与 TLS。
+    app_access_domain: str = ""
+    app_access_public_base: str = ""  # 例如 https://verify-apps.example；主机为 <label>.<app_access_domain>
+    app_access_ttl_seconds: int = 3600
     # Admin API 访问沙箱 SSH relay 的地址（relay 由 Host Agent 暴露）
     sandbox_ssh_host: str = "127.0.0.1"
     preview_backend_host: str = "127.0.0.1"

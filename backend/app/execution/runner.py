@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import posixpath
+import shlex
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -22,6 +24,7 @@ from app.jobs.queue import append_event
 from app.models import (
     Artifact,
     CheckItem,
+    DeliveryBundle,
     CheckRun,
     DeploymentContractVersion,
     DeploymentRecipe,
@@ -164,6 +167,25 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
             raise ApiError("REPLAY_DENIED", "部署已经开始或结束，禁止重放", status_code=409)
         assets = resolve_recipe_assets(recipe.spec or {})
         credentials = resolve_recipe_credentials(run.project_id, recipe.spec or {})
+        bundle_files: list[dict[str, Any]] = []
+        if run.bundle_id:
+            from app.workbench.bundles import bundle_artifacts, compute_manifest
+
+            bundle = session.get(DeliveryBundle, run.bundle_id)
+            if bundle is None or bundle.project_id != run.project_id or bundle.state != "published":
+                raise ApiError("BUNDLE_INVALID", "部署绑定的交付包不存在或未发布", status_code=409)
+            computed = compute_manifest(bundle.files or [])
+            if not computed or computed != bundle.manifest_sha256 or computed != run.bundle_manifest_sha256:
+                raise ApiError("BUNDLE_MANIFEST_MISMATCH", "交付包清单摘要与绑定时不一致，拒绝部署", status_code=409)
+            for bundle_artifact, item in bundle_artifacts(session, bundle):
+                if not bundle_artifact.sha256 or not bundle_artifact.storage_path:
+                    raise ApiError("BUNDLE_ARTIFACT_MISSING", f"交付文件 {item.get('logical_path')} 缺少摘要或存储", status_code=409)
+                bundle_files.append({
+                    "artifact_id": bundle_artifact.id, "logical_path": item["logical_path"],
+                    "storage_path": bundle_artifact.storage_path, "sha256": bundle_artifact.sha256,
+                    "size_bytes": int(bundle_artifact.size_bytes or 0), "kind": bundle_artifact.kind,
+                    "role": item.get("role") or "", "name": bundle_artifact.name,
+                })
         if not diagnostic_mode:
             measured = collect_guest_facts(sandbox.id)
             verify_environment_config(sandbox.id)
@@ -207,7 +229,7 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         collector_path = "/tmp/vvp-collector-collect"
         connector = _ssh_connector(session, sandbox)
         local_collector = _collector_binary(_arch_of(session, sandbox))
-        context = {"artifact": artifact}
+        context = {"artifact": artifact, "bundle_files": []}
         expected_changes = list((recipe.spec or {}).get("expected_environment_changes", []))
         session.commit()
 
@@ -220,23 +242,68 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         before = collect_key_facts(connector, collector_path)
         remote_dir = "/opt/vvp-artifacts"
         remote_path = f"{remote_dir}/{safe_filename(artifact.name)}"
-        with trace.phase("transfer-artifact", f"SFTP {safe_filename(artifact.name)} → {remote_path}", "upload") as transfer:
-            setup = connector.exec(f"sudo mkdir -p {remote_dir} && sudo chown $(id -u):$(id -g) {remote_dir}", timeout=60)
+        if bundle_files:
+            bundle_root = "/opt/vvp-app"
+            directories = sorted({posixpath.dirname(f"{bundle_root}/{entry['logical_path']}") or bundle_root for entry in bundle_files})
+            setup = connector.exec(
+                "sudo mkdir -p " + " ".join(shlex.quote(path) for path in directories)
+                + f" && sudo chown -R $(id -u):$(id -g) {shlex.quote(bundle_root)}", timeout=120)
             if setup.exit_code != 0:
-                raise ApiError("ARTIFACT_TRANSFER_FAILED", "Guest 制品目录准备失败", status_code=502)
-            size = artifact.size_bytes or storage.object_path(artifact.storage_path).stat().st_size
-            try:
-                with storage.stream_read(artifact.storage_path) as source:
-                    remote_sha = connector.publish_file(source, remote_path, size, digest, overwrite=True, mode=0o755,
-                                                        checkpoint=before_step, on_progress=trace.progress)
-            except ApiError as failure:
-                if failure.error_code != "GUEST_TRANSFER_MISMATCH":
-                    raise
-                raise ApiError("ARTIFACT_TRANSFER_CORRUPTED", "制品上传到 Guest 后校验失败", status_code=502, details=failure.details) from failure
-            transfer.stdout = f"sha256={remote_sha} size={size}"
+                raise ApiError("BUNDLE_TRANSFER_FAILED", "Guest 交付目录准备失败", status_code=502)
+            for entry in bundle_files:
+                target_path = f"{bundle_root}/{entry['logical_path']}"
+                with trace.phase(f"transfer-{entry['logical_path']}", f"SFTP {entry['logical_path']} → {target_path}", "upload") as transfer:
+                    local_path = storage.object_path(entry["storage_path"])
+                    if not local_path.is_file():
+                        raise ApiError("ARTIFACT_MISSING", f"交付文件 {entry['logical_path']} 存储缺失", status_code=409)
+                    hashing = hashlib.sha256()
+                    measured = 0
+                    expected_size = entry["size_bytes"] or local_path.stat().st_size
+                    with local_path.open("rb") as local:
+                        for block in iter(lambda: local.read(1024 * 1024), b""):
+                            before_step()
+                            hashing.update(block)
+                            measured += len(block)
+                            trace.progress(measured, expected_size)
+                    local_digest = hashing.hexdigest()
+                    if entry["sha256"] and local_digest != entry["sha256"]:
+                        raise ApiError("ARTIFACT_CORRUPTED", f"交付文件 {entry['logical_path']} 摘要与清单不一致，拒绝传输", status_code=409)
+                    if measured != expected_size:
+                        raise ApiError("ARTIFACT_CORRUPTED", f"交付文件 {entry['logical_path']} 长度与清单不一致", status_code=409)
+                    mode = 0o755 if entry.get("role") == "script" or entry["logical_path"].lower().endswith(".sh") else 0o644
+                    try:
+                        with local_path.open("rb") as source:
+                            remote_sha = connector.publish_file(source, target_path, measured, local_digest, overwrite=True,
+                                                                mode=mode, checkpoint=before_step, on_progress=trace.progress)
+                    except ApiError as failure:
+                        if failure.error_code != "GUEST_TRANSFER_MISMATCH":
+                            raise
+                        raise ApiError("ARTIFACT_TRANSFER_CORRUPTED", f"交付文件 {entry['logical_path']} 上传到 Guest 后校验失败",
+                                       status_code=502, details=failure.details) from failure
+                    transfer.stdout = f"sha256={remote_sha} size={measured} path={target_path}"
+            context["bundle_files"] = [{
+                "logical_path": entry["logical_path"], "remote_path": f"{bundle_root}/{entry['logical_path']}",
+                "kind": entry["kind"], "role": entry.get("role", ""), "artifact_id": entry["artifact_id"],
+            } for entry in bundle_files]
+        else:
+            with trace.phase("transfer-artifact", f"SFTP {safe_filename(artifact.name)} → {remote_path}", "upload") as transfer:
+                setup = connector.exec(f"sudo mkdir -p {remote_dir} && sudo chown $(id -u):$(id -g) {remote_dir}", timeout=60)
+                if setup.exit_code != 0:
+                    raise ApiError("ARTIFACT_TRANSFER_FAILED", "Guest 制品目录准备失败", status_code=502)
+                size = artifact.size_bytes or storage.object_path(artifact.storage_path).stat().st_size
+                try:
+                    with storage.stream_read(artifact.storage_path) as source:
+                        remote_sha = connector.publish_file(source, remote_path, size, digest, overwrite=True, mode=0o755,
+                                                            checkpoint=before_step, on_progress=trace.progress)
+                except ApiError as failure:
+                    if failure.error_code != "GUEST_TRANSFER_MISMATCH":
+                        raise
+                    raise ApiError("ARTIFACT_TRANSFER_CORRUPTED", "制品上传到 Guest 后校验失败", status_code=502, details=failure.details) from failure
+                transfer.stdout = f"sha256={remote_sha} size={size}"
 
         executor = adapter_for(run.mode, connector, sandbox, recipe)
-        _update_artifact_path(executor.spec, remote_path)
+        if not bundle_files:
+            _update_artifact_path(executor.spec, remote_path)
         executor.before_step = before_step
         executor.on_step = trace.finish
         executor.credentials = credentials

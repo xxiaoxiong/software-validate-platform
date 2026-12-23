@@ -13,20 +13,26 @@ from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
 from app.models import (
-    Artifact, CompatibilityRun, Customer, DeploymentContractVersion, DeploymentRecipe, DeploymentRun, EnvironmentProfile, EnvironmentSnapshot,
-    Job, Product, ProductVersion, Report, ReproductionPlan, Sandbox, ValidationAttempt, ValidationTask, utcnow,
+    ApplicationEndpoint, Artifact, CompatibilityRun, Customer, DeploymentContractVersion, DeploymentRecipe, DeploymentRun, EnvironmentProfile,
+    EnvironmentSnapshot, Job, ManualInstallationSession, Product, ProductVersion, Report, ReproductionPlan, Sandbox, StageOperation,
+    ValidationAttempt, ValidationTask, utcnow,
 )
 from app.validation import current_task_state
+from app.workbench.drafts import default_task_title, validate_draft_references
+from app.workbench.planning import validate_draft
 
 router = APIRouter(tags=["validation"])
 ACTIVE = {"QUEUED", "CLAIMED", "RUNNING", "WAITING_USER", "CANCEL_REQUESTED"}
 TaskPhase = Literal["prepare", "assets", "precheck", "plan", "sandbox", "deployment", "acceptance", "report"]
+TaskMode = Literal["standard", "explore", "reverify"]
 
 
 class TaskCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    title: str = Field(min_length=1, max_length=160)
+    title: str = Field(default="", max_length=160)
     request_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    mode: TaskMode = "standard"
+    draft: dict = Field(default_factory=dict)
 
 
 class AttemptCreate(BaseModel):
@@ -52,7 +58,15 @@ def _attempt_out(session: DbSession, attempt: ValidationAttempt) -> dict:
     plan = session.get(ReproductionPlan, attempt.plan_id) if attempt.plan_id else None
     sandbox = session.get(Sandbox, attempt.sandbox_id) if attempt.sandbox_id else None
     deployment = session.get(DeploymentRun, attempt.deployment_run_id) if attempt.deployment_run_id else None
-    jobs = [session.get(Job, key) for key in [attempt.sandbox_job_id, attempt.deployment_job_id] if key]
+    job_ids: list[int] = []
+    for key in [attempt.sandbox_job_id, attempt.deployment_job_id]:
+        if key and key not in job_ids:
+            job_ids.append(key)
+    for key in session.scalars(select(StageOperation.job_id).where(
+            StageOperation.attempt_id == attempt.id, StageOperation.job_id.is_not(None)).order_by(StageOperation.id)):
+        if key and key not in job_ids:
+            job_ids.append(key)
+    jobs = [session.get(Job, key) for key in job_ids]
     report = session.scalar(select(Report).where(
         Report.deployment_run_id == deployment.id, Report.project_id == deployment.project_id,
     ).order_by(Report.version.desc()).limit(1)) if deployment else None
@@ -75,7 +89,31 @@ def _attempt_out(session: DbSession, attempt: ValidationAttempt) -> dict:
 def _task_out(task: ValidationTask) -> dict:
     return {
         "id": task.id, "project_id": task.project_id, "title": task.title, "revision": task.revision,
+        "mode": task.mode, "draft": task.draft or {}, "draft_revision": task.draft_revision,
+        "draft_updated_at": task.draft_updated_at.isoformat() if task.draft_updated_at else None,
         "created_by": task.created_by, "created_at": task.created_at.isoformat(),
+    }
+
+
+def _attempt_extras(session: DbSession, attempt: ValidationAttempt | None) -> dict:
+    if attempt is None:
+        return {"stages": [], "endpoints": [], "manual_session": None}
+    stages = session.scalars(select(StageOperation).where(StageOperation.attempt_id == attempt.id).order_by(StageOperation.id)).all()
+    endpoints = session.scalars(select(ApplicationEndpoint).where(ApplicationEndpoint.attempt_id == attempt.id).order_by(ApplicationEndpoint.id)).all()
+    manual = session.scalar(select(ManualInstallationSession).where(
+        ManualInstallationSession.attempt_id == attempt.id).order_by(ManualInstallationSession.id.desc()).limit(1))
+    return {
+        "stages": [{"stage": row.stage, "state": row.state, "job_id": row.job_id, "progress": row.progress,
+                    "counters": row.counters or {}, "error": row.error or {}, "recovery_hint": row.recovery_hint,
+                    "started_at": row.started_at.isoformat() if row.started_at else None,
+                    "finished_at": row.finished_at.isoformat() if row.finished_at else None} for row in stages],
+        "endpoints": [{"id": e.id, "name": e.name, "protocol": e.protocol, "port": e.port, "path": e.path,
+                       "source": e.source, "probe_status": e.probe_status, "probe_detail": e.probe_detail or {},
+                       "access_state": e.access_state, "sandbox_id": e.sandbox_id, "deployment_run_id": e.deployment_run_id}
+                      for e in endpoints],
+        "manual_session": ({"id": manual.id, "state": manual.state, "steps": manual.steps or [], "notes": manual.notes,
+                            "conclusion": manual.conclusion or {}, "environment_fingerprint": manual.environment_fingerprint,
+                            "operator": manual.operator_name or str(manual.operator_id)} if manual else None),
     }
 
 
@@ -132,11 +170,17 @@ def list_tasks(
 @router.post("/projects/{project_id}/validation-tasks", status_code=201)
 def create_task(project_id: int, payload: TaskCreate, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "delivery")
-    if not payload.title.strip():
-        raise ApiError("TITLE_REQUIRED", "请输入任务标题", status_code=422)
+    title = payload.title.strip() or (default_task_title(payload.draft) if isinstance(payload.draft, dict) else "新建部署验证")
+    if len(title) > 160:
+        raise ApiError("TITLE_INVALID", "任务标题过长", status_code=422)
+    draft = validate_draft(payload.draft or {}) if payload.draft else {}
+    if draft:
+        validate_draft_references(session, project_id, draft)
     stmt = insert(ValidationTask).values(
-        project_id=project_id, created_by=user.id, title=payload.title.strip(), request_key=payload.request_key,
-        revision=0, created_at=utcnow(), updated_at=utcnow(),
+        project_id=project_id, created_by=user.id, title=title, request_key=payload.request_key,
+        revision=0, mode=payload.mode, draft=draft, draft_revision=1 if draft else 0,
+        draft_updated_at=utcnow() if draft else None,
+        created_at=utcnow(), updated_at=utcnow(),
     ).on_conflict_do_nothing(constraint="uq_validation_task_request").returning(ValidationTask.id)
     task_id = session.scalar(stmt)
     if task_id is None:
@@ -144,7 +188,7 @@ def create_task(project_id: int, payload: TaskCreate, user: CurrentUser, session
             ValidationTask.project_id == project_id, ValidationTask.created_by == user.id,
             ValidationTask.request_key == payload.request_key,
         ))
-        if task is None or task.title != payload.title.strip():
+        if task is None or task.title != title:
             raise ApiError("IDEMPOTENCY_CONFLICT", "请求标识已使用", status_code=409)
     else:
         task = session.get(ValidationTask, task_id)
@@ -158,11 +202,13 @@ def create_task(project_id: int, payload: TaskCreate, user: CurrentUser, session
 def get_task(project_id: int, task_id: int, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id)
     task = _task(session, project_id, task_id)
-    history = [_attempt_out(session, attempt) for attempt in session.scalars(select(ValidationAttempt).where(
+    attempts = list(session.scalars(select(ValidationAttempt).where(
         ValidationAttempt.task_id == task.id
-    ).order_by(ValidationAttempt.revision.desc()).limit(50))]
+    ).order_by(ValidationAttempt.revision.desc()).limit(50)))
+    history = [_attempt_out(session, attempt) for attempt in attempts]
+    current_row = next((attempt for attempt in attempts if attempt.revision == task.revision), None)
     current = next((attempt for attempt in history if attempt["revision"] == task.revision), None)
-    return {**_task_out(task), "current_attempt": current, "attempts": history}
+    return {**_task_out(task), "current_attempt": current, "attempts": history, **_attempt_extras(session, current_row)}
 
 
 @router.get("/projects/{project_id}/validation-tasks/{task_id}/attempts/{attempt_id}")

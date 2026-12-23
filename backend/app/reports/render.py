@@ -13,12 +13,15 @@ from jinja2 import Environment, select_autoescape
 from sqlalchemy import select
 
 from app.acceptance import acceptance_coverage, checklist_out, latest_acceptance
+from app.config import get_settings
 from app.db import SessionLocal
 from app.errors import ApiError
 from app.models import (
     AcceptanceChecklist,
+    ApplicationEndpoint,
     Artifact,
     CheckRun,
+    DeliveryBundle,
     DeploymentContractVersion,
     DeploymentRecipe,
     DeploymentRun,
@@ -74,8 +77,15 @@ TEMPLATE = """<!DOCTYPE html>
 
 <h2>3. 产品与制品</h2>
 <table><tr><th>对象</th><th>值</th></tr>
-{% for key, value in report.product.items() %}<tr><td>{{ key }}</td><td>{{ value }}</td></tr>{% endfor %}
+{% for key, value in report.product.items() %}<tr><td>{{ key }}</td><td><code>{{ value }}</code></td></tr>{% endfor %}
 </table>
+{% if report.bundle %}
+<h3>交付集合（多文件）</h3>
+<p class="muted">交付包 #{{ report.bundle.id }} {{ report.bundle.name }} v{{ report.bundle.version }} · manifest SHA-256 <code>{{ report.bundle.manifest_sha256 }}</code> · 共 {{ report.bundle.files|length }} 个文件</p>
+<table><tr><th>相对路径</th><th>角色</th><th>类型</th><th>大小(字节)</th><th>SHA-256</th></tr>
+{% for f in report.bundle.files %}<tr><td><code>{{ f.logical_path }}</code></td><td>{{ f.role }}</td><td>{{ f.kind }}</td><td>{{ f.size_bytes }}</td><td><code>{{ f.sha256 }}</code></td></tr>{% endfor %}
+</table>
+{% endif %}
 
 <h2>4. 虚拟化后端与 CPU 能力</h2>
 <table><tr><th>项</th><th>值</th></tr>
@@ -105,7 +115,15 @@ TEMPLATE = """<!DOCTYPE html>
 {% for c in report.checks %}<tr><td>{{ c.name }}</td><td>{{ c.status }}</td><td>{{ c.expected }}</td><td>{{ c.actual }}</td></tr>{% endfor %}
 </table>
 
-<h2>9. 人工验收</h2>
+<h2>9. 应用入口与访问范围</h2>
+{% if report.endpoints %}
+<table><tr><th>入口</th><th>协议/端口/路径</th><th>来源</th><th>探测结论</th><th>访问范围</th></tr>
+{% for e in report.endpoints %}<tr><td>{{ e.name }}</td><td>{{ e.protocol }}://127.0.0.1:{{ e.port }}{{ e.path }}</td><td>{{ e.source }}</td><td>{{ e.probe_status }}</td><td>{{ e.access_scope }}</td></tr>{% endfor %}
+</table>
+{% else %}<p>本次验证未登记应用入口。</p>{% endif %}
+<p class="muted">访问仅限本次验证运行与授权期限；报告不包含任何访问令牌或业务凭据。</p>
+
+<h2>10. 人工验收</h2>
 {% if report.checklist %}
 <p>清单 v{{ report.checklist.version }} · SHA-256 {{ report.checklist.content_sha256 }} ·
 必测覆盖 {{ report.acceptance_coverage.completed_count }}/{{ report.acceptance_coverage.required_count }} ·
@@ -118,12 +136,12 @@ TEMPLATE = """<!DOCTYPE html>
 </table>
 {% else %}<p>尚未完成人工验收，最终结论不得为无条件通过。</p>{% endif %}
 
-<h2>10. 环境漂移</h2>
+<h2>11. 环境漂移</h2>
 <p>状态：{{ report.drift.status }}；共 {{ report.drift.changes|length }} 项变化。</p>
 {% if report.drift.changes %}<table><tr><th>事实</th><th>部署前</th><th>部署后</th><th>分类</th></tr>
 {% for d in report.drift.changes %}<tr><td>{{ d.fact_key }}</td><td>{{ d.before }}</td><td>{{ d.after }}</td><td>{{ '预期变化' if d.expected else '非预期变化' }}</td></tr>{% endfor %}</table>{% endif %}
 
-<h2>11. 未验证范围与建议</h2>
+<h2>12. 未验证范围与建议</h2>
 <ul>{% for item in report.limitations %}<li>{{ item }}</li>{% endfor %}</ul>
 <p class="muted">本报告由平台自动生成，证据文件与哈希保存在平台制品存储中；TCG 场景不构成性能或硬件认证结论。</p>
 </body></html>
@@ -155,6 +173,11 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
     steps = session.scalars(
         select(DeploymentStep).where(DeploymentStep.run_id == run.id).order_by(DeploymentStep.seq)
     ).all()
+    bundle = session.get(DeliveryBundle, run.bundle_id) if run.bundle_id else None
+    endpoints = list(session.scalars(select(ApplicationEndpoint).where(
+        ApplicationEndpoint.sandbox_id == run.sandbox_id,
+        ApplicationEndpoint.project_id == run.project_id,
+    ).order_by(ApplicationEndpoint.id)))
 
     repro = bound.get("reproduction", {})
     checks_summary = (latest_checks.summary if latest_checks else {}) or {}
@@ -272,13 +295,37 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
         },
         "product": {
             "产品": f"{product.name} {version.version}" if product and version else "",
-            "制品": f"{artifact.name} ({artifact.kind})" if artifact else "",
-            "制品 SHA-256": run.artifact_sha256,
+            "主文件": f"{artifact.name} ({artifact.kind})" if artifact else "",
+            "主文件 SHA-256": run.artifact_sha256,
             "制品架构": artifact.arch if artifact else "",
             "部署方式": run.mode,
+            "安装策略": (recipe.spec or {}).get("install_strategy", "legacy") if recipe else "",
+            "交付包摘要": run.bundle_manifest_sha256 if run.bundle_id else "历史单文件部署",
             "配方": f"{recipe.name} v{recipe.version}" if recipe else "",
             "契约": f"v{contract.version} sha256={contract.content_sha256[:16]}…" if contract and contract.content_sha256 else ("v%s" % contract.version if contract else "未关联"),
         },
+        "bundle": (
+            {
+                "id": bundle.id, "name": bundle.name, "version": bundle.version,
+                "manifest_sha256": bundle.manifest_sha256,
+                "files": [
+                    {"logical_path": f.get("logical_path"), "role": f.get("role"), "kind": f.get("kind"),
+                     "size_bytes": f.get("size_bytes"), "sha256": f.get("sha256")}
+                    for f in (bundle.files or [])
+                ],
+            }
+            if bundle else None
+        ),
+        "endpoints": [
+            {
+                "name": e.name, "protocol": e.protocol, "port": e.port, "path": e.path, "source": e.source,
+                "probe_status": e.probe_status,
+                "access_scope": ("独立站点域授权短期访问（仅本次运行与授权人，不携带平台凭据）"
+                                 if get_settings().app_access_domain.strip()
+                                 else "路径预览范围（轻量诊断，Cookie 限制见支持矩阵）"),
+            }
+            for e in endpoints
+        ],
         "backend": {
             "后端": sandbox.backend if sandbox else "",
             "虚拟化": "libvirt + QEMU",

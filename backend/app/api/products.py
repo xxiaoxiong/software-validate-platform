@@ -612,8 +612,10 @@ def validate_recipe_spec(spec: dict[str, Any], mode: str) -> None:
         if type(seconds) is not int or not 0 <= seconds <= 300:
             raise ApiError("INVALID_RECIPE", f"{key} 需要 0–300 的整数", status_code=422)
     steps = spec.get("steps")
-    if not isinstance(steps, list) or not steps:
-        raise ApiError("INVALID_RECIPE", "recipe 必须包含非空 steps 数组", status_code=422)
+    # V3 Compose 方案由内置 Compose 适配器执行步骤；允许 steps 为空（仍需登记自动检查）
+    compose_builtin = mode == "docker" and spec.get("install_strategy") == "compose"
+    if not isinstance(steps, list) or (not steps and not compose_builtin):
+        raise ApiError("INVALID_RECIPE", "recipe 必须包含非空 steps 数组（内置 Compose 方案可为空）", status_code=422)
     if len(steps) > 200:
         raise ApiError("INVALID_RECIPE", "步骤过多", status_code=422)
     for i, step in enumerate(steps):

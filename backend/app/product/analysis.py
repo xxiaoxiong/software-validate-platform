@@ -19,6 +19,10 @@ from typing import Any, BinaryIO
 import zstandard
 
 MAX_ENTRIES = 20000
+MAX_ARCHIVE_ENTRIES = 100000
+MAX_EXPANDED_BYTES = 256 * 1024**3
+MAX_COMPRESSION_RATIO_HARD = 500
+NESTED_ARCHIVE_SUFFIXES = (".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".gz", ".xz", ".zst", ".zip", ".deb", ".rpm")
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
 MAX_CONFIG_BYTES = 4 * 1024 * 1024
 MAX_IMAGE_DESCRIPTORS = 64
@@ -99,6 +103,68 @@ def analyze_file(path: str, kind: str, filename: str) -> dict[str, Any]:
 
 
 # --- 容器镜像 --------------------------------------------------------------
+def _member_violations(member: tarfile.TarInfo) -> list[str]:
+    """归档成员安全检查：路径穿越、绝对路径、符号/硬链接越界、特殊设备文件。"""
+    problems: list[str] = []
+    name = member.name or ""
+    parts = [part for part in name.split("/") if part not in {"", "."}]
+    if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
+        problems.append(f"包含绝对路径成员：{name[:160]}")
+    if ".." in parts:
+        problems.append(f"包含路径穿越成员：{name[:160]}")
+    if "\x00" in name:
+        problems.append("成员名称包含非法字符")
+    if member.ischr() or member.isblk() or member.isfifo():
+        problems.append(f"包含特殊设备或管道文件：{name[:160]}")
+    if member.issym() or member.islnk():
+        target = member.linkname or ""
+        target_parts = [part for part in target.split("/") if part not in {"", "."}]
+        if not target or target.startswith("/") or ".." in target_parts or "\x00" in target:
+            problems.append(f"符号/硬链接目标越界：{name[:120]} -> {target[:120]}")
+    return problems
+
+
+def _scan_tar_safety(tar: tarfile.TarFile, archive_path: str, result: dict[str, Any], *, nested_check: bool = False) -> int:
+    """流式枚举归档条目并执行资源与安全上限；返回条目数量。"""
+    try:
+        archive_size = os.path.getsize(archive_path)
+    except OSError:
+        archive_size = 0
+    expanded_limit = min(MAX_EXPANDED_BYTES, max(2 * 1024**3, archive_size * 200)) if archive_size else MAX_EXPANDED_BYTES
+    violations: list[str] = []
+    count = 0
+    expanded = 0
+    nested = 0
+    for member in tar:
+        count += 1
+        if count > MAX_ARCHIVE_ENTRIES:
+            violations.append(f"归档条目数超过上限 {MAX_ARCHIVE_ENTRIES}")
+            break
+        for problem in _member_violations(member):
+            if problem not in violations or len(violations) < 8:
+                violations.append(problem)
+        if member.isfile():
+            expanded += max(0, member.size)
+            lower = (member.name or "").lower()
+            if nested_check and lower.endswith(NESTED_ARCHIVE_SUFFIXES):
+                nested += 1
+                if nested > 500:
+                    violations.append("归档内嵌套压缩包数量超过上限")
+            if expanded > expanded_limit:
+                violations.append(f"归档展开体积超过限制（>{expanded_limit // (1024**3)} GiB）")
+                break
+            if archive_size > 0 and expanded > 256 * 1024 * 1024 and expanded > archive_size * MAX_COMPRESSION_RATIO_HARD:
+                violations.append("归档压缩比超过安全上限，疑似压缩炸弹")
+                break
+    safety = {"safe_to_deploy": not violations, "violations": list(dict.fromkeys(violations))[:10],
+              "entries": count, "expanded_bytes": expanded}
+    result["safety"] = safety
+    if violations:
+        result["status"] = "UNVERIFIED"
+        result["errors"].extend(safety["violations"])
+    return count
+
+
 def _load_json_member(tar: tarfile.TarFile, name: str) -> Any:
     try:
         member = tar.getmember(name)
@@ -195,8 +261,10 @@ def _oci_images(tar: tarfile.TarFile, index: dict, result: dict) -> list[dict]:
 def _analyze_image_tar(path: str, result: dict[str, Any]) -> None:
     result["architectures"] = []
     with tarfile.open(path, "r:*") as tar:
-        names = tar.getnames()
-        if len(names) > MAX_ENTRIES:
+        count = _scan_tar_safety(tar, path, result)
+        if result.get("safety", {}).get("safe_to_deploy") is False:
+            return
+        if count > MAX_ENTRIES:
             result["warnings"].append("归档条目过多，仅解析清单")
         details: dict[str, Any] = result["details"]
         manifest = _load_json_member(tar, "manifest.json")
@@ -683,20 +751,27 @@ def _analyze_deb(path: str, result: dict[str, Any]) -> None:
 def _analyze_tar_or_plain(path: str, result: dict[str, Any]) -> None:
     if tarfile.is_tarfile(path):
         with tarfile.open(path, "r:*") as tar:
-            members = tar.getmembers()[:2000]
-            names = [m.name for m in members]
-            suspicious = [n for n in names if n.startswith("/") or ".." in n.split("/")]
+            # 流式安全扫描：条目上限、展开体积/压缩比、路径穿越、链接越界、设备文件
+            names: list[str] = []
+            max_names = 5000
+            for member in tar:
+                if len(names) < max_names:
+                    names.append(member.name)
+            count = _scan_tar_safety(tarfile.open(path, "r:*"), path, result, nested_check=True)
+            if result.get("safety", {}).get("safe_to_deploy") is False:
+                result["details"] = {"entries": count, "top_level": sorted({n.split("/")[0] for n in names})[:80]}
+                return
             result["details"] = {
-                "entries": len(tar.getmembers()),
-                "top_level": sorted({n.split("/")[0] for n in names})[:80],
+                "entries": count,
+                "top_level": sorted({n.split("/")[0] for n in names if n})[:80],
                 "has_install_script": any(re.search(r"(install|setup|deploy)\.(sh|py)$", n) for n in names),
                 "has_compose": any(n.endswith(("docker-compose.yml", "docker-compose.yaml", "compose.yaml")) for n in names),
                 "has_rpm_or_deb": any(n.endswith((".rpm", ".deb")) for n in names),
             }
-            if suspicious:
-                result["warnings"].append(f"归档包含可疑路径: {suspicious[:5]}")
     else:
         size = os.path.getsize(path)
-        head = open(path, "rb").read(2048)
+        with open(path, "rb") as fh:
+            head = fh.read(2048)
         result["details"] = {"size_bytes": size, "looks_text": b"\x00" not in head}
+        result["safety"] = {"safe_to_deploy": True, "violations": [], "entries": 0, "expanded_bytes": size}
         result["warnings"].append("非归档文件，仅记录元数据")

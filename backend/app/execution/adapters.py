@@ -130,39 +130,66 @@ class StepFailure(Exception):
 class DockerAdapter(DeploymentExecutor):
     mode = "docker"
 
+    def _exports(self) -> str:
+        variables = self.spec.get("variables") or {}
+        return "".join(f"export {shlex.quote(name + '=' + value)}\n" for name, value in variables.items())
+
     def run(self, context: dict[str, Any]) -> ExecutionResult:
         steps: list[StepResult] = []
         artifact: Artifact = context["artifact"]
+        bundle_files: list[dict[str, Any]] = context.get("bundle_files") or []
         remote_dir = str(self.spec.get("remote_dir", "/opt/vvp-app"))
         artifact_path = str(self.spec.get("artifact_path", f"{remote_dir}/{artifact.name}"))
+        work_dir = str(self.spec.get("work_dir") or "").strip("/")
+        workdir = f"{remote_dir}/{work_dir}" if work_dir else remote_dir
         compose_file = str(self.spec.get("compose_file", "docker-compose.yml"))
+        env_file = str(self.spec.get("env_file") or "")
+        project_name = str(self.spec.get("project_name") or "")
         docker = str(self.spec.get("docker_cmd") or "sudo docker")
+        exports = self._exports()
+        strategy = str(self.spec.get("install_strategy") or "compose")
+        if strategy != "compose":
+            # 非内置 Compose 策略：仅执行声明的前置/自定义步骤，不偷偷执行内置 Docker 流程
+            steps.append(self.preflight())
+            steps.extend(self.recipe_steps())
+            return ExecutionResult(success=True, steps=steps, facts={"strategy": strategy})
 
         steps.append(self.preflight())
-        steps.extend(self.recipe_steps())
         install = self.spec.get("install_docker")
-        steps.append(
-            self._run_step(
-                "docker-presence",
-                f"if command -v docker >/dev/null 2>&1; then {docker} version --format '{{{{.Server.Version}}}}'; "
-                f"{docker} compose version --short 2>/dev/null || {docker}-compose --version; else echo DOCKER_ABSENT; exit 3; fi",
-                timeout=120,
-                required=not bool(install),
-            )
+        presence = self._run_step(
+            "docker-presence",
+            f"if command -v docker >/dev/null 2>&1; then {docker} version --format '{{{{.Server.Version}}}}'; "
+            f"{docker} compose version --short 2>/dev/null || {docker}-compose --version; else echo DOCKER_ABSENT; exit 3; fi",
+            timeout=120,
+            required=not bool(install),
         )
-        if steps[-1].exit_code != 0:
+        steps.append(presence)
+        if presence.exit_code != 0:
             steps.append(self._run_step("install-docker", str(install), timeout=DOCKER_INSTALL_TIMEOUT))
             steps.append(self._run_step("verify-docker", f"{docker} version --format '{{{{.Server.Version}}}}'", timeout=180))
 
         steps.append(self._run_step("prepare-dir", f"sudo mkdir -p {shlex.quote(remote_dir)} && sudo chown $(id -u):$(id -g) {shlex.quote(remote_dir)}", timeout=120))
-        steps.append(
-            self._run_step(
-                "load-image",
-                f"set -e; cd {shlex.quote(remote_dir)}; sudo docker load -i {shlex.quote(artifact_path)}",
-                timeout=1800,
-                required=artifact.kind in {"docker-archive"} and not self.spec.get("skip_load", False),
+        if bundle_files:
+            image_files = [entry for entry in bundle_files if entry.get("kind") in {"docker-archive", "oci-image"}]
+            if not image_files and not self.spec.get("skip_load", False):
+                steps.append(self._run_step("load-images", "echo NO_DOCKER_IMAGE_ARCHIVE; exit 3", timeout=30, required=False))
+            for index, entry in enumerate(image_files, start=1):
+                steps.append(self._run_step(
+                    f"load-image-{index}",
+                    f"set -e; cd {shlex.quote(remote_dir)}; {exports}{docker} load -i {shlex.quote(entry['remote_path'])}",
+                    timeout=1800,
+                    required=not self.spec.get("skip_load", False),
+                ))
+        else:
+            steps.append(
+                self._run_step(
+                    "load-image",
+                    f"set -e; cd {shlex.quote(remote_dir)}; {exports}{docker} load -i {shlex.quote(artifact_path)}",
+                    timeout=1800,
+                    required=artifact.kind in {"docker-archive"} and not self.spec.get("skip_load", False),
+                )
             )
-        )
+        steps.extend(self.recipe_steps())
         if self.spec.get("compose_content"):
             content = str(self.spec["compose_content"])
             if self.before_step:
@@ -172,18 +199,30 @@ class DockerAdapter(DeploymentExecutor):
             if self.on_step is not None:
                 self.on_step(step)
             steps.append(step)
+        if not self.spec.get("compose_content") and bundle_files:
+            compose_target = f"{workdir}/{compose_file}"
+            exists = self.connector.exec(f"test -f {shlex.quote(compose_target)} && echo EXISTS || echo MISSING", timeout=30)
+            if "EXISTS" not in exists.stdout:
+                steps.append(self._run_step("compose-file", f"test -f {shlex.quote(compose_target)}", timeout=30))
+                raise StepFailure(steps[-1])
+        compose_parts = [docker, "compose"]
+        if project_name:
+            compose_parts += ["-p", shlex.quote(project_name)]
+        compose_parts += ["-f", shlex.quote(compose_file)]
+        if env_file:
+            compose_parts += ["--env-file", shlex.quote(env_file)]
+        cfg = " ".join(compose_parts)
         steps.append(
             self._run_step(
                 "compose-config",
-                f"cd {shlex.quote(remote_dir)} && sudo docker compose -f {shlex.quote(compose_file)} config --quiet",
+                f"cd {shlex.quote(workdir)} && {exports}{cfg} config --quiet",
                 timeout=180,
             )
         )
         # 在 up 前核对实际载入的每个镜像与 Guest ISA，禁止靠透明架构翻译通过。
-        cfg = f"sudo docker compose -f {shlex.quote(compose_file)}"
         inspect = self._run_step(
             "image-architecture",
-            f"set -e; cd {shlex.quote(remote_dir)}; images=$({cfg} config --images); test -n \"$images\"; "
+            f"set -e; cd {shlex.quote(workdir)}; images=$({exports}{cfg} config --images); test -n \"$images\"; "
             'arch=$(uname -m); case $arch in x86_64) arch=amd64;; aarch64) arch=arm64;; esac; '
             'for image in $images; do sudo docker image inspect --format "{{.Id}} {{.Os}}/{{.Architecture}}" "$image"; '
             'test "$(sudo docker image inspect --format "{{.Os}}/{{.Architecture}}" "$image")" = "linux/$arch"; done',
@@ -192,26 +231,31 @@ class DockerAdapter(DeploymentExecutor):
         offline_flags = " --pull never --no-build" if self.spec.get("offline_only") else ""
         up = self._run_step(
             "compose-up",
-            f"cd {shlex.quote(remote_dir)} && sudo docker compose -f {shlex.quote(compose_file)} up -d --remove-orphans{offline_flags}",
+            f"cd {shlex.quote(workdir)} && {exports}{cfg} up -d --remove-orphans{offline_flags}",
             timeout=1800,
         )
         steps.append(up)
         time.sleep(int(self.spec.get("settle_seconds", 5)))
-        steps.append(
-            self._run_step(
-                "container-state",
-                "sudo docker ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'",
-                timeout=120,
-            )
+        state_step = self._run_step(
+            "container-state",
+            "sudo docker ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'",
+            timeout=120,
         )
-        steps.append(
-            self._run_step(
-                "image-digest",
-                "sudo docker images --digests --format '{{.Repository}}\t{{.Tag}}\t{{.Digest}}\t{{.ID}}'",
-                timeout=120,
-                required=False,
-            )
+        steps.append(state_step)
+        logs_step = self._run_step(
+            "compose-logs",
+            f"cd {shlex.quote(workdir)} && {exports}{cfg} logs --tail=120 --no-color 2>&1 | tail -120",
+            timeout=120,
+            required=False,
         )
+        steps.append(logs_step)
+        digest_step = self._run_step(
+            "image-digest",
+            "sudo docker images --digests --format '{{.Repository}}\t{{.Tag}}\t{{.Digest}}\t{{.ID}}'",
+            timeout=120,
+            required=False,
+        )
+        steps.append(digest_step)
         docker_version = ""
         for step in steps:
             if step.name in {"docker-presence", "install-docker", "verify-docker"}:
@@ -219,8 +263,9 @@ class DockerAdapter(DeploymentExecutor):
         facts = {
             "docker_version": docker_version,
             "verified_images": inspect.stdout.strip().splitlines(),
-            "containers": steps[-2].stdout.strip().splitlines(),
-            "images": steps[-1].stdout.strip().splitlines(),
+            "containers": state_step.stdout.strip().splitlines(),
+            "images": digest_step.stdout.strip().splitlines(),
+            "compose_logs_tail": logs_step.stdout[-4000:],
         }
         return ExecutionResult(success=True, steps=steps, facts=facts)
 
@@ -231,24 +276,29 @@ class NativeAdapter(DeploymentExecutor):
     def run(self, context: dict[str, Any]) -> ExecutionResult:
         steps: list[StepResult] = []
         artifact: Artifact = context["artifact"]
+        bundle_files: list[dict[str, Any]] = context.get("bundle_files") or []
         remote_dir = str(self.spec.get("remote_dir", "/opt/vvp-app"))
         artifact_path = str(self.spec.get("artifact_path", f"{remote_dir}/{artifact.name}"))
+        strategy = str(self.spec.get("install_strategy") or "")
 
         steps.append(self.preflight())
         steps.append(self._run_step("prepare-dir", f"sudo mkdir -p {shlex.quote(remote_dir)} && sudo chown $(id -u):$(id -g) {shlex.quote(remote_dir)}", timeout=120))
-        if artifact.kind == "rpm":
-            steps.append(self._run_step("install-rpm", f"sudo rpm -Uvh --replacepkgs {shlex.quote(artifact_path)}", timeout=1800))
-        elif artifact.kind == "deb":
-            fallback = "" if self.spec.get("offline_only") else " || sudo env DEBIAN_FRONTEND=noninteractive apt-get -f install -y"
-            steps.append(
-                self._run_step(
-                    "install-deb",
-                    f"sudo env DEBIAN_FRONTEND=noninteractive dpkg -i {shlex.quote(artifact_path)}{fallback}",
-                    timeout=1800,
+        if not strategy:
+            # 历史单制品配方：沿用按类型自动安装/解包
+            if artifact.kind == "rpm":
+                steps.append(self._run_step("install-rpm", f"sudo rpm -Uvh --replacepkgs {shlex.quote(artifact_path)}", timeout=1800))
+            elif artifact.kind == "deb":
+                fallback = "" if self.spec.get("offline_only") else " || sudo env DEBIAN_FRONTEND=noninteractive apt-get -f install -y"
+                steps.append(
+                    self._run_step(
+                        "install-deb",
+                        f"sudo env DEBIAN_FRONTEND=noninteractive dpkg -i {shlex.quote(artifact_path)}{fallback}",
+                        timeout=1800,
+                    )
                 )
-            )
-        elif artifact.kind == "offline-bundle":
-            steps.append(self._run_step("unpack-bundle", f"sudo tar -xzf {shlex.quote(artifact_path)} -C {shlex.quote(remote_dir)}", timeout=900))
+            elif artifact.kind == "offline-bundle":
+                steps.append(self._run_step("unpack-bundle", f"sudo tar -xzf {shlex.quote(artifact_path)} -C {shlex.quote(remote_dir)}", timeout=900))
+        # 脚本/命令模式由安装脚本或用户命令自行管理安装（包括 dpkg/rpm/docker），不重复安装
         steps.extend(self.recipe_steps())
         if self.spec.get("service"):
             service = str(self.spec["service"])
@@ -258,6 +308,12 @@ class NativeAdapter(DeploymentExecutor):
             "processes": self.connector.exec("ps -eo pid,comm --sort=-%cpu | head -15", timeout=60).stdout.strip().splitlines(),
             "listening": self.connector.exec("ss -lntp 2>/dev/null | head -30 || netstat -lntp 2>/dev/null | head -30", timeout=60).stdout.strip().splitlines(),
         }
+        if strategy in {"script", "commands"} or bundle_files:
+            containers = self.connector.exec(
+                "if command -v docker >/dev/null 2>&1; then sudo docker ps --format '{{.Names}}\\t{{.Status}}\\t{{.Ports}}' 2>/dev/null | head -20; fi",
+                timeout=30,
+            )
+            facts["containers"] = containers.stdout.strip().splitlines()
         return ExecutionResult(success=True, steps=steps, facts=facts)
 
 def adapter_for(mode: str, connector: GuestConnector, sandbox: Sandbox, recipe: DeploymentRecipe) -> DeploymentExecutor:

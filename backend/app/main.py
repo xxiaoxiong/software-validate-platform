@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import func, select, text
 
-from app.api import admin, auth, compatibility, deployment, environment, guest_uploads, jobs, knowledge, products, projects, read_tickets, sandbox, validation
+from app.api import admin, auth, compatibility, deployment, environment, guest_uploads, jobs, knowledge, products, projects, read_tickets, sandbox, validation, workbench
 from app.config import get_settings
 from app.db import SessionLocal, engine
 from app.errors import install_error_handlers
@@ -82,7 +82,7 @@ def create_app() -> FastAPI:
     install_error_handlers(app)
 
     for module in (auth, projects, jobs, environment, products, compatibility, sandbox, guest_uploads, deployment, admin, knowledge,
-                   validation, read_tickets):
+                   validation, read_tickets, workbench):
         app.include_router(module.router, prefix="/api/v1")
 
     @app.get("/healthz", response_class=PlainTextResponse)

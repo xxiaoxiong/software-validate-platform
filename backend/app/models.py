@@ -525,6 +525,27 @@ class AcceptanceChecklist(Base, TimestampMixin):
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
 
 
+class DeliveryBundle(Base, TimestampMixin):
+    """版本化交付集合：多个真实交付文件 + 角色/相对路径，发布后冻结 manifest 摘要。"""
+
+    __tablename__ = "delivery_bundles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    product_version_id: Mapped[int | None] = mapped_column(ForeignKey("product_versions.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), default="draft", nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    # [{artifact_id, role, logical_path, sha256, size_bytes, kind, name}]
+    files: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    manifest_sha256: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    published_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    published_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class DeploymentRun(Base, TimestampMixin):
     __tablename__ = "deployment_runs"
 
@@ -534,6 +555,8 @@ class DeploymentRun(Base, TimestampMixin):
     product_version_id: Mapped[int] = mapped_column(ForeignKey("product_versions.id"), nullable=False)
     artifact_id: Mapped[int] = mapped_column(ForeignKey("artifacts.id"), nullable=False)
     recipe_id: Mapped[int] = mapped_column(ForeignKey("deployment_recipes.id"), nullable=False)
+    bundle_id: Mapped[int | None] = mapped_column(ForeignKey("delivery_bundles.id"))
+    bundle_manifest_sha256: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     contract_version_id: Mapped[int | None] = mapped_column(ForeignKey("contract_versions.id"))
     plan_id: Mapped[int | None] = mapped_column(ForeignKey("reproduction_plans.id"))
     snapshot_id: Mapped[int | None] = mapped_column(ForeignKey("environment_snapshots.id"))
@@ -565,6 +588,11 @@ class ValidationTask(Base, TimestampMixin):
     title: Mapped[str] = mapped_column(String(160), nullable=False)
     request_key: Mapped[str] = mapped_column(String(64), nullable=False)
     revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # standard / explore / reverify
+    mode: Mapped[str] = mapped_column(String(16), default="standard", nullable=False)
+    draft: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    draft_revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    draft_updated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ValidationAttempt(Base, TimestampMixin):
@@ -702,10 +730,87 @@ class PreviewSession(Base, TimestampMixin):
     token_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     state: Mapped[str] = mapped_column(String(16), default="ACTIVE")
     allow_websocket: Mapped[bool] = mapped_column(Boolean, default=True)
+    # path: /p/<token>/ 轻量诊断预览；origin: 独立站点域 Host 路由应用访问
+    access_mode: Mapped[str] = mapped_column(String(16), default="path", nullable=False)
+    endpoint_id: Mapped[int | None] = mapped_column(ForeignKey("application_endpoints.id", ondelete="SET NULL"))
+    # origin 模式下的完整 Host（<label>.<app_access_domain>[:port]），用于 Host 路由授权
+    app_host: Mapped[str] = mapped_column(String(200), default="", nullable=False)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     last_access_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class StageOperation(Base, TimestampMixin):
+    """一次确认后的后台编排阶段：单一权威状态、进度与错误建议。"""
+
+    __tablename__ = "stage_operations"
+    __table_args__ = (UniqueConstraint("attempt_id", "stage", name="uq_stage_operation_attempt_stage"),
+                      Index("ix_stage_operation_attempt", "attempt_id", "id"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    attempt_id: Mapped[int] = mapped_column(ForeignKey("validation_attempts.id", ondelete="CASCADE"), nullable=False)
+    stage: Mapped[str] = mapped_column(String(32), nullable=False)
+    # PENDING / RUNNING / SUCCEEDED / FAILED / BLOCKED / WAITING_MANUAL / SKIPPED
+    state: Mapped[str] = mapped_column(String(24), default="PENDING", nullable=False)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    counters: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    error: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    recovery_hint: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ApplicationEndpoint(Base, TimestampMixin):
+    """尝试绑定的应用入口：端口/协议/路径 + 真实探测结论 + 访问授权状态。"""
+
+    __tablename__ = "application_endpoints"
+    __table_args__ = (Index("ix_application_endpoint_attempt", "attempt_id", "id"),
+                      Index("ix_application_endpoint_sandbox", "sandbox_id", "id"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    attempt_id: Mapped[int | None] = mapped_column(ForeignKey("validation_attempts.id", ondelete="CASCADE"))
+    sandbox_id: Mapped[int | None] = mapped_column(ForeignKey("sandboxes.id", ondelete="CASCADE"))
+    deployment_run_id: Mapped[int | None] = mapped_column(ForeignKey("deployment_runs.id", ondelete="SET NULL"))
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    protocol: Mapped[str] = mapped_column(String(8), default="http", nullable=False)
+    guest_host: Mapped[str] = mapped_column(String(64), default="127.0.0.1", nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False)
+    path: Mapped[str] = mapped_column(String(256), default="/", nullable=False)
+    # declared（用户声明）/ compose（Compose 端口解析）/ discovered（Guest 监听发现）
+    source: Mapped[str] = mapped_column(String(16), default="declared", nullable=False)
+    # UNKNOWN / REACHABLE / UNREACHABLE / LISTEN_LOCAL_ONLY / NOT_LISTENING / GATEWAY_ERROR
+    probe_status: Mapped[str] = mapped_column(String(24), default="UNKNOWN", nullable=False)
+    probe_detail: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    # pending（未授权暴露）/ active / revoked
+    access_state: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class ManualInstallationSession(Base, TimestampMixin):
+    """手工探索/安装会话：真实终端/文件操作为主，显式记录可重放步骤。"""
+
+    __tablename__ = "manual_installation_sessions"
+    __table_args__ = (Index("ix_manual_session_attempt", "attempt_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    attempt_id: Mapped[int | None] = mapped_column(ForeignKey("validation_attempts.id", ondelete="CASCADE"))
+    sandbox_id: Mapped[int] = mapped_column(ForeignKey("sandboxes.id", ondelete="CASCADE"), nullable=False)
+    operator_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    operator_name: Mapped[str] = mapped_column(String(128), default="")
+    environment_fingerprint: Mapped[str] = mapped_column(String(160), default="")
+    # ACTIVE / VERIFIED / CHECK_FAILED / CLOSED / CONVERTED
+    state: Mapped[str] = mapped_column(String(20), default="ACTIVE", nullable=False)
+    # [{seq, name, command, at, note, result}]
+    steps: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    conclusion: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ReadTicket(Base):
