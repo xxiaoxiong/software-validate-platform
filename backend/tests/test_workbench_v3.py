@@ -505,6 +505,76 @@ def test_endpoint_probe_layers_without_mocking_control_plane(client, auth, proje
     assert missing["probe_status"] == "NOT_LISTENING" and missing["probe_detail"]["next_step"]
 
 
+def test_endpoint_probe_localizes_http_ssh_and_relay_failures(client, auth, project_id, monkeypatch):
+    import socket
+
+    from app.errors import ApiError
+    from app.sandbox import service as sandbox_service
+    from app.sandbox.agent_client import HostAgentClient
+
+    class Conn:
+        def __init__(self, http_code: str, exit_code: int = 0):
+            self.http_code, self.exit_code = http_code, exit_code
+
+        def exec(self, command, timeout=30):
+            if "ss -lnt" in command:
+                return types.SimpleNamespace(exit_code=0, stdout="0.0.0.0:8080\n", stderr="")
+            return types.SimpleNamespace(exit_code=self.exit_code, stdout=self.http_code, stderr="")
+
+        def close(self):
+            pass
+
+    platform = _seed_platform(project_id)
+    with SessionLocal() as session:
+        sandbox = Sandbox(
+            project_id=project_id, name="v3-probe-errors", template_id=platform["template_id"], node_id=platform["node_id"],
+            backend="kvm", state="RUNNING", repro_status="VERIFIED", domain_name="vvp-v3-probe-errors", ssh_port=23008,
+            detail={}, network_config={"mode": "isolated"},
+        )
+        session.add(sandbox)
+        session.commit()
+        sandbox_id = sandbox.id
+    endpoint = client.post(f"/api/v1/projects/{project_id}/application-endpoints", headers=auth, json={
+        "sandbox_id": sandbox_id, "name": "错误分层", "port": 8080}).json()
+    endpoint_id = endpoint["id"]
+
+    monkeypatch.setattr(sandbox_service, "_ssh_connector", lambda session, sandbox: Conn("000", exit_code=7))
+    http_failed = client.post(f"/api/v1/projects/{project_id}/application-endpoints/{endpoint_id}/probe", headers=auth).json()
+    assert http_failed["probe_status"] == "UNREACHABLE"
+    layers = {row["layer"]: row["status"] for row in http_failed["probe_detail"]["layers"]}
+    assert layers["guest_listen"] == "PASS" and layers["guest_http"] == "FAIL"
+    assert "HTTP 未返回有效状态码" in http_failed["probe_detail"]["next_step"]
+
+    def ssh_down(_session, _sandbox):
+        raise ApiError("SSH_CHANNEL_FAILED", "Guest SSH 通道不可达", status_code=502)
+
+    monkeypatch.setattr(sandbox_service, "_ssh_connector", ssh_down)
+    ssh_failed = client.post(f"/api/v1/projects/{project_id}/application-endpoints/{endpoint_id}/probe", headers=auth).json()
+    assert ssh_failed["probe_status"] == "GATEWAY_ERROR"
+    assert ssh_failed["probe_detail"]["layers"][0]["layer"] == "ssh"
+    assert "SSH" in ssh_failed["probe_detail"]["next_step"]
+
+    monkeypatch.setattr(HostAgentClient, "add_relays", lambda self, name, relays: {"ok": True})
+    monkeypatch.setattr(HostAgentClient, "remove_relays", lambda self, name, ports, **kw: {"ok": True})
+    monkeypatch.setenv("VVP_APP_ACCESS_DOMAIN", "verify-apps.localhost")
+    monkeypatch.setenv("VVP_APP_ACCESS_PUBLIC_BASE", "http://verify-apps.localhost:8090")
+    get_settings.cache_clear()
+    try:
+        issued = client.post(f"/api/v1/projects/{project_id}/application-endpoints/{endpoint_id}/access", headers=auth, json={})
+        assert issued.status_code == 200, issued.text
+        monkeypatch.setattr(sandbox_service, "_ssh_connector", lambda session, sandbox: Conn("200"))
+        monkeypatch.setattr(socket, "create_connection", lambda *a, **k: (_ for _ in ()).throw(OSError("relay closed")))
+        relay_failed = client.post(f"/api/v1/projects/{project_id}/application-endpoints/{endpoint_id}/probe", headers=auth).json()
+        assert relay_failed["probe_status"] == "GATEWAY_ERROR"
+        relay_layers = {row["layer"]: row["status"] for row in relay_failed["probe_detail"]["layers"]}
+        assert relay_layers["guest_listen"] == "PASS" and relay_layers["relay"] == "FAIL"
+        assert "中继端口不可达" in relay_failed["probe_detail"]["next_step"]
+    finally:
+        monkeypatch.delenv("VVP_APP_ACCESS_DOMAIN", raising=False)
+        monkeypatch.delenv("VVP_APP_ACCESS_PUBLIC_BASE", raising=False)
+        get_settings.cache_clear()
+
+
 def test_workbench_summary_aggregates_actions(client, auth, project_id):
     platform = _seed_platform(project_id)
     draft, snapshot_id, bundle = _ready_draft(client, auth, project_id, platform)
@@ -797,3 +867,19 @@ def test_sandbox_revoke_sessions_marks_active_endpoint_revoked(client, auth, pro
         session.commit()
     with SessionLocal() as session:
         assert session.get(ApplicationEndpoint, endpoint_id).access_state == "revoked"
+
+
+def test_guest_file_path_policy_rejects_traversal_and_denied_paths():
+    from app.errors import ApiError
+    from app.sandbox.guest import check_guest_path
+
+    assert check_guest_path("/opt/vvp-app/install.sh") == "/opt/vvp-app/install.sh"
+    assert check_guest_path("/home/vvp") == "/home/vvp"
+    for bad in ("relative/path", "/opt/../etc/passwd", "/opt/vvp-app/./a"):
+        with pytest.raises(ApiError) as failure:
+            check_guest_path(bad)
+        assert failure.value.error_code == "INVALID_PATH", bad
+    for denied in ("/etc/shadow", "/proc/self/environ", "/dev/sda", "/run/secrets/token", "/boot/vmlinuz"):
+        with pytest.raises(ApiError) as failure:
+            check_guest_path(denied)
+        assert failure.value.error_code == "FORBIDDEN_PATH", denied
