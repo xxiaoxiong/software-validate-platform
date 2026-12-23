@@ -106,8 +106,8 @@ const businessStages = computed(() => {
   else if (att) env = ['FAILED', 'BLOCKED', 'NEEDS_MANUAL_RECOVERY'].includes(stageMap.value.sandbox?.state) ? 'error' : 'active'
   let deploy = 'pending'
   if (manualWaiting.value) deploy = manual.value && ['VERIFIED', 'CONVERTED'].includes(manual.value.state) ? 'done' : 'active'
-  else if (run) deploy = run.state === 'SUCCEEDED' ? 'done' : ['FAILED', 'CHECKS_FAILED', 'UNKNOWN'].includes(run.state) ? 'error' : 'active'
-  else if (att) deploy = ['FAILED', 'BLOCKED', 'NEEDS_MANUAL_RECOVERY'].includes(stageMap.value.deploy?.state) ? 'error' : (stageMap.value.deploy?.state === 'RUNNING' ? 'active' : 'pending')
+  else if (run) deploy = run.state === 'SUCCEEDED' ? 'done' : ['FAILED', 'CHECKS_FAILED', 'UNKNOWN', 'CANCELLED'].includes(run.state) ? 'error' : 'active'
+  else if (att) deploy = ['FAILED', 'BLOCKED', 'NEEDS_MANUAL_RECOVERY', 'CANCELLED'].includes(stageMap.value.deploy?.state) ? 'error' : (stageMap.value.deploy?.state === 'RUNNING' ? 'active' : 'pending')
   let accept = 'pending'
   if (run) accept = run.acceptance_signed_at ? 'done' : run.state === 'SUCCEEDED' ? 'active' : run.state === 'CHECKS_FAILED' ? 'error' : 'pending'
   else if (manualWaiting.value) accept = manual.value?.state === 'VERIFIED' ? 'active' : 'pending'
@@ -127,12 +127,13 @@ const focus = computed(() => {
   if (!att) {
     return { tone: 'pending', title: '尚未确认部署方案', detail: '返回草稿完善目标环境、软件交付与安装方式，检查就绪后确认一次即可开始。', action: 'draft' }
   }
-  const problem = ['precheck', 'plan', 'sandbox', 'repro', 'deploy', 'checks', 'endpoints'].map(key => stageMap.value[key]).find(row => row && ['FAILED', 'BLOCKED', 'NEEDS_MANUAL_RECOVERY'].includes(row.state))
+  const problem = ['precheck', 'plan', 'sandbox', 'repro', 'deploy', 'checks', 'endpoints'].map(key => stageMap.value[key]).find(row => row && ['FAILED', 'BLOCKED', 'NEEDS_MANUAL_RECOVERY', 'CANCELLED'].includes(row.state))
   if (problem) {
+    const cancelled = problem.state === 'CANCELLED'
     return {
-      tone: 'error', title: `${STAGE_LABELS[problem.stage] || problem.stage}：${STAGE_STATES[problem.state]}`,
-      detail: problem.error?.message || problem.recovery_hint || '查看安装与日志标签了解具体原因。',
-      hint: problem.recovery_hint, action: 'resume', problem,
+      tone: cancelled ? 'pending' : 'error', title: `${STAGE_LABELS[problem.stage] || problem.stage}：${STAGE_STATES[problem.state]}`,
+      detail: problem.error?.message || problem.recovery_hint || (cancelled ? '该验证已被取消；可新建尝试重新执行，当前环境与已上传文件保留供核对。' : '查看安装与日志标签了解具体原因。'),
+      hint: problem.recovery_hint, action: cancelled ? 'new-attempt' : 'resume', problem,
     }
   }
   if (manualWaiting.value) {
@@ -649,6 +650,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(pollTimer) })
         </div>
         <div class="focus-actions">
           <RouterLink v-if="focus.action === 'draft'" class="button primary" :to="{ name: 'validation-new', params: { projectId }, query: { task: taskId } }">继续完善草稿</RouterLink>
+          <RouterLink v-if="focus.action === 'new-attempt'" class="button primary" :to="{ name: 'validation-new', params: { projectId }, query: { from: taskId } }">新建尝试重新执行</RouterLink>
           <button v-if="focus.action === 'resume' && isEngineer" type="button" class="primary" :disabled="actionBusy === 'resume'" @click="resumeOrchestration">
             <Play :size="15" />{{ actionBusy === 'resume' ? '正在提交恢复…' : '恢复/继续编排' }}
           </button>
