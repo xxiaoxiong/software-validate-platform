@@ -4,7 +4,6 @@ import { Plus, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { formatTime } from '../app/presentation'
-import { validationContext } from '../app/validation-context'
 import PageHeader from '../components/ui/PageHeader.vue'
 import DataTable from '../components/ui/DataTable.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
@@ -15,13 +14,8 @@ const route = useRoute()
 const router = useRouter()
 const allowed = role => ['delivery', 'engineer', 'admin'].includes(role)
 const editable = computed(() => allowed(props.projectRole) && allowed(props.user?.role))
-const context = computed(() => validationContext(route.query))
-const dialog = ref(null)
-const title = ref('')
 const error = ref('')
-const formError = ref('')
 const loading = ref(false)
-const creating = ref(false)
 const page = ref(1)
 const data = ref({ items: [], total: 0 })
 const phases = {
@@ -42,7 +36,6 @@ const filters = ref({ ...applied.value })
 const hasFilters = computed(() => Object.values(applied.value).some(Boolean))
 const advanced = computed(() => filterKeys.slice(1).some(key => applied.value[key]))
 const filterError = ref('')
-let requestKey
 let queryNumber = 0
 
 function dayBoundary(value, nextDay = false) {
@@ -92,30 +85,6 @@ function resetFilters() {
   navigate(1, filters.value)
 }
 
-function open() {
-  if (!editable.value) return
-  title.value = ''
-  formError.value = ''
-  requestKey = crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
-  dialog.value?.showModal()
-}
-
-async function create() {
-  if (creating.value || !title.value.trim()) return
-  creating.value = true
-  formError.value = ''
-  try {
-    const task = await api.createValidationTask(props.projectId, { title: title.value, request_key: requestKey })
-    dialog.value.close()
-    await router.push({ name: 'validation-task', params: { projectId: props.projectId, taskId: task.id },
-      query: context.value })
-  } catch (failure) {
-    formError.value = failure.message
-  } finally {
-    creating.value = false
-  }
-}
-
 watch(() => route.fullPath, () => {
   if (route.name === 'wizard') {
     filters.value = { ...applied.value }
@@ -125,7 +94,6 @@ watch(() => route.fullPath, () => {
 
 onMounted(() => {
   load()
-  if ((context.value.snapshot || context.value.source_product || route.query.new === '1') && editable.value) open()
 })
 </script>
 
@@ -133,7 +101,7 @@ onMounted(() => {
   <div>
     <PageHeader title="验证任务" description="管理验证任务及历史尝试。绑定的资产、虚机任务和报告可在重新登录后恢复。">
       <template #actions><button type="button" :disabled="loading" @click="load()"><RefreshCw :size="15" />刷新</button>
-        <button v-if="editable" type="button" class="primary" @click="open"><Plus :size="15" />新建验证任务</button>
+        <button v-if="editable" type="button" class="primary" @click="router.push({ name: 'validation-new', params: { projectId } })"><Plus :size="15" />新建部署验证</button>
       </template>
     </PageHeader>
     <section class="surface">
@@ -164,7 +132,8 @@ onMounted(() => {
       <DataTable v-else-if="data.items.length" label="验证任务列表">
         <thead><tr><th scope="col">验证任务</th><th scope="col">环境与产品</th><th scope="col">阶段</th><th scope="col">当前结论</th><th scope="col">创建时间</th></tr></thead>
         <tbody><tr v-for="item in data.items" :key="item.id">
-          <td><RouterLink :to="{ name: 'validation-task', params: { projectId, taskId: item.id } }">{{ item.title }} <code>#{{ item.id }}</code></RouterLink></td>
+          <td><RouterLink :to="{ name: 'validation-workspace', params: { projectId, taskId: item.id } }">{{ item.title }} <code>#{{ item.id }}</code></RouterLink>
+            <RouterLink class="muted small" :to="{ name: 'validation-task', params: { projectId, taskId: item.id } }">旧版向导</RouterLink></td>
           <td v-if="item.current_attempt">
             <span v-if="item.customer_name">{{ item.customer_name }} · </span>{{ item.current_attempt.binding.snapshot_alias }}
             <div class="muted">{{ item.current_attempt.binding.product_name }} {{ item.current_attempt.binding.version_name }}</div>
@@ -175,24 +144,12 @@ onMounted(() => {
         </tr></tbody>
       </DataTable>
       <StatePanel v-else-if="hasFilters" title="暂无匹配任务" detail="调整客户、产品、阶段、状态或创建时间筛选。" />
-      <StatePanel v-else title="暂无验证任务" detail="新建任务并固定客户快照和软件资产后，即可开始验证。" />
+      <StatePanel v-else title="暂无验证任务" detail="点击「新建部署验证」，在同一任务中完成目标环境、软件交付、安装方式选择与就绪检查。" />
       <footer v-if="data.total > data.page_size" class="pagination"><span>共 {{ data.total }} 条 · 第 {{ page }} 页</span>
         <button :disabled="page === 1 || loading" @click="navigate(page - 1)">上一页</button>
         <button :disabled="page * data.page_size >= data.total || loading" @click="navigate(page + 1)">下一页</button>
       </footer>
     </section>
-
-    <dialog ref="dialog" class="confirm-dialog" aria-labelledby="validation-dialog-title">
-      <form class="dialog-form" @submit.prevent="create">
-        <h2 id="validation-dialog-title">新建验证任务</h2>
-        <p v-if="context.snapshot" class="muted">将带入快照 #{{ context.snapshot }}，请在准备阶段核对。</p>
-        <p v-if="context.source_version" class="muted">将带入产品版本 #{{ context.source_version }}，请核对后选择制品、配方及契约。</p>
-        <label for="validation-title">任务名称</label><input id="validation-title" v-model.trim="title" maxlength="160" required autofocus />
-        <p v-if="formError" class="inline-error" role="alert">{{ formError }}</p>
-        <div class="dialog-actions"><button type="button" :disabled="creating" @click="dialog.close()">取消</button>
-          <button class="primary" :disabled="creating || !title">创建并准备资产</button></div>
-      </form>
-    </dialog>
   </div>
 </template>
 

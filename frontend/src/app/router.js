@@ -2,7 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { groups } from './navigation'
 
 const views = {
-  dashboard: () => import('../views/Dashboard.vue'),
+  dashboard: () => import('../views/Workbench.vue'),
   environments: () => import('../views/Environments.vue'),
   products: () => import('../views/Products.vue'),
   wizard: () => import('../views/ValidationTasks.vue'),
@@ -21,6 +21,18 @@ const routes = groups.flatMap(group => group.items.map(item => ({
   meta: { title: item.label, group: group.label, admin: item.admin === true },
 })))
 routes.push(
+  {
+    path: '/projects/:projectId(\\d+)/validation/new',
+    name: 'validation-new',
+    component: () => import('../views/NewValidation.vue'),
+    meta: { title: '新建部署验证', group: '验证', parent: 'dashboard' },
+  },
+  {
+    path: '/projects/:projectId(\\d+)/validation/:taskId(\\d+)',
+    name: 'validation-workspace',
+    component: () => import('../views/TaskWorkspace.vue'),
+    meta: { title: '验证工作区', group: '验证', parent: 'dashboard' },
+  },
   {
     path: '/projects/:projectId(\\d+)/wizard/:taskId(\\d+)',
     name: 'validation-task',
