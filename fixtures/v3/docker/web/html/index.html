@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>资产登记 · 交付验证样例</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main>
+    <header><h1 id="app-title">资产登记系统</h1><button id="logout" type="button" hidden data-testid="logout">注销</button></header>
+    <section id="login-panel">
+      <h2>登录</h2>
+      <form id="login-form" data-testid="login-form">
+        <label>用户名 <input id="username" name="username" autocomplete="username" value="demo" required /></label>
+        <label>密码 <input id="password" name="password" type="password" autocomplete="current-password" required /></label>
+        <button type="submit" data-testid="login-submit">登录</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
+      <p class="muted">测试账号：demo / Demo@12345</p>
+    </section>
+    <section id="app-panel" hidden>
+      <form id="record-form" data-testid="record-form">
+        <label>资产名称 <input id="record-title" maxlength="160" required placeholder="例如：测试服务器 A" /></label>
+        <button type="submit" data-testid="record-submit">登记记录</button>
+      </form>
+      <ul id="records" data-testid="records"></ul>
+      <p class="muted">共 <output id="record-count" data-testid="record-count">0</output> 条记录（PostgreSQL 持久化）</p>
+    </section>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>

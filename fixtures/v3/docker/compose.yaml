@@ -1,0 +1,44 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: demo-pass-local
+      POSTGRES_DB: demo
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demo -d demo"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+  api:
+    image: demo/api:2.1
+    environment:
+      DATABASE_URL: postgresql://demo:demo-pass-local@db:5432/demo
+      APP_NAME: ${APP_NAME:-交付示例资产登记}
+    volumes:
+      - ./config:/srv/config:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [backend]
+
+  web:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./web/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./web/html:/usr/share/nginx/html:ro
+    depends_on:
+      - api
+    networks: [backend]
+
+networks:
+  backend: {}
+
+volumes:
+  dbdata: {}
