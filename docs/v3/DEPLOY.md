@@ -57,4 +57,10 @@ docker compose --env-file artifacts/v3/stack.env -f docker-compose.yml -f infra/
 
 ## 8. 容量与资源
 - 单 Guest 模板需覆盖交付包上传传输 + 镜像展开 + 容器层 + 应用数据/日志与余量；界面在就绪检查给出估算（非固定倍率），实际以 Guest 内磁盘检查/ENOSPC 为准。
-- 节点并发受模板内存/磁盘/CPU 上限约束；实测 2 台 4 GiB 模板 Guest 运行时第 3 台被节点 `max_memory_mb=8192` 拒绝并在阶段中明确失败（清理后恢复）。
+- 节点并发受模板内存/磁盘/CPU 上限约束；实测 4 台 1c2g Guest 并存（峰值域 4）第 5 台 2c4g 被节点 `max_memory_mb=8192` 以 `CAPACITY_EXCEEDED` 拒绝并在阶段中明确失败；Docker 5GiB + 原生 5GiB 两台 2c4g（4GiB+4GiB=8GiB）混合并存均成功（244s），清理后恢复。当前 Worker 单进程同步顺序执行编排（Guest 可并存，但安装不同时并发）；同时段并行安装需评估并验证多 Worker 部署方案。
+
+## 9. 运行时健康等待、超时与生命周期配置
+- 新生成/手工转换的配方 spec 默认：`observe_seconds=5`、`ready_timeout_seconds=60`、`check_interval_seconds=2`（退避上限 5s）。自动检查先评估存活类项，未通过则在总时限内重试至就绪或超时，随后执行观察窗口复查；每项证据写入 `readiness{attempts,waited_seconds,timeout_seconds,ready}` 与 `observed_seconds`。旧配方缺省该字段时为 0（保持旧行为），可通过配方 spec 调整。
+- 部署步骤超时（`DEPLOYMENT_RECOVERY_REQUIRED + TimeoutError + unit_stopped`）持久化为 `exit_code=124` 的明确失败步骤并保留现场。
+- 沙箱默认 TTL 12h；到期回收前会自动保护：活动部署/编排 +1h（`detail.ttl_auto_extend.reason=active_work`），成功未签验 +24h（`pending_acceptance`）；`POST /api/v1/projects/{pid}/sandboxes/{sid}/extend {"ttl_hours":12}` 显式续期并记录 `detail.ttl_last_extend`。
+- 独立站点域授权每次 `/api/v1/preview/authorize` 实时校验用户仍启用且具备项目成员角色；移除成员/停用/停止/撤销/过期/删除后旧链接立即拒绝（重新签发即轮换令牌）。

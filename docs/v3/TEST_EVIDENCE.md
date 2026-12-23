@@ -1,64 +1,103 @@
 # V3 测试证据与复现说明
 
 证据目录：`artifacts/v3/evidence/`（本地保留、`.gitignore` 忽略，不提交截图/数据库/凭据）。
-复现脚本：`scripts/v3/browser_*.py`（浏览器动作）、`scripts/v3/build_fixtures.py`（构建样例交付）、`scripts/v3/acceptance_index.py`（验收清单汇总）。脚本从环境变量读取 `VVP_V3_BASE_URL`、`VVP_V3_ADMIN_PASSWORD`、`VVP_V3_EVIDENCE_DIR` 等，不在仓库中保存密码。
+复现脚本：`scripts/v3/browser_*.py`（公开脱敏浏览器流程：`browser_directory_import.py` 对应 E03、`browser_large_native.py` 对应 E13 1GiB/5GiB、`browser_health_wait.py` 对应 E16 慢启动，另有 docker/native/manual/authenticated 第一轮脚本）、`scripts/v3/build_fixtures.py`（构建样例交付，支持 `--with-large` / `--native-large`）、`scripts/v3/acceptance_index.py`（验收汇总）。本地中间取证脚本在 `artifacts/v3/r2_*.py`（gitignore），密码/密钥来自本地忽略文件 `artifacts/v3/stack.env`（脚本通过 `VVP_V3_ADMIN_PASSWORD` 等环境变量读取），不入库。
 
-## 1. 静态与自动化测试
+## 1. 静态与自动化测试（最近一次全量）
 
 | 检查 | 命令（工作目录） | 结果 |
 |---|---|---|
-| 后端基线 | `cd backend && PYTHONPATH=. VVP_TEST_DATABASE_URL=<test pg> python -m pytest -q` | 基线 **104 passed** |
-| 后端 V3 后全量 | 同上 | **114 passed**（新增 `tests/test_workbench_v3.py` 10 项：草稿乐观锁与跨项目隔离、交付包清单冻结/冲突/不可变/修订/跨项目、归档穿越/绝对路径/越界符号链接/可疑归档拒绝、预检就绪与候选规则/建议入口、预检阻断（缺环境/缺交付/架构不匹配）、一次确认编排与幂等及旧任务字段兼容、手动模式无配方编排、独立站点域 Host 授权/错误 Host 拒绝/撤销、不 mock 控制面的端点分层探测、工作台聚合） |
-| 后端 Lint | `ruff check backend/app backend/tests scripts`（根目录） | 无告警 |
+| 后端全量测试 | `cd backend && PYTHONPATH=. VVP_TEST_DATABASE_URL=<test pg> python -m pytest -q` | **120 passed**（基线 104；`tests/test_workbench_v3.py` 16 项：草稿乐观锁/跨项目、交付包冻结/修订/同 basename 不同目录/冲突/跨项目、归档穿越/链接/特殊文件拒绝、预检就绪/候选规则/阻断缺资产与架构不符/缺事实与镜像、一次确认幂等与并发锁、已发布配方复用不新建版本、手动无配方编排、独立源 Host 授权/撤销/成员角色移除拒绝、分层探测、工作台聚合、TTL 保护与显式续期、慢启动健康等待与观察窗口） |
+| 后端 Lint | `python -m ruff check --config backend/pyproject.toml backend/app backend/tests scripts` | All checks passed |
 | 前端类型检查/构建 | `cd frontend && npm run typecheck && npm run build` | 通过，`dist` 正常产出 |
-| 迁移升级/降级/再升级 | 以 `vvplocal` 历史库副本 `vvp_v3_upgrade` 执行 `alembic upgrade head` → `downgrade -1` → `upgrade head` | 升级新增 4 表、旧 23 份报告与 92 个任务保留；降级移除新增对象且旧数据仍为 23 份报告；再升级成功；临时库已删除 |
+| 迁移升级/降级/再升级 | 历史 `vvplocal` 库副本 `vvp_v3_upgrade`：`alembic upgrade head` → `downgrade -1` → `upgrade head` | 升级新增表/列、旧 23 份报告与 92 个任务保留；降级移除新增对象且旧数据不变；再升级成功；临时库已删除 |
+| 验收索引 | `python scripts/v3/acceptance_index.py` | PASS 21 / IN_PROGRESS 5 / BLOCKED 4，退出码 2（不隐藏未完成项） |
 
 ## 2. 真实运行环境（隔离栈）
-- 隔离 Compose 项目 `vvpv3`：控制面/网关 `http://127.0.0.1:18288`，路径预览 18289，独立应用访问 18290（`VVP_APP_ACCESS_DOMAIN=verify-apps.localhost`），PostgreSQL 55442，挂接既有执行节点网络 `vvp-local-lab`。
-- 执行节点 `lab-node-v3` → `tcp://vvp-lab:22200`（真实 `libvirtd`/KVM，`kvm=true`，`relay_host=vvp-lab`）。
-- 系统镜像 `ubuntu-22.04-amd64-v3`：真实经 `image.validate` 启动验证（`agent_boot` 证明，sha256 `3b788f8261b332ecda073aae2d3eed458b54a824479c045a4902bc4861932143`）。
-- 模板 `ubuntu-22.04-kvm-2c4g`（id=2）：2 vCPU / 4096 MiB / 30 GiB / isolated 网络。
-- 客户环境样例：`artifacts/v3/customer-jammy.json` 为平台采集器从上述模板干净 Guest 收集的真实原始报告；`fixtures/v3/environment/customer-a-ubuntu2204-docker.json` 在其基础上按"客户目标 Ubuntu 22.04 + Docker 24.0.7"建模（仅改 report_id/匿名别名与 `container.docker.*` 期望事实），用于触发真实的环境差异/复现门禁。
 
-## 3. 真实 KVM 垂直切片结果
+- 隔离 Compose 项目 `vvpv3`：工作台 `http://127.0.0.1:18288`，路径预览 18289，独立应用访问 18290（`VVP_APP_ACCESS_DOMAIN=verify-apps.localhost`），PostgreSQL 55442，挂接既有执行节点网络 `vvp-local-lab`。
+- 执行节点 `lab-node-v3` → `tcp://vvp-lab:22200`（真实 `libvirtd`/KVM，`kvm=true`，`relay_host=vvp-lab`，`max_memory_mb=8192`、`max_vcpu=8`、`max_domains=6`）。
+- 系统镜像 `ubuntu-22.04-amd64-v3`：真实经 `image.validate` 启动验证（sha256 `3b788f8261b332ecda073aae2d3eed458b54a824479c045a4902bc4861932143`）。
+- 模板：`ubuntu-22.04-kvm-2c4g`（id=2，2 vCPU/4096 MiB/30 GiB/isolated）；`ubuntu-22.04-kvm-1c2g`（id=7，1 vCPU/2048 MiB/20 GiB，E24）。
+- 客户环境样例：平台采集器从上述模板干净 Guest 收集的真实报告建模（`fixtures/v3/environment/customer-a-ubuntu2204-docker.json`，期望 Ubuntu 22.04 + Docker 24.0.7）。真实 Guest 无预装 Docker，由 Worker 离线资产安装 27.5.1，复现结论如实为 `DEGRADED`。
 
-### 3.1 Docker 多服务交付（真实浏览器 → 后台编排 → 真实应用访问 → 验收 → 报告）
-- 任务 #4 / 尝试 #2 / 沙箱 #3 / 部署运行 #1；样例交付集合 `delivery-v2.1`：**11 个文件、610,533,060 字节（约 0.57 GiB）**，含 `demo/api:2.1`、`nginx:1.27-alpine`、`postgres:16-alpine` 三个 docker save 归档、Compose 文件、`.env.example`、配置、静态前端与文档。
-- 浏览器流程（`scripts/v3/browser_docker_bundle.py`）：登录 → 工作台 → 新建部署验证 → 就地导入客户报告 JSON → 普通多选 11 文件并校正相对路径/类型/角色 → 上传/解析并自动保存交付集合草稿 → 选择 Docker Compose → 预检就绪（无阻断）→ 一次确认。证据：`01-workbench.png`、`02-bundle-queue.png`、`03-bundle-uploaded.png`、`04-preflight.json`、`05-preflight.png`、`06-workspace-started.png`、`08-workspace.json`、`09-workspace-final.png`。
-- 编排（任务事件 `08-workspace.json`，实际耗时 **85.0 s**：12:51:30.294→12:52:55.326 UTC，不含此前浏览器上传耗时）：
-  - precheck `PASS`、plan 自动确认、沙箱真实创建并复采、`repro=DEGRADED`（客户 Docker 24.0.7 vs Guest 预装阶段缺失，非关键差异，真实接受门禁允许）、交付包逐文件传输+SHA 校验、Guest 离线安装 Docker 27.5.1、逐个 `docker load` 3 个归档、镜像架构核对、`compose --pull never --no-build up`、3 条自动检查全部 PASS（端口 8080、HTTP 200、磁盘余量）、部署后漂移 `STABLE`（Docker 版本差异属于 `expected_environment_changes`）。
-  - 部署运行 #1 的安装+检查阶段耗时 36.9 s（12:52:18.114→12:52:55.064 UTC）。
-- 应用访问与验收（`scripts/v3/browser_authenticated_access.py`，`access_acceptance_result.json`、截图 `10`–`15`）：
-  - 打开应用获得独立站点域地址 `http://<32hex>.verify-apps.localhost:18290/`，Web 前端静态资源、`/api` 同源代理、真实 PostgreSQL 会话登录（demo）成功；登记记录 → 刷新后仍可见（数据库持久化）；注销后刷新回到登录页且 `/api/records` 返回 401。
-  - Cookie 边界：应用 Cookie 仅为 `sid`（`HttpOnly=true`、`SameSite=Lax`、`domain=<32hex>.verify-apps.localhost`）；控制面 `127.0.0.1` 下无任何 Cookie。
-  - 验收清单 4 项逐项记录 PASS 并签验成功；生成报告 v1 `CONDITIONAL`（真实原因：复现 DEGRADED），下载 HTML（18,609 字节，SHA-256 `7ad1a1ca008824fec17a03485570f5b5e0d19e3a901cd0dd2cc8ed5e6144a5c4`）与归档摘要一致；报告包含交付集合清单/manifest、应用入口与访问范围、人工验收等章节，无令牌/凭据。
+## 3. 第一轮真实 KVM 垂直切片（保留）
 
-### 3.2 原生安装脚本 + systemd
-- 任务 #7 / 尝试 #3 / 沙箱 #4 / 部署运行 #2；`delivery-native-v1.0`（5 个文件、14,026 字节，自有工程样例，非公司真实产品）。
-- 浏览器流程（`scripts/v3/browser_native_script.py`）：导入客户环境 → 上传 5 文件 → 选择「运行安装脚本」→ 自动建议并选中 `install.sh`（脚本排序修正后）→ root 身份、服务名 `vvp-native-demo.service`、入口 8081 → 预检就绪 → 一次确认。
-- 编排耗时 **55.4 s**（12:56:55.246→12:57:50.639 UTC；部署执行 9.0 s）：7 阶段全部 SUCCEEDED；Guest 内 `install.sh` 以 root 执行：复制应用到 `/opt/vvp-native-app`、创建系统账号与 `/var/lib/vvp-native-demo`、写入并启动 systemd 服务；自动检查（端口 8081、HTTP 200、systemd active、磁盘）全部 PASS；端点探测 `REACHABLE`。证据：`22-native-preflight.json`、`24-native-workspace.json`、`25-native-workspace.png`。
-- 浏览器经独立站点域打开原生应用：登录、登记记录、刷新读回、注销并刷新保持未登录；截图 `26-native-app.png`（说明：该次访问验证在清理沙箱前完成，控制台输出未另存 JSON 日志，证据为截图与随后 DELETE 清理记录）。
+- Docker 小样任务 #4：`delivery-v2.1` 11 文件 610,533,060 字节(0.57GiB)，web/api/db 三容器真实运行，PostgreSQL 仅私网可达；独立源登录/记录/刷新/注销 401；签验报告 v1 `CONDITIONAL`（SHA 与归档一致）；证据 `08-workspace.json`、`12-app-authenticated.png`、`v3-report-v1.html`。
+- 原生小样任务 #7：5 文件 14,026 字节，install.sh(root)+systemd 服务，检查 4/4 PASS；证据 `24-native-workspace.json`、`26-native-app.png`。
+- 手动探索任务 #12：交付文件预传输 + 真实 PTY 安装 + 复检 `VERIFIED` + 转 draft 配方 #4；证据 `manual_result.json`、`33-manual-terminal.png`、`35-manual-converted.png`。
+- 负向：复现门禁 `UNVERIFIED` 阻断样本、容量拒绝样本（2×4GiB 后第 3 台）、连续打开 relay 耗尽修复（ADR-004）、手工会话文件预传输修复（ADR-005）。
 
-### 3.3 手动安装/探索
-- 任务 #12 / 尝试 #6 / 沙箱（创建后清理）；真实浏览器（`scripts/v3/browser_manual_replay.py`）：复用已发布原生交付集合与环境，选择「手动安装 / 探索」→ 预检通过 → 确认后 44.6 s 停在 `WAITING_MANUAL`；编排先传输 5 个交付文件到 `/opt/vvp-app`（逐文件 SHA-256 校验）。
-- 工作区真实 PTY 执行 `sudo bash /opt/vvp-app/delivery-native-v1.0/install.sh` 成功（截图 `33-manual-terminal.png` 显示命令、成功输出与健康提示）；在「应用访问」声明 8081 入口后点击「安装完成，检查当前应用」→ 复检 `VERIFIED`，端点 `REACHABLE`，Guest 复采快照生成（`manual_result.json`：`verify_state=VERIFIED`，截图 `34-manual-verified.png`）。
-- 记录步骤并「生成配方草稿」→ 生成 draft 配方 #4（`state=draft`，`mode=native`，需审阅并在干净 Guest 重放）；界面明确手工结果不直接签正式（截图 `35-manual-converted.png`）。所有 `pageerror` 为空。
+## 4. 第二轮真实证据（大包、三模式、失败、生命周期、并发）
 
-### 3.4 负向与修复证据（真实过程中遇到并解决）
+### 4.1 工作台与首次导入（E01/E02/E03/E05）
+- E01：空项目工作台未就绪（缺失 已实测系统镜像/环境模板、责任 平台管理员、前往系统管理）→ 项目内登记真实镜像 probe + 模板 → 点击刷新（window 标记保留，无整页刷新）变为平台已就绪并可新建。截图 `40-e01-empty-workbench.png`、`41-e01-ready-without-reload.png`。
+- E02：工具栏从历史任务 #7 复验，3 次主动作，自动预检 `reuse_recipe=3`，56.3s SUCCEEDED，步骤未重生成配方；`r2_batch1.json`、`43-e02-reverify-prefilled.png`、`44-e02-workspace.json`。
+- E03：新建页就地导入报告 + 目录选择 `delivery-v2.1`（11 文件相对路径/类型自动推断）→ 上传解析 → Compose 自动提示 `delivery-v2.1/compose.yaml` 与 `.env.example` → 预检 ready → 一次确认；**7 主动作/3 输入面板**，真实部署 85.3s SUCCEEDED，3/3 检查 PASS，8080 REACHABLE。`r2_e03.json`、`71`–`75` 截图/预检/工作区。
+- E05：真实新建页加载 aarch64 客户画像 + x86_64 Docker 交付，预检阻断 `arch_mismatch` 等；`42-e05-arch-mismatch.png`、`42-e05-preflight.json`。
+
+### 4.2 1GiB/5GiB 有效大包与真实上传（E07/E04/E11/E13）
+- Docker 1GiB 上传（task #27，bundle #12）：12 文件 1,113,878,168 字节(1.037GiB)，18.3s，Chromium JS 堆峰值 9,888,619 字节（9.4 MiB / 9.89 MB），逐文件 SHA 与本地 manifest 一致；`r2_upload_1g.json`。
+- Docker 5GiB（task #28，bundle #13）：16 文件 5,979,270,808 字节(5.569GiB)，上传 90.5s；后台编排 140.4s（deployment 12：13:49:17→13:50:47 UTC 约 90s）；5×1GiB 资料库文件传输每片约 9.3–12.5s；`r2_large_5g.json`、`r2_large_5g_metrics.jsonl`、`61`/`62`/`63`/`64` 截图与 `62-e11-5g-report.html`。
+  - Guest 内应用 `/api/dataset` 返回 5 文件 5,368,709,120 字节与合并 SHA；独立源登录、记录写入、刷新读回、根路径/深路径、第二浏览器上下文读回、注销 401；签验后报告 v1 `CONDITIONAL`（20,939 字节，SHA-256 `401fcffeda83a5d36011b951ec551a7f8e2ca69a2426ad266e4e698a75d5c673`，与归档一致）。
+  - 资源峰值：backend 3.98GB、worker 2.28GB、PG 104MB、gateway 24MB、存储 10.76GB、宿主 D 盘剩余最低 183.1GB。
+- 原生 1GiB（task #51，bundle #18）：6 文件 1,073,757,677 字节；上传 16.1s、JS 堆峰值 10.2 MiB（10.7 MB）；部署 65.6s（1GiB SFTP 8.78s + 安装 1.58s）；应用页面资料库 `1 个文件 · 1.000 GiB`，合并 SHA-256 与宿主计算一致；记录/刷新/注销 401。
+- 原生 5GiB（task #52，bundle #19）：10 文件 5,368,724,973 字节；上传 72.5s、JS 堆峰值 11.6 MiB（12.2 MB）；部署 110.9s（5×1GiB 传输约 7.8–11.3s/文件，安装 1.49s）；Guest `du -sh /opt/vvp-app = 5.1G`、systemd active；应用页面 `5 个文件 · 5.000 GiB`，合并 SHA-256 与宿主一致；记录/刷新/注销 401。证据 `r2_native_1g.json`、`r2_native_5g.json`、`r2_native_5g_workspace.json`、`70-e13-*` 截图。
+  - 脚本参数/相对 cwd/身份在步骤命令与日志验证：`cd /opt/vvp-app/config && bash /opt/vvp-app/install.sh --non-interactive`，日志 `install.sh args: --non-interactive ; BASE_DIR=/opt/vvp-app`。
+  - 原生 5GiB 运行 Worker 内存峰值约 4.78GB（流式传输/校验下的真实峰值）。
+- E04（task #61）：`delivery-v2.1-1g` 的 480MiB 文件，60 个 8MiB 分片，上传到 10% 时已确认 6 片后关页；清除 token 重新登录后恢复同草稿/会话，仅 PUT 54 片（跳过 6 片），最终制品 SHA-256 与完整文件一致；多标签项目 1/项目 2 草稿互不污染。`r2_e04.json`、`66`/`67` 截图。
+
+### 4.3 自管 Docker 脚本、手动重放、失败与慢启动（E12/E14/E15/E16）
+- E12（task #21）：`delivery-docker-script` 由 install.sh 自己 `docker load` 3 镜像并 `docker compose up`；平台步骤仅 `docker-presence(WARNING)`→`install-docker-runtime`→`verify-docker`→脚本；`platform_load_or_compose_steps=[]`；业务登录/记录成功。`r2_docker_script.json`、`53`–`55` 截图。
+- E14（task #19）：配方 #4（由手工探索转换，`install_strategy=commands`，步骤“安装原生样例服务”）发布后，预检 `reuse_recipe=4`、`checks_source=recipe`；干净 Guest 重放 56.5s SUCCEEDED，步骤不生成新配方，真实登录/写入成功。`r2_manual_replay.json`、`50`–`52` 截图。
+- E15：
+  - 缺依赖/非 0：task #23 `fail-exit.sh` → 步骤 FAILED/exit 42，日志含 `缺少依赖 python3-extra`、修复提示，checks SKIPPED、沙箱 RUNNING；
+  - 超时：task #26 `fail-timeout.sh`（2s）→ FAILED/exit 124，stderr `执行超时：超过 2s，已停止并复核执行单元…`；
+  - 端口冲突/配置缺失：task #64 `port-conflict.sh` → OSError `[Errno 98] Address already in use` / exit 1；task #65 `missing-config.sh` → `install: cannot stat ... config/app.yaml: No such file or directory` / exit 1；均保留现场（RUNNING）、页面“步骤失败”。
+  - 证据 `r2_native_fail.json`、`r2_e15_more.json`、`56`/`58`/`78` 截图。
+- E16：
+  - 慢启动 task #56 `slow-start.sh`：systemd 立即 active、8081 延迟 8s；自动检查在 60s 总时限内重试：端口/HTTP 各 4 次尝试、等待 9.82s 就绪，随后 5s 观察复查保持 PASS；`automatic-checks` 步骤 15.21s；打开应用返回 `slow-start-ready`。证据 `r2_e16_slow.json`、`76`/`77` 截图。
+  - 停止/恢复重查任务 #18：停止服务 → 重跑检查 CHECKS_FAILED（端口/HTTP/systemd 3 项 FAIL，步骤仍 10 步不重装）→ 恢复服务 → 重跑检查 SUCCEEDED；`r2_batch2.json`、`45`/`46` 证据。
+
+### 4.4 独立源应用访问、生命周期、幂等与并发（E17/E18/E20/E21/E22/E23/E24）
+- E18（task #29 小样）：更新样例 web nginx 配置（`client_max_body_size 256m`、Upgrade map、`proxy_buffering off`）后，独立源 120MiB 附件上传 1.36s 并下载 SHA 一致；SSE `/api/events` 3 事件；WebSocket `/api/ws` 收到 hello 与 `echo:hello-ws`；深路径正常。`r2_small_e18.json`、`65-e18-app-features.png`。
+- E20（任务 #18 沙箱 #10 与单元）：成员移除旧链 403/重签 404；轮换旧 403/新 200；撤销 403；60s 过期 403/重签 200；停止后旧链 403/重签 409；清理 DELETED；独立源与路径令牌不互通、错误 Host 403、控制面无 Cookie 由单元/浏览器覆盖。`r2_batch2.json`。
+- E21（任务 #18/#28）：停止服务生成报告 v5 FAILED、未签验生成 v6 INCOMPLETE、历史 v1–v6 可查；任务 #28 报告 v1 CONDITIONAL 下载 SHA 与归档一致。`r2_batch2.json`、`r2_large_5g.json`、`62-e11-5g-report.html`。
+- E22（task #35）：并发同 request_key 两次 200（duplicate [false,true] 同 attempt/job）；不同 key 409 ATTEMPT_RUNNING；停 Worker 65s 重启后 job NEEDS_MANUAL_RECOVERY/LEASE_EXPIRED；resume job 终止于 DEPLOYMENT_RECOVERY_REQUIRED，deploy 阶段 NEEDS_MANUAL_RECOVERY，沙箱/部署 ID 不变、步骤未重放、域保持 1；清理后域 0。`r2_e22.json`、`68-e22-workspace-after.json`。
+- E23：active_work 自动延长 `expires_at` +1h（reap job 91，reason=active_work）；pending_acceptance +24h（沙箱 #32，reason=pending_acceptance）；显式续期 12h（`detail.ttl_last_extend.hours=12`，UI 按钮）；签验后 task #49 到期被 reap 真实 DELETED 且 domains 为空。`r2_e23.json`、`69-e23-extended.png`。
+- E24：
+  - 4 台 1c2g Guest（模板 #7，同复用配方 #3/原生小样 bundle #7）峰值域 4、223.4s 全部 SUCCEEDED；第 5 台 2c4g 被节点内存上限拒绝 `CAPACITY_EXCEEDED`（无第 5 域）；清理 active 0/domains 0；`r2_e24.json`。
+  - 混合大包：task #59（Docker 5GiB，bundle #13，recipe #11）与 task #60（原生 5GiB，bundle #19，recipe #20）两台 2c4g Guest 并存，峰值域 2，244s 均 SUCCEEDED、检查全部 PASS、端点 8080/8081 REACHABLE；Guest 占用 5.6G+1.3G 与 5.1G；Worker 峰值内存 4.14GB、宿主 D 盘剩余最低 179.7GB、存储 20.55GB；项目 2 任务 #34 保持可读；清理 active_remaining 0/domains 0。`r2_e24_mixed.json`、`r2_e24_mixed_metrics.jsonl`。
+  - 说明：当前单 Worker 顺序执行编排作业，4/2 台 Guest 并存期间安装并非同时段并行；已如实记入 SUPPORT_MATRIX 限制。
+
+## 5. 负向/修复记录（真实过程）
+
 | 现象 | 根因 | 处理与复验 |
 |---|---|---|
-| 尝试 #1 复现门禁 `UNVERIFIED`（任务 #1，job #3 42 s STOP） | 旧示例客户画像含旧内核与 `/var/lib/docker.fs`，同镜像 Guest 无该挂载事实 | 使用真实 Guest 采集报告生成的客户样例；尝试 #1 保留为"缺证据门禁阻断"负向证据 |
-| Compose 候选契约若含 Docker 必须项，会在 Guest 离线安装 Docker 之前阻断 | 部署前 Guest 契约复核执行在建 Docker 之前 | ADR-002：Docker 要求移到预检（客户缺失即阻断）+ 适配器离线安装；真实复验 `DEGRADED→CONDITIONAL` 如实记录 |
-| 连续第 4 次「打开应用」返回 502 | 每次打开都向 Host Agent 申请新 relay，触发节点 relay 上限 | ADR-004：同端点复用单个 relay 并轮换令牌；复验连续打开/下载报告均正常 |
-| 第 3 台 Guest 创建失败（任务 #9 尝试 #4 job #10 立即失败） | 节点 `max_memory_mb=8192`，已有 2 台 4 GiB Guest | 记录为真实容量拒绝证据；删除已取证沙箱后重跑成功 |
-| 手工模式终端 `No such file or directory` | 手工分支原先未传输交付文件 | ADR-005：先 SFTP 交付集合到 `/opt/vvp-app` 并校验；复验真实 PTY 安装成功 |
-| 手工预检首次返回 `deploy_mode_missing` | 前端初始化对空草稿自动预检与用户点击响应竞态 | 初始化仅对非空草稿自动预检；复验正常 |
-| 默认脚本建议选了 `app/app.py` | 脚本候选仅按路径排序 | 按 `install/setup/deploy` 优先排序（前后端一致）；复验默认选中 `install.sh` |
-| 沙箱创建后页面不自动刷新新端点 | 编排任务尚未写入尝试 jobs 导致初始 `shouldPoll=false` | 入队后立即把编排任务关联到尝试；工作台/工作区初始即轮询到完成 |
+| E01 未就绪页文案顺序与新断言不一致 | 测试期望顺序写反 | 调整断言为包含实际缺失项与角色；复验通过 |
+| 前端目录导入类型/角色全部误判（`*.tar`/`README`/`app.yaml` 变 binary；多扩展 `endsWith(('a','b'))` 实为逗号表达式只取最后一项） | JS 多参数 `endsWith` 写法错误（旧代码亦存在），且 `*.yaml` 一律当 compose | 改为正则判定（仅 compose 文件名→compose，其他 yaml/config 扩展→config，`sh/py`→script，`.env*`→env，md/txt/pdf→docs，data 目录→data）；E03 复验 11 文件推断正确且真实部署成功 |
+| E12 api.py `/api/login` 500 | `attachments` 处理局部变量 `digest` 遮蔽模块函数 `digest()` | 改名为 `hasher`，重建镜像与 fixtures 后登录/记录/附件/SSE/WS 全通过 |
+| E18 独立源 120MiB 上传返回 HTML 413 | 样例 web nginx 默认 `client_max_body_size 1m` | 更新样例 nginx：256m、Upgrade map、proxy_buffering off；小样重部署后 E18 通过（5GiB 任务早于修复，E18 特性由小样 + 原生 5GiB 复验覆盖） |
+| E15 timeout 原被视为 UNKNOWN/需人工恢复且无步骤记录 | runner 未将被停止的步骤转明确失败 | runner 将 `DEPLOYMENT_RECOVERY_REQUIRED + TimeoutError + unit_stopped` 转为 exit 124 失败步骤（ADR-012）；重跑通过 |
+| E24 首轮并发确认偶发 500 | 并发创建契约/配方版本号唯一竞争 | `orchestrate_task` 加任务行锁 + `ProductVersion` 行锁（ADR-011）；4 并行通过 |
+| E23 单 Worker 被编排占用无法处理 reap；或步骤记录只在完成时出现 | 取证方式与单 Worker 串行 | 用 `deployment.state=RUNNING` 判定并用 one-shot `python -m app.worker --once` 并发执行 reap；自动保护/续期/回收全部实测 |
+| 历史复验 E16 任务复用了旧 exit42 配方 | 复验预填 `recipe_id` 复用上一次配方 | 用全新任务（不带走旧配方）重测超时；说明复用配方语义正确（原样重放） |
+| 5GiB 原生任务首次断言 cwd 引号过严 | 实际命令中安全路径未加引号 | 调整断言为路径包含；任务 #50 部署成功且新任务 #51/#52 全流程通过 |
+| E24 混合任务原生预检 `BUILTIN-ARCH` UNVERIFIED | 通过 API 创建草稿未填 `script_path/service`，primary artifact 落到无架构数据文件 | 按 UI 实际行为补齐 `script_path=install.sh/service` 后预检就绪并两包成功（未见产品缺陷） |
+| E03 首次目录导入 `delivery-v2.1/.env.example` 需确认 role=env | 目录选择自动推断修复后正确 | 复验队列 11 文件角色/类型正确；动作 7 次 ≤12 |
+| 慢启动原实现可能被误判失败（一次评估+观察） | 无就绪等待，仅 observe 复查 | 新增 ready_timeout+间隔退避，证据记录 attempts/waited；慢启动 9.82s 通过，5s 观察复查保留 |
 
-### 3.5 清理
-- 实测后通过 API `DELETE` 清理全部 5 个 V3 沙箱（状态 `DELETED`），`vvp-lab` 节点 `virsh list --all` 无遗留域；已撤销的预览 relay 在删除沙箱时回收；临时迁移测试库 `vvp_v3_upgrade` 已删除。隔离栈 `vvpv3` 保留在本机供检查（其卷与 `artifacts/v3/` 均被 `.gitignore` 忽略）。
+## 6. 清理与残留
 
-## 4. 未完成/无法在会话内完成的证据
-- 1 GiB / 5 GiB 有效大包门禁、故障注入（传输中断/ENOSPC/慢启动/WS/100 MiB 上传）、命令模式与脚本自管 Docker 的真实 Guest E2E、Worker 强杀恢复演练、多尺寸/真人可用性：未完成，相关 E 项标 IN_PROGRESS。
-- 公司真实交付包/客户真实画像/国产化实机：无授权输入，E27–E29 BLOCKED。
+- 全量 V3 沙箱均已 `DELETE` 并确认 `DELETED`（共 41 条沙箱记录，active=0）；`vvp-lab` `virsh list --all` 无遗留域；DB 校验 `active_preview=0`、`active_jobs=0`、`active_sandboxes=0`；`preview_sessions` 无 ACTIVE/REVOKING。
+- 历史 `endpoint` 记录中部分历史行 `access_state` 仍为 `active`（会话已全部失效，授权按沙箱状态拒绝；记录边界见 ACCEPTANCE E30）。
+- 隔离栈 `vvpv3` 保留在本机供检查（卷、截图、数据库与 `artifacts/v3/` 均 `.gitignore`）；历史库迁移临时库已删除；大包与测试制品留在本地忽略存储/artifacts 目录，不入 Git。
+
+## 7. 未完成/无法在会话内完成的证据
+
+- E09：真实 Guest 磁盘写满（ENOSPC）分层诊断与清理；E10：Guest 大包传输中断/取消与暂存配额恢复（浏览器上传中断/续传已实测）。
+- E19：第二台物理电脑/另一网络环境远程访问与重签（本机第二浏览器上下文与分层探测已测）。
+- E25：3 位非研发真人用户试用与系统性 3 尺寸/125% 走查（无真人资源，BLOCKED）。
+- E26：干净环境离线从零部署与回滚完整演练（迁移升降级已验证）。
+- E30：完整安全审计/渗透/依赖漏洞扫描尚未执行。
+- E27–E29：公司真实交付包、授权客户真实画像、国产化 OS/物理 ARM 环境均无授权输入，保持 BLOCKED，不以工程样例冒充。

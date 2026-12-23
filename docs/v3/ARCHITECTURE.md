@@ -46,8 +46,8 @@ flowchart LR
 ## 4. 服务端编排（`app/workbench/orchestrator.py`）
 
 - 确认接口（`orchestrate`）：
-  1. 校验 `draft_revision`、运行只读 `build_preflight`（真实兼容性引擎 + 复现计划在保存点内计算后回滚）；
-  2. 冻结/发布：草稿交付包 → 发布并冻结 manifest；候选规则 → 发布契约；按模式生成已发布 `DeploymentRecipe`（`install_strategy=compose|script|commands`，`checks` 来自预检候选）；无清单则发布候选验收清单；
+  1. 任务行锁（`ValidationTask FOR UPDATE`）内校验 `draft_revision` 与幂等键、运行只读 `build_preflight`（真实兼容性引擎 + 复现计划在保存点内计算后回滚）；发布版本时锁 `ProductVersion` 行串行分配版本号，避免并发确认竞争；
+  2. 冻结/发布：草稿交付包 → 发布并冻结 manifest；已选择且有效的已发布配方直接复用（不新建方案版本，见 ADR-010）；否则候选规则 → 发布契约、按模式生成已发布 `DeploymentRecipe`（`install_strategy=compose|script|commands`，`checks` 来自预检候选）；无清单则发布候选验收清单；
   3. 创建 `ValidationAttempt`（binding 固定 snapshot/bundle/manifest/契约/配方/清单/端点/模板/TTL/诊断标记）与 7 个 `StageOperation`，入队 `validation.orchestrate`（非重试类型，避免盲目重放），幂等键保证重复提交返回同一尝试/任务。
 - Worker 处理器：
   - 复用 `api.compatibility` 创建预检/计划/确认（顺序调用同一门禁函数）；
@@ -62,7 +62,9 @@ flowchart LR
 - `runner.py`：`bundle_files` 逐文件校验摘要→SFTP（保留相对路径、脚本 0755）→Guest 校验；`run.bundle_manifest_sha256` 在部署前与交付包实时 manifest 比对；旧单制品路径保留。
 - `adapters.py`：
   - `DockerAdapter`（`install_strategy=compose`）：核对/离线安装 Docker → 逐个 `docker load` → 可选自定义步骤 → `compose config` → 镜像架构核对 → `--pull never --no-build up` → 容器状态/日志/镜像摘要；支持 compose 位于交付包子目录（`work_dir`）、`--env-file`、`-p` 与变量导出。
-  - `NativeAdapter`：`script/commands` 策略不执行旧自动安装；`rpm/deb/offline-bundle` 历史单制品配方保持原语义；运行脚本/命令后按需 systemd 启停与进程/监听/容器快照。
+  - `NativeAdapter`：`script/commands` 策略不执行旧自动安装；交付包含 Docker 归档且脚本自管时仅 `ensure_docker=true` 保障运行时（不重复 load/up）；`rpm/deb/offline-bundle` 历史单制品配方保持原语义；运行脚本/命令后按需 systemd 启停与进程/监听/容器快照。
+  - 部署步骤超时（`DEPLOYMENT_RECOVERY_REQUIRED + TimeoutError + unit_stopped`）转为 `exit_code=124` 的明确失败步骤并保留现场（ADR-012）。
+- `execution/checks.py`：自动检查支持 `ready_timeout_seconds` / `check_interval_seconds` 健康等待（仅存活类检查 FAIL 时按间隔退避重试，总时限内就绪），随后执行 `observe_seconds` 观察窗口复查；每项证据记录 `readiness` 与 `observed_seconds`（ADR-014）。`api/deployment.py` 在检查项输出中暴露 `evidence` 与 `check_run.finished_at`。
 - 归档安全（`product/analysis.py`）：流式枚举执行条目上限（100k）、展开体积上限（256 GiB 或归档 200 倍取小且下限 2 GiB）、压缩比上限（>256 MiB 且 >500 倍拒绝）、嵌套压缩包数量上限；绝对路径/`..`/越界符号或硬链接/特殊设备/管道文件一律 `safe_to_deploy=false` 并阻止进入交付包与发布。
 
 ## 6. 应用访问网关（`infra/nginx/workbench.conf` 8090）
@@ -76,3 +78,14 @@ flowchart LR
 - `reports/render.py` 新增交付集合文件表（相对路径/角色/类型/大小/SHA-256/manifest）、安装策略、应用入口与访问范围章节；报告不包含访问令牌或业务凭据。
 - 既有 verdict 门禁保持不变：预检/复现/部署/自动检查/人工验收/漂移共同决定 `PASS_IN_SCOPE / CONDITIONAL / INCOMPLETE / FAILED`。
 - 兼容性矩阵与旧报告/历史尝试继续可读；旧单文件部署在报告中显示为"历史单文件部署"。
+
+## 8. 生命周期、续期与访问授权补充
+
+- `sandbox/service.py` 的 `reap_expired` 在到期回收前执行自动保护：存在活动部署/编排的沙箱延长 1 小时（`detail.ttl_auto_extend.reason=active_work`），已有成功部署但未签验的延长 24 小时（`pending_acceptance`）；只有无活动工作且已签验/过期的沙箱才真实删除。
+- `POST /projects/{pid}/sandboxes/{sid}/extend {ttl_hours}`（engineer/admin）把 `expires_at` 顺延并记录 `detail.ttl_last_extend{at,by,hours}` 与审计；工作区「应用访问」提供“延长环境有效期 12 小时”按钮并展示当前有效期。
+- 独立源网关 `auth_request` 后端每次校验：Host 首标签令牌哈希、完整 `app_host`、会话状态 ACTIVE/未过期、沙箱 RUNNING、会话所属用户仍启用且仍是项目成员；成员移除/停用/停止/撤销/过期均立即拒绝，旧链接在重新签发（令牌轮换）后失效（ADR-016）。
+
+## 9. 前端交付集合目录导入与推断
+
+- 目录选择使用 `webkitRelativePath` 保留相对路径并自动推断类型/角色（`compose.yaml`→compose/根目录优先建议、其他 `*.yaml`→config、`*.sh/*.py`→script、`.env*`→env、`*.md/*.txt/*.pdf`→docs、`data/`→data、归档按路径含 image/docker 判定 docker-archive），修复了多参数 `endsWith` 导致的误判；用户仍可在队列中修改。
+- 修复后 E03 目录导入 11 文件交付包只需 7 个主动作（含确认）且一次确认后后台完成真实 Docker 部署（85.3s）。

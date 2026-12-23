@@ -29,7 +29,7 @@
 - **理由**：满足“关闭页面继续、Worker 重启不重复安装/不重建 Guest、失败保留现场”的可靠性要求。
 
 ## ADR-007 归档安全检查前移并拒绝而非仅警告
-- **决策**：静态分析采用单次顺序扫描/双重上限校验（条目数、展开体积、压缩比、嵌套数量）与成员级路径/链接/特殊文件检查，违反即 `safety.safe_to_deploy=false` 且 `status=UNVERIFIED`；交付包创建/发布拒绝这类文件；控制面从不解压执行。
+- **决策**：静态分析采用单次顺序扫描/双重上限校验（条目上限 100k、展开体积上限 256 GiB、压缩比上限 500 倍且 >256 MiB 时检查、嵌套压缩包上限 500）与成员级路径（绝对路径/`..` 越界）/越界符号链接与硬链接/特殊设备文件检查，违反即 `safety.safe_to_deploy=false` 且 `status=UNVERIFIED`；交付包创建/发布拒绝这类文件；控制面从不解压执行。
 - **边界**：Docker save 层内嵌套 tar 仍由隔离 Guest 的 `docker load` 与磁盘配额/检查承担；未在控制面递归展开任意嵌套归档（避免 CPU/解压炸弹放大攻击面）。
 
 ## ADR-008 迁移只新增对象，旧流程与旧路由保持可用
@@ -38,3 +38,35 @@
 ## ADR-009 候选验收清单与候选检查由真实输入生成并随确认冻结
 - **决策**：确认时若无已发布验收清单，按声明的应用入口/部署方式生成最小候选清单并发布；检查来自入口端口/HTTP、systemd、磁盘余量；工程师在「就绪检查」中审阅后一次确认；后续变更需新尝试保留旧结果。
 - **边界**：目前前端未提供检查项逐条手改编辑器（作为 `draft.checks` 可经 API 提交自定义数组）；清单编辑可继续使用既有 ChecklistEditor。
+
+## ADR-010 已发布配方优先复用，不重复生成方案版本
+- **决策**：草稿携带 `recipe_id` 且该配方属于当前项目、已发布、且与交付包产品版本一致时，预检直接复用该 `spec`（`deploy.reuse_recipe/recipe_name/recipe_version/checks_source=recipe`），确认时也不新建配方版本；手工探索转出的配方发布后在干净 Guest 原样重放（E14/E02 实测）。前端新建页提供「复用已发布方案」下拉，复验入口自动带入绑定配方。
+- **理由**：避免每次复验重新生成配方造成版本膨胀与“看似复用实际重跑不同方案”；保持人工审阅过的配方为唯一执行依据。
+- **边界**：复用配方的检查项不重新生成；自动检查仍按配方登记项在 Guest 真实执行。若交付包产品版本不一致或配方为草稿/跨项目，预检明确阻断而非回退。
+
+## ADR-011 确认与版本分配以任务行锁 + ProductVersion 行锁串行化
+- **决策**：`orchestrate_task` 先对 `ValidationTask` 行 `FOR UPDATE` 串行化同一任务的并发确认；发布交付包/契约/配方/清单时再锁 `ProductVersion` 行分配版本号。
+- **理由**：实测 4 并行确认同一产品版本时出现唯一约束竞争 500；加锁后并发确认均成功且每个尝试绑定唯一交付包/配方/清单版本，幂等键仍返回同一尝试。
+
+## ADR-012 部署步骤超时成为显式失败步骤而不是悬空恢复态
+- **决策**：`runner.py` 捕获 `DEPLOYMENT_RECOVERY_REQUIRED` 且 `details.cause=TimeoutError` 且 `unit_stopped=true` 时，将步骤持久化为 `FAILED`、`exit_code=124`，stderr 写入超时与已停执行单元提示并保留现场；其他恢复错误保持原 `NEEDS_MANUAL_RECOVERY` 语义。
+- **理由**：超时后单元已被 runner 停止，继续标为 UNKNOWN/需人工恢复会让用户无法判断“到底停没停”；转为明确失败步骤（E15 实测 `fail-timeout.sh` 2s → exit 124）与日志可读性更好。
+
+## ADR-013 沙箱 TTL 对活动工作与待验收自动保护，并支持显式续期
+- **决策**：`reap_expired` 到期扫描前先判断：存在活动部署/编排的沙箱自动延长 1 小时（`detail.ttl_auto_extend.reason=active_work`）；已有成功部署但尚未签验的延长 24 小时（`pending_acceptance`）；只有已签验/无活动工作的过期沙箱才真实回收。新增 `POST /projects/{pid}/sandboxes/{sid}/extend {ttl_hours}`（工程师/管理员）写 `detail.ttl_last_extend` 与审计，工作区提供“延长环境有效期 12 小时”按钮。
+- **理由**：长安装/长验收期间 TTL 静默回收会丢失现场；自动保护避免误杀，显式续期把决定权交给工程师并留痕。
+- **复验**：E23 真实 KVM 验证 active_work/pending_acceptance/显式续期/签验后到期真实删除并回收域。
+
+## ADR-014 健康等待与观察窗口分离：总时限 + 间隔退避 + 观察到点复查
+- **决策**：`run_checks` 增加 `ready_timeout_seconds`（新生成方案默认 60s）与 `check_interval_seconds`（默认 2s，指数退避上限 5s）：首轮检查后仅对未通过的存活类检查（端口/HTTP/systemd/进程/容器/external）在总时限内重试；就绪（或超时）后再执行 `observe_seconds` 观察窗口并对通过项复查，避免“启动后立即退出”误判。每项检查的证据记录 `readiness{attempts,waited_seconds,timeout_seconds,ready}` 与 `observed_seconds`，API 检查项输出包含 `evidence`。
+- **理由**：E16 要求慢启动服务在总时限内变就绪且观察窗口有实际测量；原实现仅一次性评估+观察，8s 慢启动会被误判失败（实测新样例 4 次尝试/9.82s 就绪/5s 观察复查通过）。
+- **边界**：旧配方无该字段时默认 0 保持旧行为（不阻塞历史检查）；总时限可配，不设虚假 SLA。
+
+## ADR-015 脚本自管 Docker：平台只保障运行时，不重复 load/up
+- **决策**：当交付包包含 docker 归档且用户选择 `install_strategy=script` 时，仅设置 `ensure_docker=true`，由 `NativeAdapter` 确保 Guest 有 Docker 运行时（缺失时用离线资产安装并核对）；镜像加载、Compose 启动完全由安装脚本唯一执行，适配器不再生成 `load-image/compose-up` 步骤。
+- **理由**：客户式 install.sh 往往自带 `docker load` 与 `docker compose up`；平台重复执行会导致二次加载/端口冲突。E12 实测步骤中无平台 load/compose-up，日志只有脚本自己的加载与启动。
+
+## ADR-016 独立源授权每次请求实时校验用户活跃与项目角色
+- **决策**：`/api/v1/preview/authorize` 除校验 Host 令牌/完整 `app_host`/会话状态/沙箱运行外，每次请求解析会话所属用户并校验其仍为启用状态且仍具备项目成员角色（含 owner/engineer/delivery/viewer 等项目角色）；成员被移除或用户停用后旧链接立即 403，重新签发 404/409。
+- **理由**：访问授权不能只在签发时检查；E20 实测成员移除后旧链接 403，停止沙箱后旧链接 403 且重新签发 409。
+- **边界**：旧长连接（已建立的 WebSocket）按网关/上游关闭收敛，新请求立即拒绝；路径预览与独立源令牌不互通。

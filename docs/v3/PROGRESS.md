@@ -1,73 +1,80 @@
 # V3 任务进度（T0–T8）
 
-状态口径：✅ 已实现并有证据；🟡 主链路可用但该项仍有未完成子件；⛔ 缺少外部授权输入。逐项验收状态以 `ACCEPTANCE.json` 为准。
+状态口径：✅ 已实现并有证据；🟡 主链路可用但该项仍有未完成子件；⛔ 缺少外部授权输入。逐项验收状态以 `ACCEPTANCE.json` 为准（当前：**PASS 21 / IN_PROGRESS 5 / BLOCKED 4**）。
 
 ## T0 基线复核
-- ✅ `docs/v3/BASELINE.md` 登记审查 commit、本机环境实测（基线 104 passed、前端 typecheck 通过、Docker/真实 KVM 节点/Playwright）、A01–A13 代码级证据与处理方向；README 旧链接已修复到 `docs/v3` / `docs/v2` / `docs/history`。
-- ✅ 旧路由/旧 API 兼容策略与迁移只增对象策略已确认。
+- ✅ `docs/v3/BASELINE.md` 登记审查 commit、本机环境实测、A01–A13 代码级证据与处理方向；README 旧链接已修复。
+- ✅ 旧路由/旧 API 兼容策略与迁移只增对象策略已确认；旧数据迁移副本升降级通过。
 
 ## T1 工作台与工作区减负（M0）
-- ✅ 导航按验证 / 资产中心 / 结果中心 / 高级工具 / 管理设置分组，默认首页改为「验证工作台」。
-- ✅ 工作台首页：平台就绪状态（节点/镜像/模板/存储 + 责任角色）、主按钮「新建部署验证」、历史任务复验入口、待我处理/正在验证/最近已完成与下一步动作。
-- ✅ 单页四块新建流程：就地导入环境 JSON、多文件/目录/归档上传与交付集合草稿、三种安装方式卡片、就绪检查与一次确认；服务端草稿自动保存与乐观锁。
-- ✅ 验证工作区：四业务阶段 + 当前任务焦点卡 + 七标签（概览/安装与日志/终端/文件/应用访问/验收/证据与报告），复用 AcceptancePanel、DeploymentSteps、DeploymentChecks、DeploymentDrift、GuestTerminal、JobActivity。
-- 🟡 首次导入动作数目标与目录选择相对路径的浏览器实测、历史任务复验按钮动作计数未完成（E02/E03）。
+- ✅ 导航按验证 / 资产中心 / 结果中心 / 高级工具 / 管理设置分组，默认首页「验证工作台」。
+- ✅ 工作台平台就绪真实判定（节点/已实测镜像/模板/存储 + 平台管理员）；空项目未就绪 → 项目内准备真实镜像 probe 与模板 → 点击“刷新”无需整页刷新即就绪并可新建（E01，截图 40/41）。
+- ✅ 单页四块新建流程；目录选择保留 `webkitRelativePath` 并自动推断类型/角色（修复多参数 `endsWith` 误判：仅 compose 文件名判 compose，其余 yaml→config，`.sh/.py`→script，`.env*`→env，`.md`→docs，`data/`→data，归档按路径判 docker-archive）。
+- ✅ 首次导入 E03：目录选择 11 文件交付包 + 就地导入报告，**7 次主动作 / 3 输入面板**，预检就绪后一次确认真实部署成功（85.3s）。
+- ✅ 历史复验 E02：3 次主动作、自动预填环境/交付/入口/已发布配方 #3、56.3s 成功；配方复用下拉可用（E14）。
 
 ## T2 一次确认与后台编排（M1/M2）
-- ✅ `PATCH draft` / `POST preflight` / `POST orchestrate` / `POST orchestrate/resume` / `GET workspace` / `GET workbench`。
-- ✅ 就绪检查由真实客户快照事实、交付文件分析、既有兼容性引擎与复现计划（保存点内试算）推导；阻断项含原因与动作；候选契约/检查/验收清单/推荐模板/容量估算真实生成。
-- ✅ 确认时冻结并自动发布交付包、契约、部署方案、验收清单；后台 `validation.orchestrate` 非重试作业串联 7 阶段；重复请求幂等；恢复按持久状态跳过已完成，`RUNNING/UNKNOWN` 进入需人工恢复。
-- ✅ 浏览器真实一次确认完成 Docker/原生/手动三条切片；修复编排任务初始未关联尝试导致页面不轮询的问题。
-- 🟡 Worker 强杀/节点故障恢复演练未做（E22/E24）。
+- ✅ 工作台/草稿/预检/编排/恢复 API；确认时自动发布交付包、契约、配方、清单；7 阶段后台编排与幂等。
+- ✅ 已发布配方优先复用（ADR-010）：`draft.recipe_id` 有效时预检/确认原样复用，`deploy.reuse_recipe`、`checks_source=recipe`；E02/E14/E24 均验证不重新生成版本。
+- ✅ 并发确认串行化（ADR-011）：`ValidationTask` 行锁 + `ProductVersion` 行锁修复并发版本竞争；E24 4 并行提交全部成功。
+- ✅ 编排幂等/崩溃恢复实测（E22）：同 request_key 200/duplicate 同 attempt/job；不同 key 409；停 Worker 65s 租约回收 NEEDS_MANUAL_RECOVERY/LEASE_EXPIRED；resume 不重放步骤/不重复域。
+- ✅ 5GiB 大包一次确认后台编排：Docker 140.4s、原生 110.9s、自管脚本/手动/失败样例均真实跑通。
 
 ## T3 多文件交付集合与上传（M3）
-- ✅ `delivery_bundles` 版本化草稿/发布/修订/不可变；相对路径/角色/冲突/跨项目/缺摘要/未就绪/可疑归档拒绝；发布冻结 manifest；历史版本不可改。
-- ✅ 敏感 `.env` 预览仅返回键名；compose/script/config 有限文本预览。
-- ✅ 归档安全扫描：条目数、展开体积、压缩比、嵌套压缩包上限；绝对路径、`..`、越界符号/硬链接、特殊设备文件拒绝并阻止进入交付包。
-- 🟡 1GiB/5GiB 有效大包、真实 ENOSPC/中断故障注入、同 basename 不同目录专项 E2E 未完成（E07/E08/E09/E10）。
+- ✅ `delivery_bundles` 版本化草稿/发布/修订/不可变；相对路径/角色/冲突/跨项目/缺摘要/未就绪/可疑归档拒绝；发布冻结 manifest。
+- ✅ 真实大包：1GiB Docker(12 文件 1.037GiB，18.3s 上传)、5GiB Docker(16 文件 5.569GiB，90.5s)、1GiB/5GiB 原生(6/10 文件，上传 16.1s/72.5s)；应用真实读取数据并校验合并 SHA；浏览器 JS 堆峰值约 9.9–11.6MiB。
+- ✅ E04 断点续传：480MiB 上传到 10%（6 分片确认）关页，重登恢复同会话仅 PUT 54/60 片（跳过 6 片），SHA 一致；多标签项目草稿互不串。
+- ✅ 归档安全扫描（流式上限：100k 条目 / 256GiB 展开 / 500 倍压缩比 / 500 嵌套；路径穿越/绝对路径/越界链接/设备文件拒绝并阻断）。
+- 🟡 真实 ENOSPC 注入与 Guest 传输中断/取消故障注入未做（E09/E10）。
 
 ## T4 三种安装方式与执行器（M3）
-- ✅ Compose：交付集合相对目录传输+逐文件 SHA-256；多镜像逐个 `docker load`；`work_dir` 子目录 compose；`--env-file`/`-p`/变量；离线 `--pull never --no-build`；镜像架构核对；状态/日志/摘要步骤；缺失 Docker 时按授权离线资产安装（预检只在客户明确缺失 Docker 时阻断）。
-- ✅ 脚本/命令：`install_strategy=script|commands` 时不禁用内置流程外的自动安装；解释器/参数/相对 cwd/执行身份/超时/systemd；`install*` 脚本优先建议。
-- ✅ 手动模式：真实 PTY + Guest 文件 + 交付文件预传输 + 复检（复采+端点探测）+ 步骤记录 + 转配方草稿；明确不直接签正式。
-- 🟡 脚本自管 Docker、rpm/deb 真实包与命令模式的真实 Guest E2E 未做（E12/E13/E14/E15/E16）。
+- ✅ Compose：交付集合相对目录传输+逐文件 SHA；多镜像 load；子目录 work_dir/--env-file/-p/离线 --pull never --no-build/架构核对；Guest 缺 Docker 时离线安装运行时；5GiB 三服务真实部署+应用读取 5GiB 资料库+独立源登录/写入/刷新/注销/验收 CONDITIONAL 报告（E11）。
+- ✅ 自管 Docker 脚本（E12）：平台只 `ensure_docker` 保障运行时，脚本唯一 load/up；无平台 load-image/compose-up 步骤，真实容器登录/记录通过。
+- ✅ 原生脚本（E13）：1GiB/5GiB 资料库 + 多目录 + 参数 `--non-interactive` + 相对 cwd + root 选择 + systemd + 入口探测 + 独立源真实登录/写入/刷新/注销 401，资料库 SHA 与宿主一致。
+- ✅ 手动探索→配方发布→干净 Guest 重放（E14）：manual 记录/复检 VERIFIED → 配方 #4（commands）→ 任务 #19 复用配方 56.5s SUCCEEDED；诊断不直接签正式。
+- ✅ 失败样例全覆盖（E15）：缺依赖 exit 42、超时转明确失败步骤 exit 124、端口冲突真实 OSError Address already in use、配置缺失 install cannot stat、架构/缺资产预检阻断；均保留现场与修复提示。
+- ✅ 健康等待与观察窗口（E16/ADR-014）：新方案默认 60s 总时限 + 2s 起退避重试存活类检查，成功后 5s 观察复查，证据记录 attempts/waited/observed；慢启动 8s 样例 4 次尝试 9.82s 就绪、打开应用返回 slow-start-ready；停止→CHECKS_FAILED→恢复→SUCCEEDED 仅重跑检查不重装。
+- ✅ 部署步骤超时转 exit 124 明确失败并保留现场（ADR-012）；单 Worker 同步执行（限制记录于 SUPPORT_MATRIX）。
 
 ## T5 应用访问与独立站点域（M3）
-- ✅ `ApplicationEndpoint` + 分层探测（Guest 监听/Guest HTTP/中继/网关浏览器提示）+ 监听发现 + 端口黑名单 + 不自动暴露。
-- ✅ Nginx 8090 独立站点域网关（Host 标签令牌 + 完整 Host 校验，Cookie/Authorization/根路径/重定向/WS/大请求透传，控制面路径不代理，平台内部头剥离）。
-- ✅ 签发轮换令牌并复用单 relay；撤销回收；过期/错 Host/非运行沙箱拒绝；路径预览保留作诊断。
-- ✅ 真实浏览器独立源登录/记录写入/刷新读回/注销 401；Cookie 仅应用域，控制面无 Cookie。
-- 🟡 第二台物理电脑、WS/SSE/100MiB 上传、多端口 CORS、跨项目对抗演练未实测（E18/E19/E20）。
+- ✅ `ApplicationEndpoint` + 分层探测 + 监听发现 + 端口黑名单 + 不自动暴露；每次授权实时校验用户启用与项目成员角色（ADR-016）。
+- ✅ Nginx 8090 独立源网关：Host 标签令牌 + 完整 Host 校验，Cookie/Authorization/根路径/深路径/WS/SSE/大请求透传，平台内部头剥离；样例 nginx 支持 256m 请求体与 Upgrade。
+- ✅ 真实浏览器独立源：120MiB 附件上传下载 1.36s SHA 一致、SSE 3 事件、WebSocket hello+echo、深路径、注销 401；5GiB Docker 与原生应用均通过独立源验证。
+- ✅ E20：成员移除旧链 403/重签 404；轮换旧 403/新 200；撤销 403；60s 过期 403/重签 200；停止后旧链 403/重签 409；删除后拒绝；控制面无 Cookie。
+- ✅ E23：活动工作到期自动延长 1h、未签验自动延长 24h；显式续期 12h 按钮/API 留痕；签验后到期真实回收并清域。
+- 🟡 第二台物理电脑未具备（仅本机第二浏览器上下文）（E19）；独立多端口跨域样例未实测（单入口同源模式已实测，边界文档化）。
 
 ## T6 验收与报告（M4）
-- ✅ 任务内验收标签复用 AcceptancePanel；候选验收清单由真实入口/部署方式生成并在确认时固定；手工面板与探索记录。
-- ✅ 报告新增交付集合清单/manifest、安装策略、应用入口与访问范围、访问范围说明，不含令牌/凭据；真实签验后生成 `CONDITIONAL` 报告并下载，SHA-256 与归档一致。
-- 🟡 兼容性矩阵的交付集合维度汇总与失败/未完成报告样例未补齐（E21 备注、SUPPORT_MATRIX 限制）。
+- ✅ 任务内验收面板；候选清单由真实入口/部署方式生成并随确认冻结；手工面板与探索记录。
+- ✅ 5GiB 报告 CONDITIONAL 下载 SHA 与归档一致，含交付集合清单/manifest、安装策略、应用入口与访问范围、人工验收，无凭据。
+- ✅ 历史报告：FAILED（停止服务）、INCOMPLETE（未签验）、CONDITIONAL 多版本保留可查（E21）。
+- 🟡 兼容性矩阵按交付集合维度汇总仍为旧单制品粒度（SUPPORT_MATRIX 限制）。
 
 ## T7 可靠性与安全（M5）
-- ✅ 编排幂等、非重试、恢复按持久状态、失败保留现场与建议；端点轮换/撤销；沙箱删除后拒绝访问。
-- ✅ 迁移在历史库副本上升级/降级/再升级并保留旧数据；旧 API/旧页面保留。
-- ✅ 114 后端测试、ruff、前端 typecheck/build 通过。
-- 🟡 故障注入 / 大包规模 / 完整安全审计 / 离线部署回滚演练未完成（E09/E10/E22/E23/E24/E26/E30）。
+- ✅ 编排幂等/非重试/恢复按持久状态/不重放；失败保留现场与修复提示；Worker 强停租约回收实测（E22）。
+- ✅ 生命周期 TTL 自动保护 + 显式续期 + 到期真实回收（E23）；容量拒绝与 4 Guest + 混合 5GiB 双大包实测（E24）。
+- ✅ 迁移历史副本升级/降级/再升级并保留旧 23 报告/92 任务；旧 API/旧页面保留。
+- ✅ **120 后端测试**、ruff、前端 typecheck/build 通过。
+- 🟡 故障注入（ENOSPC/传输取消）、节点离线转移、离线从零部署回滚、完整安全审计/依赖扫描未完成（E09/E10/E26/E30）。
 
 ## T8 输入材料与文档（交付）
-- ✅ 自有工程样例 `fixtures/v3/docker`（web/api/db，真实 PostgreSQL 会话与记录）、`fixtures/v3/native`（install.sh+systemd+SQLite）、客户样例报告 `fixtures/v3/environment/customer-a-ubuntu2204-docker.json`、构建脚本 `scripts/v3/build_fixtures.py`。
-- ⛔ 公司真实交付包、真实客户画像、国产化镜像/物理 ARM 未提供（E27/E28/E29 保持 BLOCKED，不以工程样例或跨架构替代）。
-- ✅ `docs/v3/`：BASELINE、PRODUCT_FLOW、ARCHITECTURE、ADR、USER_GUIDE、DEPLOY、TEST_EVIDENCE、SUPPORT_MATRIX、PROGRESS、ACCEPTANCE.json、FINAL_DELIVERY；`scripts/v3/` 浏览器验收脚本与 `acceptance_index.py`。
+- ✅ 样例与构建：`fixtures/v3/docker`（web/api/db + 登录/记录/资料库 SHA/附件/SSE/WS，nginx 256m+Upgrade）、`fixtures/v3/native`（install.sh+systemd+SQLite+资料库校验）、`fixtures/v3/docker-script`（自管 Docker）、`fixtures/v3/native-fail`（exit42/timeout/port-conflict/missing-config/slow-start）、客户样例报告、`scripts/v3/build_fixtures.py --with-large/--native-large`、`scripts/v3/browser_*.py`、`scripts/v3/acceptance_index.py`。
+- ✅ `docs/v3/` 全套文档已按第二轮证据更新：BASELINE、PRODUCT_FLOW、ARCHITECTURE、ADR(001–016)、USER_GUIDE、DEPLOY、TEST_EVIDENCE、SUPPORT_MATRIX、PROGRESS、ACCEPTANCE.json、FINAL_DELIVERY；README 链接修复。
+- ⛔ 公司真实交付包、真实客户画像、国产化镜像/物理 ARM 未提供（E27–E29 BLOCKED）；3 位非研发真人试用无法在会话内组织（E25 BLOCKED）。
 
 ## 架构问题 A01–A13 处理状态
 | ID | 状态 | 结果 |
 |---|---|---|
-| A01 | 已解决（主流程） | 一页四块内就地选择/导入环境与交付，服务端生成候选规则与部署方案，无需先到其它页面 |
-| A02 | 已解决 | 一次确认后后台编排；默认环境 TTL 12h（1–720 可调），界面说明关闭页面不中断 |
-| A03 | 已解决 | 工作台聚合三组任务；工作区七标签内完成日志/终端/文件/应用/验收/报告核对 |
-| A04 | 已解决（接口/模型） | 版本化交付集合多文件清单+manifest；兼容性矩阵布包维度汇总记 🟡 |
-| A05 | 已解决 | 从交付集合自动生成 Compose/脚本/命令方案与最简字段，占位与本地路径自动建议 |
-| A06 | 已解决 | 整体目录传输、多镜像加载、镜像架构核对、策略区分（自管不重复安装）；真实多容器验证 |
-| A07 | 已解决（政策+单测） | 归档流式上限与成员安全拒绝；可疑归档创建/发布阻断 |
-| A08 | 保留并接入 | 复用分片上传/续传/协作者一致性；任务草稿持久化与上传阶段进度展示 |
-| A09 | 已解决 | 端点绑定任务/运行 + 服务端访问会话 + 一键打开/复制/续期（轮换） |
-| A10 | 已解决 | 独立站点域网关（8090）+ 路径预览诊断保留；真实 Cookie 登录实测 |
-| A11 | 已解决 | 手工会话 + 真实 PTY/文件 + 交付文件预传输 + 复检 + 转配方草稿；不直接签正式 |
-| A12 | 已解决 | 验收标签内嵌面板 + 应用入口卡 + 真实入口生成的候选清单 |
-| A13 | 已修复 | README 链接更新；历史 V2 文档与 V1 归档保留 |
+| A01 | 已解决 | 一页四块内选择/就地导入环境与交付；目录选择自动相对路径与推断；预检生成候选规则/方案无需跳转 |
+| A02 | 已解决 | 一次确认后台编排；默认 TTL 12h（可调）；活动工作/待验收自动保护 + 显式续期 12h |
+| A03 | 已解决 | 工作台聚合三组任务；工作区七标签；应用入口卡/分层探测/打开/复制/撤销/续期 |
+| A04 | 已解决（清单/报告） | 交付集合版本化清单+冻结 manifest+报告清单表；兼容性矩阵布包维度汇总仍记 🟡 |
+| A05 | 已解决 | 从交付集合自动生成 Compose/脚本/命令方案与最简字段；复用已发布配方不重复询问 |
+| A06 | 已解决 | 目录整体传输、多镜像加载、架构核对、自管脚本唯一执行；5GiB 真实验证 |
+| A07 | 已解决 | 归档流式上限与成员安全拒绝；可疑归档创建/发布阻断 |
+| A08 | 已解决 | 复用分片上传/续传/协作者一致性；草稿与上传阶段进度；E04 实测跳片续传 |
+| A09 | 已解决 | 端点绑定任务/运行；一键打开/复制/轮换/撤销；TTL 续期；E20/E23 实测 |
+| A10 | 已解决 | 独立站点域网关 8090 + 路径预览诊断保留；实时角色校验；真实 Cookie 登录/WS/SSE/大文件实测 |
+| A11 | 已解决 | 手工会话 + 真实 PTY/文件 + 交付文件预传输 + 复检 + 转配方草稿 + 干净 Guest 重放实测 |
+| A12 | 已解决 | 验收标签内嵌面板 + 应用入口卡 + 真实入口生成候选清单；报告/历史版本实测 |
+| A13 | 已修复 | README 链接更新；历史 V2/V1 文档保留 |

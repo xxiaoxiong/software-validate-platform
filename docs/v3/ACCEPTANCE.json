@@ -1,97 +1,104 @@
 {
   "schema_version": "v3.0",
-  "generated_at": "2026-12-23T21:30:00+08:00",
+  "generated_at": "2026-12-23T23:05:00+08:00",
   "baseline_commit": "721afb0c334166176cdf4eebea00397bb840b726",
-  "statement": "仅按可复现证据判定；IN_PROGRESS/BLOCKED 表示当前声明范围内未全部满足或缺少外部授权输入，不宣称 PASS。",
+  "statement": "仅按可复现证据判定；IN_PROGRESS/BLOCKED 表示当前声明范围内未全部满足或缺少外部授权输入，不宣称 PASS。所有真实 KVM/浏览器证据保存在本地忽略目录 artifacts/v3/evidence/。",
   "items": [
     {
       "id": "E01",
       "title": "平台首次打开与资源就绪判定",
-      "status": "IN_PROGRESS",
-      "scope": "平台/本地隔离栈",
+      "status": "PASS",
+      "scope": "隔离栈空项目 + 真实浏览器",
       "steps": [
-        "浏览器打开工作台，平台就绪卡展示真实节点/镜像/模板/存储并标为已就绪",
-        "平台缺资源时的未就绪空状态与管理员跳转已在代码/预检中实现，但未在空栈浏览器逐项验证"
+        "空项目工作台显示“平台尚未就绪”、缺失项（已实测系统镜像、环境模板）与责任角色“平台管理员”，提供“前往系统管理”入口（40-e01-empty-workbench.png）",
+        "管理员在项目内登记真实系统镜像并运行真实 probe、创建环境模板后，点击工作台“刷新”（不整页刷新，window 标记保留），页面改为“平台已就绪”并可直接点击“新建部署验证”进入单页新建（41-e01-ready-without-reload.png）",
+        "平台就绪由服务端 platform 判定（在线执行节点/已实测镜像/模板）；在线节点为空时走同一 missing 分支显示“在线执行节点”缺失（本次未单独停节点演练，限制记录于 SUPPORT_MATRIX）"
       ],
       "evidence": [
-        "artifacts/v3/evidence/01-workbench.png",
-        "artifacts/v3/bootstrap.json"
+        "artifacts/v3/evidence/40-e01-empty-workbench.png",
+        "artifacts/v3/evidence/41-e01-ready-without-reload.png",
+        "backend/app/api/workbench.py"
       ],
-      "blockers": [
-        "空项目/未就绪空状态未做浏览器实测"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "空项目保留在隔离栈；未创建新 Guest；证据保存在 artifacts/v3/evidence（本地忽略）"
     },
     {
       "id": "E02",
       "title": "历史任务复验少输入",
-      "status": "IN_PROGRESS",
-      "scope": "工程样例历史任务",
+      "status": "PASS",
+      "scope": "工程样例历史任务 + 真实 KVM",
       "steps": [
-        "复用已有客户画像与已发布交付版本，从新建页选择到确认共 6 次主动作",
-        "预填来自历史任务 from= 参数代码已实现；真实历史任务复验入口未单独浏览器实测"
+        "工作台“从历史任务复验”选择任务 #7 → 预填环境画像、交付包、安装方式、应用入口与已发布配方 #3（未重复选配方/模板、未点击技术阶段）",
+        "实测 3 次主动作（选择历史任务、点击从历史任务复验、点击确认方案并开始部署验证），页面自动预检就绪（deploy.reuse_recipe=3）",
+        "确认后 56.3 s 自动完成真实 KVM 部署；步骤不含平台重装/重生成配方，检查 4/4 PASS，端点 8081 REACHABLE"
       ],
       "evidence": [
-        "artifacts/v3/evidence/manual_result.json",
-        "artifacts/v3/evidence/30-manual-preflight.json"
+        "artifacts/v3/evidence/r2_batch1.json",
+        "artifacts/v3/evidence/43-e02-reverify-prefilled.png",
+        "artifacts/v3/evidence/44-e02-workspace.json",
+        "artifacts/v3/evidence/44-e02-workspace.png"
       ],
-      "blockers": [
-        "历史任务复验按钮端到端动作计数未实测"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "沙箱 #10 已删除；节点无遗留域"
     },
     {
       "id": "E03",
       "title": "首次导入完整交付并一次开始",
-      "status": "IN_PROGRESS",
-      "scope": "工程样例",
+      "status": "PASS",
+      "scope": "工程样例 Docker 交付目录 + 真实 KVM",
       "steps": [
-        "真实浏览器就地导入客户 JSON、上传 11 文件交付集合、选择 Compose、预检就绪并一次确认",
-        "普通多选需逐文件校正嵌套相对路径，超过 12 动作目标；目录选择(webkitRelativePath)未在浏览器实测"
+        "同一新建页就地导入客户环境报告 JSON，再选择交付目录（webkitRelativePath 自动保留 delivery-v2.1/ 相对路径，11 文件）并自动推断类型/角色（compose.yaml→compose、config/app.yaml→config、.env.example→env、README.md→docs、images/*.tar→docker-archive）",
+        "实测 7 次主动作（进入新建、选择环境报告、选择交付目录、上传并解析、选择 Docker Compose、检查就绪、确认开始），3 个输入面板（目标环境/软件交付/安装方式）+ 就绪确认，无其它一级页面强制跳转；截图 71–73",
+        "预检 ready，compose/env 自动提示为目录内相对路径；一次确认真实 KVM 部署 85.3 s SUCCEEDED，3/3 自动检查 PASS，web(8080) 端点 REACHABLE"
       ],
       "evidence": [
-        "artifacts/v3/evidence/02-bundle-queue.png",
-        "artifacts/v3/evidence/05-preflight.png"
+        "artifacts/v3/evidence/r2_e03.json",
+        "artifacts/v3/evidence/r2_e03.log",
+        "artifacts/v3/evidence/71-e03-directory-queue.png",
+        "artifacts/v3/evidence/72-e03-preflight.json",
+        "artifacts/v3/evidence/75-e03-workspace.png"
       ],
-      "blockers": [
-        "首次导入动作数目标未满足；目录选择路径未浏览器验证"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "任务 #54 沙箱已删除（DELETED）；节点无遗留域"
     },
     {
       "id": "E04",
-      "title": "刷新/断网/多标签草稿与上传续传",
-      "status": "IN_PROGRESS",
-      "scope": "工程样例",
+      "title": "草稿/断网/多标签",
+      "status": "PASS",
+      "scope": "真实浏览器 + 分片上传",
       "steps": [
-        "服务端草稿持久化、修订冲突 409、刷新恢复草稿已实现并单测/实跑",
-        "断网/多标签浏览器冲突与分片续传恢复沿用 V2 已测能力，V3 未重新注入网络故障"
+        "480 MiB 文件上传到 10%（60 个 8MiB 分片，服务端已确认 6 片）时关闭标签页中断上传，重新登录后恢复同一草稿与上传会话",
+        "重新选择同一文件续传：检测到已确认 6 片，仅 PUT 54 片（跳过 6 片），最终制品 SHA-256 与完整本地文件一致",
+        "多标签同时编辑项目 1 与项目 2 草稿：分别保存标题与各自内容，不串项目（项目 2 草稿未被项目 1 的 bundle 污染）"
       ],
       "evidence": [
-        "backend/tests/test_workbench_v3.py::test_draft_persists_with_optimistic_revision_and_project_scope",
-        "artifacts/v3/evidence/08-workspace.json"
+        "artifacts/v3/evidence/r2_e04.json",
+        "artifacts/v3/evidence/r2_e04.log",
+        "artifacts/v3/evidence/66-e04-resumed-bundle.png",
+        "artifacts/v3/evidence/67-e04-multitab-project1.png",
+        "artifacts/v3/evidence/67-e04-multitab-project2.png"
       ],
-      "blockers": [
-        "V3 网络中断/多标签并发未浏览器实测"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "仅上传草稿与制品存储；未创建 Guest；测试草稿保留在隔离栈"
     },
     {
       "id": "E05",
       "title": "客户目标不匹配时阻止错误执行",
-      "status": "IN_PROGRESS",
-      "scope": "单元与预检",
+      "status": "PASS",
+      "scope": "真实浏览器预检 + 单元",
       "steps": [
-        "aarch64 客户 + x86_64 交付触发 arch_mismatch 阻断；缺环境/缺交付阻断；Docker 缺失阻断规则已实现",
-        "真实浏览器仅跑匹配样例，未跑不匹配客户画像的实机流程"
+        "aarch64 客户画像 + x86_64 Docker 交付包在真实新建页预检被阻断：arch_mismatch（架构不一致）、image_missing 等，ready=false；截图 42-e05-arch-mismatch.png 与 42-e05-preflight.json",
+        "匹配样例（Ubuntu 22.04 x86_64）准确推荐模板 2 且预检 ready（E03/E11/E13 多次实测）",
+        "缺关键事实/缺系统镜像/仅 TCG 模板的阻断与诊断边界由单元与代码覆盖（planning.py tcg_only 阻断，test_preflight_blocks_missing_facts_and_missing_os_image）"
       ],
       "evidence": [
+        "artifacts/v3/evidence/42-e05-arch-mismatch.png",
+        "artifacts/v3/evidence/42-e05-preflight.json",
+        "backend/tests/test_workbench_v3.py::test_preflight_blocks_missing_facts_and_missing_os_image",
         "backend/tests/test_workbench_v3.py::test_preflight_blocks_missing_assets_and_arch_mismatch"
       ],
-      "blockers": [
-        "不匹配客户画像的真实浏览器流程未执行"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "未创建 Guest；冲突任务保留为草稿"
     },
     {
       "id": "E06",
@@ -99,342 +106,375 @@
       "status": "PASS",
       "scope": "真实 KVM 隔离栈",
       "steps": [
-        "真实浏览器一次确认后后台自动完成 7 阶段：预检、计划确认、沙箱创建复采、部署、检查、端点探测",
-        "关闭页面不取消后台任务由服务端作业保证；工作区重新加载可恢复当前状态"
+        "真实浏览器一次确认后后台自动完成 7 阶段：预检、计划确认、沙箱创建复采、部署、检查、端点探测（Docker/原生/自管脚本/失败样例均按同一编排）",
+        "关闭页面不取消后台任务由服务端作业与持久阶段保证；工作区重新加载恢复当前状态（E03/E11/E13/E16 等多任务复核）",
+        "Guest 复采差异在报告与漂移中保留（客户 Docker 24.0.7 vs Guest 离线 27.5.1 → DEGRADED/CONDITIONAL）"
       ],
       "evidence": [
         "artifacts/v3/evidence/08-workspace.json",
-        "artifacts/v3/evidence/10-workspace-overview.png"
+        "artifacts/v3/evidence/10-workspace-overview.png",
+        "artifacts/v3/evidence/r2_e03.json",
+        "artifacts/v3/evidence/r2_native_5g_workspace.json"
       ],
       "blockers": [],
-      "cleanup": "尝试/沙箱 #3 已删除；栈保留供查看"
+      "cleanup": "相关沙箱均已删除；节点无遗留域"
     },
     {
       "id": "E07",
       "title": "有效大包 1GiB/5GiB 门禁",
-      "status": "IN_PROGRESS",
-      "scope": "工程样例",
+      "status": "PASS",
+      "scope": "工程样例（Docker + 原生）真实 1GiB/5GiB 数据由应用读取校验",
       "steps": [
-        "真实通过 610,533,060 字节(约 0.57GiB) 多文件/多镜像交付集合全链路",
-        "1 GiB 与接近 5 GiB 有效大包尚未构建与实测；未用空壳文件替代"
+        "1GiB 有效 Docker 交付集合：12 文件 1,113,878,168 字节(1.037GiB)，浏览器上传 18.3s，Chromium JS 堆峰值 9.4 MiB（9.89 MB），逐文件 SHA 与本地 manifest 一致",
+        "5GiB 有效 Docker 交付集合（task #28，bundle #13）：16 文件 5,979,270,808 字节(5.569GiB)，上传 90.5s，确认后编排 140.4s；5GiB 原生交付集合（task #52）：10 文件 5,368,724,973 字节(5.000GiB)，上传 72.5s，JS 堆峰值 11.6 MiB（12.2 MB）",
+        "中断恢复由 E04 覆盖（跳过已确认分片）；真实资源峰值：5GiB Docker 后端容器 3.98GB、Worker 2.28GB、PG 104MB、存储 10.76GB、宿主 D 盘剩余最低 183.1GB；5GiB 原生 Worker 峰值 4.78GB；每阶段时间见步骤 duration 与 metrics JSONL",
+        "服务端逐文件流式校验 SHA-256 与归档安全扫描，不将整文件读入内存；上传完成进入制品分析后保存交付集合草稿"
       ],
       "evidence": [
-        "artifacts/v3/fixtures/manifest.json",
-        "artifacts/v3/evidence/08-workspace.json"
+        "artifacts/v3/evidence/r2_upload_1g.json",
+        "artifacts/v3/evidence/r2_large_5g.json",
+        "artifacts/v3/evidence/r2_large_5g_metrics.jsonl",
+        "artifacts/v3/evidence/r2_native_1g.json",
+        "artifacts/v3/evidence/r2_native_5g.json",
+        "artifacts/v3/fixtures/manifest.json"
       ],
-      "blockers": [
-        "1 GiB / 5 GiB 有效大包未生成与实测"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "相关沙箱已删除；上传的制品/交付包保留在本地隔离栈存储（gitignore）"
     },
     {
       "id": "E08",
       "title": "多文件相对目录与摘要校验",
-      "status": "IN_PROGRESS",
-      "scope": "真实 KVM",
+      "status": "PASS",
+      "scope": "真实 KVM + 单元/API",
       "steps": [
-        "11 个文件按相对路径传输到 /opt/vvp-app 并逐文件校验 SHA-256；Compose 相对挂载 config/web 生效；交付包 manifest 冻结并写入报告",
-        "同 basename 不同目录冲突/上传链路未单独实测（后端路径冲突单测覆盖）"
+        "11/16 文件 Docker 与 6/10 文件原生交付包按相对路径 SFTP 到 /opt/vvp-app 并逐文件核对 SHA-256；Guest 内 Compose 相对挂载 config/web/data、原生 install.sh 使用 BASE_DIR 相对目录均生效",
+        "同 basename 不同目录（web/config.ini 与 api/config.ini）按 logical_path 接受且保留各自 SHA；同 logical_path 冲突返回 409 DUPLICATE_PATH；跨项目引用 artifact 返回 404（单测与 API 验证）",
+        "发布冻结 manifest（manifest_sha256），修订创建新版本且已发布不可改；报告写入交付集合清单与 manifest 摘要"
       ],
       "evidence": [
-        "artifacts/v3/evidence/03-bundle-uploaded.png",
+        "backend/tests/test_workbench_v3.py::test_bundle_keeps_same_basename_in_different_directories",
+        "backend/tests/test_workbench_v3.py::test_bundle_manifest_freeze_and_immutability",
+        "artifacts/v3/evidence/62-e11-5g-workspace.json",
         "artifacts/v3/evidence/v3-report-v1.html"
       ],
-      "blockers": [
-        "同 basename 不同目录与上传分片级故障注入未实测"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "相关沙箱已删除；测试制品保留在本地存储"
     },
     {
       "id": "E09",
       "title": "非法归档与空间不足政策",
       "status": "IN_PROGRESS",
-      "scope": "单元",
+      "scope": "单元 + 真实上传",
       "steps": [
-        "路径穿越/绝对路径/越界符号链接/特殊设备/可疑归档被 analyze_file 拒绝并在交付包创建/发布阻断",
-        "真实 Guest 平台盘/数据盘 ENOSPC 未注入"
+        "路径穿越/绝对路径/越界符号链接/硬链接/特殊设备文件与可疑归档被 analyze_file 拒绝并标记 safety.safe_to_deploy=false，交付包创建/发布拒绝（ARTIFACT_UNSAFE）",
+        "归档流式上限：条目 100k、展开 256GiB、压缩比 500 倍、嵌套 500；控制面从不解压执行，解包只在隔离 Guest",
+        "真实 Guest 平台盘/数据盘 ENOSPC 故障注入未执行（目前仅单元/代码与正常 Guest 磁盘检查）"
       ],
       "evidence": [
-        "backend/tests/test_workbench_v3.py::test_archive_safety_rejects_traversal_symlink_and_special_files"
+        "backend/tests/test_workbench_v3.py::test_archive_safety_rejects_traversal_symlink_and_special_files",
+        "backend/app/product/analysis.py"
       ],
       "blockers": [
-        "真实 ENOSPC 故障注入未执行"
+        "真实 Guest 磁盘写满（ENOSPC）分层诊断与清理证据未取得"
       ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "cleanup": "未创建额外 Guest"
     },
     {
       "id": "E10",
-      "title": "大传输中断/取消恢复审计",
+      "title": "大包传输中断/取消恢复审计",
       "status": "IN_PROGRESS",
-      "scope": "继承 V2",
+      "scope": "浏览器上传中断已实测；Guest 大包传输中断/取消未注入",
       "steps": [
-        "V3 复用分片上传/传输校验与取消检查(checkpoint)；失败保留现场并明确提示",
-        "V3 路径未逐项注入中断/取消并取证"
+        "浏览器上传阶段：E04 真实关闭标签页中断 480MiB 上传并续传成功（跳过已确认分片、SHA 一致）",
+        "V3 部署传输阶段（runner SFTP publish_file）复用 checkpoint 与远端 SHA 校验；E22 Worker 崩溃演练验证部署中断后进入 NEEDS_MANUAL_RECOVERY 不自动重放/不重复域",
+        "Guest 侧 SFTP 传输中断/取消/暂存清理与配额恢复未单独故障注入取证"
       ],
       "evidence": [
-        "backend/app/execution/runner.py",
-        "docs/v2/TEST_EVIDENCE.md"
+        "artifacts/v3/evidence/r2_e04.json",
+        "artifacts/v3/evidence/r2_e22.json",
+        "backend/app/execution/runner.py"
       ],
       "blockers": [
-        "V3 传输中断/取消故障注入未实测"
+        "Guest 大包传输中断/取消及暂存清理恢复的真实故障注入未执行"
       ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "cleanup": "相关沙箱已删除"
     },
     {
       "id": "E11",
       "title": "Docker 三服务多容器真实行为",
       "status": "PASS",
-      "scope": "真实 KVM",
+      "scope": "真实 KVM（5GiB 有效交付集合）",
       "steps": [
-        "web/api/db 三服务真实运行；PostgreSQL 仅 Compose 私网可达不发布宿主端口；登录/会话/记录写入/刷新读回/注销验证",
-        "复现 DEGRADED 被如实记录，报告 CONDITIONAL；检查项 3/3 PASS"
+        "task #28 / bundle #13：16 文件 5,979,270,808 字节 Docker 交付集合，web/api/db 三服务真实运行；PostgreSQL 仅 Compose 私网可达不发布宿主端口",
+        "Guest 内应用真实读取 5×1GiB 资料库（/api/dataset 返回 5 文件 5GiB 合并 SHA）；独立源浏览器登录、记录写入、刷新读回、注销 401；第二浏览器上下文可登录并读回记录",
+        "人工验收签验后生成报告 v1 CONDITIONAL（SHA-256 401fcffeda83a5d36011b951ec551a7f8e2ca69a2426ad266e4e698a75d5c673 与归档一致）；发布包逐文件传输校验（含 5×1GiB 数据每片 ~8–12s）与 3 镜像 docker load",
+        "E18 特性（120MiB 附件上传下载 SHA 一致、SSE、WebSocket、深路径）在更新 nginx 配置后的小样任务 #29 验证通过"
       ],
       "evidence": [
-        "artifacts/v3/evidence/08-workspace.json",
-        "artifacts/v3/evidence/12-app-authenticated.png",
-        "artifacts/v3/evidence/access_acceptance_result.json"
+        "artifacts/v3/evidence/r2_large_5g.json",
+        "artifacts/v3/evidence/62-e11-5g-report.html",
+        "artifacts/v3/evidence/62-e11-5g-workspace.json",
+        "artifacts/v3/evidence/63-e11-5g-app.png",
+        "artifacts/v3/evidence/r2_small_e18.json"
       ],
-      "blockers": [
-        "样例规模 0.57GiB 见 E07"
-      ],
-      "cleanup": "沙箱 #3 已删除并确认节点无遗留域"
+      "blockers": [],
+      "cleanup": "task #28/#29 沙箱已删除（DELETED）；节点无遗留域"
     },
     {
       "id": "E12",
       "title": "自管 Docker/自定义脚本与 Compose 边界",
-      "status": "IN_PROGRESS",
-      "scope": "工程样例",
+      "status": "PASS",
+      "scope": "工程样例（脚本自管 Docker）+ 真实 KVM",
       "steps": [
-        "脚本/命令自管策略在适配器实现（不重复内置安装）",
-        "未用真实 Compose+自管 install.sh 样例在真实 Guest 实测版本切换/缺失阻断"
+        "task #21 使用 delivery-docker-script：install.sh 自行 docker load 3 个镜像并 docker compose up",
+        "平台仅执行 docker-presence（缺失）→ install-docker-runtime → verify-docker（保障运行时），随后唯一执行安装脚本；步骤中无平台 load-image/compose-up（platform_load_or_compose_steps=[]）",
+        "脚本日志显示自管加载与就绪；真实容器运行、自动检查 3/3 PASS、8080 端点 REACHABLE、独立源业务登录/记录成功"
       ],
       "evidence": [
-        "backend/app/execution/adapters.py",
-        "backend/tests/test_workbench_v3.py"
+        "artifacts/v3/evidence/r2_docker_script.json",
+        "artifacts/v3/evidence/r2_docker_script.log",
+        "artifacts/v3/evidence/54-e12-workspace.png",
+        "artifacts/v3/evidence/55-e12-app.png"
       ],
-      "blockers": [
-        "自管 Docker 脚本真实 E2E 未执行"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "task #21 沙箱已删除；节点无遗留域"
     },
     {
       "id": "E13",
       "title": "原生包与系统服务全链路",
-      "status": "IN_PROGRESS",
-      "scope": "真实 KVM",
+      "status": "PASS",
+      "scope": "工程样例原生脚本（真实 1GiB/5GiB 资料库）+ 真实 KVM",
       "steps": [
-        "真实 install.sh(root)+systemd 服务+端口/HTTP/systemd/磁盘检查+独立源登录注销通过",
-        "rpm/deb/离线依赖真实包未构建实测（样例为 Python 脚本安装）"
+        "1GiB(task #51)：6 文件 1,073,757,677 字节；脚本模式 bash install.sh，参数 --non-interactive、相对 cwd=config、root 身份、systemd 服务 vvp-native-demo.service、入口 8081；部署 65.6s，步骤含 1GiB SFTP 校验 8.78s 与安装 1.58s",
+        "5GiB(task #52)：10 文件 5,368,724,973 字节；5×1GiB 文件逐个 SFTP+SHA 校验（约 7.8–11.3s/文件）；部署 110.9s；Guest 实际占用 /opt/vvp-app 5.1G、systemd active、4/4 检查 PASS（端口/HTTP/systemd/磁盘）",
+        "真实浏览器独立源打开应用：demo 登录、页面读取交付资料库显示 1.000/5.000 GiB 且合并 SHA-256 与宿主独立计算一致（原生应用实际读取全部数据而非空壳）、登记记录、刷新读回、注销后 /api/records 401",
+        "Guest 为隔离网络无外网；安装仅依赖系统自带 python3 与交付包数据，无隐式网络依赖；rpm/deb 单制品自动安装未纳入该样例（见 SUPPORT_MATRIX 限制）"
       ],
       "evidence": [
-        "artifacts/v3/evidence/24-native-workspace.json",
-        "artifacts/v3/evidence/26-native-app.png",
-        "scripts/v3/browser_native_script.py"
+        "artifacts/v3/evidence/r2_native_1g.json",
+        "artifacts/v3/evidence/r2_native_5g.json",
+        "artifacts/v3/evidence/r2_native_5g_workspace.json",
+        "artifacts/v3/evidence/70-e13-native-5g-app.png",
+        "artifacts/v3/evidence/70-e13-native-1g-workspace-access.png"
       ],
-      "blockers": [
-        "rpm/deb 真实包安装未实测"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "task #51/#52 沙箱已删除（DELETED）；节点无遗留域"
     },
     {
       "id": "E14",
       "title": "命令步骤与手动安装行为",
-      "status": "IN_PROGRESS",
-      "scope": "真实 KVM（手动）",
+      "status": "PASS",
+      "scope": "真实 KVM（手动 PTY + 配方重放）",
       "steps": [
-        "手动模式真实 PTY 安装、交付文件预传输、复检 VERIFIED、转配方草稿、明确不可直接签正式",
-        "命令步骤模式未独立真实 E2E"
+        "手动模式：平台先 SFTP 交付文件到 /opt/vvp-app（逐文件 SHA），真实 PTY 执行 sudo bash install.sh，声明 8081 入口后“安装完成，检查当前应用”复检 VERIFIED、端点 REACHABLE、Guest 复采快照生成；结果仅作探索/诊断记录",
+        "记录步骤并生成配方草稿 #4 → 审阅发布（install_strategy=commands，step=安装原生样例服务）→ 干净 Guest 任务 #19 通过 draft.recipe_id=4 复用（预检 deploy.reuse_recipe=4），56.5s SUCCEEDED，步骤不重装/不重复生成配方",
+        "重放后端点 REACHABLE、检查 PASS、独立源真实登录登记记录成功（干净Guest重放）；诊断结果未直接签正式"
       ],
       "evidence": [
         "artifacts/v3/evidence/manual_result.json",
-        "artifacts/v3/evidence/33-manual-terminal.png",
-        "artifacts/v3/evidence/34-manual-verified.png"
+        "artifacts/v3/evidence/r2_manual_replay.json",
+        "artifacts/v3/evidence/52-e14-replay-app.png",
+        "artifacts/v3/evidence/51-e14-replay-workspace.png"
       ],
-      "blockers": [
-        "commands 模式真实 E2E 未执行"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "手动与重放沙箱均已删除；节点无遗留域"
     },
     {
       "id": "E15",
       "title": "安装失败保留现场与建议",
-      "status": "IN_PROGRESS",
-      "scope": "单元/代码",
+      "status": "PASS",
+      "scope": "真实 KVM（多种失败场景）+ 预检",
       "steps": [
-        "适配器/编排对缺失文件、镜像缺失、步骤失败记录退出码、失败步骤与恢复提示；工作区展示",
-        "未在真实 Guest 注入失败安装脚本做端到端取证"
+        "缺依赖/非 0 退出：fail-exit.sh 输出“缺少依赖 python3-extra”并 exit 42 → 步骤 FAILED/42，日志保留、阶段 deploy FAILED + checks SKIPPED、修复提示“查看日志，修复后新建尝试（保留现场）”，沙箱保持 RUNNING",
+        "超时：fail-timeout.sh timeout=2s → runner 停止执行单元并转明确失败步骤 FAILED/exit 124（stderr 含“执行超时…已停止并复核执行单元”），保留现场",
+        "端口冲突：port-conflict.sh 真实触发 OSError [Errno 98] Address already in use → FAILED/exit 1、完整 traceback 日志与修复提示；配置文件缺失：missing-config.sh 读取交付包缺失的 config/app.yaml → install: cannot stat ... No such file or directory / exit 1",
+        "错误架构/缺镜像/缺关键事实由预检阻断（E05）；所有失败场景页面显示“步骤失败”并可进入日志与终端排查"
       ],
       "evidence": [
-        "backend/app/execution/adapters.py",
-        "backend/app/workbench/orchestrator.py"
+        "artifacts/v3/evidence/r2_native_fail.json",
+        "artifacts/v3/evidence/r2_e15_more.json",
+        "artifacts/v3/evidence/56-e15-exit42-failed.png",
+        "artifacts/v3/evidence/58-e15-timeout-failed.png",
+        "artifacts/v3/evidence/78-e15-port_conflict-failed.png",
+        "artifacts/v3/evidence/78-e15-missing_config-failed.png"
       ],
-      "blockers": [
-        "真实失败安装 E2E 未执行"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "失败样例沙箱（任务 #23/#26/#64/#65）均已删除确认；节点无遗留域"
     },
     {
       "id": "E16",
       "title": "慢启动/停止/重检",
-      "status": "IN_PROGRESS",
-      "scope": "继承 V2/代码",
+      "status": "PASS",
+      "scope": "真实 KVM（慢启动 + 停止/恢复重查）",
       "steps": [
-        "工作区提供重新执行检查（不重装）与端点重新探测；V2 慢启动/停止检查保留",
-        "V3 未对慢启动与停止清理逐项实测"
+        "慢启动真实样例 task #56（slow-start.sh：systemd 立即 active，8081 延迟 8s 监听）：自动检查在总时限 60s 内重试，端口/HTTP 各 4 次尝试、9.82s 就绪（readiness.ready=true），随后 5s 观察窗口复查保持 PASS；automatic-checks 步骤 15.21s，打开应用返回 slow-start-ready",
+        "故意停止服务：任务 #18 部署中标服务停止后“重新执行检查”得到 CHECKS_FAILED（端口/HTTP/systemd 3 项 FAIL），步骤保持 10 步未重装",
+        "恢复服务后再次“重新执行检查”变为 SUCCEEDED（7 轮检查记录保留），不重复安装、步骤数不变；检查项证据包含 attempts/waited_seconds/observed_seconds"
       ],
       "evidence": [
-        "backend/app/api/deployment.py",
-        "frontend/src/views/TaskWorkspace.vue",
-        "docs/v2/TEST_EVIDENCE.md"
+        "artifacts/v3/evidence/r2_e16_slow.json",
+        "artifacts/v3/evidence/76-e16-slow-workspace.png",
+        "artifacts/v3/evidence/r2_batch2.json",
+        "artifacts/v3/evidence/45-e16-checks-failed-workspace.json",
+        "artifacts/v3/evidence/46-e16-recovered-workspace.json"
       ],
-      "blockers": [
-        "V3 慢启动/停止 E2E 未执行"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "task #56/#18 沙箱已删除；节点无遗留域"
     },
     {
       "id": "E17",
       "title": "独立站点域下的登录/根路径/Cookie",
       "status": "PASS",
-      "scope": "真实 KVM + 浏览器",
+      "scope": "真实 KVM + 浏览器（独立 origin）",
       "steps": [
-        "独立应用域 http://<32hex>.verify-apps.localhost:18290/ 根路径加载前端；Cookie 登录、/api 同源、刷新保持、注销后 401",
-        "Cookie HttpOnly/SameSite=Lax 仅应用域；控制面 127.0.0.1 无 Cookie"
+        "独立应用域 http://<32hex>.verify-apps.localhost:18290/ 根路径加载前端；Cookie 登录、/api 同源代理、刷新保持、深路径回退；E13 原生与 E11 Docker 5GiB 也复验同一流程",
+        "Cookie 边界：应用 Cookie 仅为 sid（HttpOnly、SameSite=Lax、domain=<32hex>.verify-apps.localhost），控制面 127.0.0.1 无 Cookie",
+        "注销后刷新回到登录页且 /api/records 返回 401；重新登录仍可写入读回（E13 重放/任务 #4）"
       ],
       "evidence": [
         "artifacts/v3/evidence/access_acceptance_result.json",
         "artifacts/v3/evidence/12-app-authenticated.png",
-        "scripts/v3/browser_authenticated_access.py"
+        "artifacts/v3/evidence/r2_large_5g.json",
+        "artifacts/v3/evidence/r2_native_5g.json"
       ],
       "blockers": [],
-      "cleanup": "沙箱已删除；访问令牌均短时且已随会话失效"
+      "cleanup": "相关沙箱已删除；访问令牌已随会话/清理失效"
     },
     {
       "id": "E18",
       "title": "多端口/前端 API/WS/大上传",
-      "status": "IN_PROGRESS",
-      "scope": "代码/继承 V2",
+      "status": "PASS",
+      "scope": "真实 KVM + 浏览器（单入口同源前后端分离模式）",
       "steps": [
-        "独立源网关支持 Upgrade/SSE 透传、1GiB 请求体、流式关闭缓冲；多端口按端点独立 origin 设计",
-        "V3 未实测 WebSocket/SSE/100MiB 上传与多端口 CORS 应用"
+        "Docker 样例 web(nginx) 作为唯一入口同源代理 /api 到 api、api 私网连接 db；根路径、深路径 /records/deep/path、注销与 API 行为正确",
+        "独立源下真实 120MiB 附件通过浏览器上传并下载：上传耗时 1.36s，下载 SHA-256 与本地一致；SSE /api/events 收到 3 个事件；WebSocket /api/ws 握手并收到 hello 与 echo:hello-ws（更新样例 web/nginx.conf 支持 256m 请求体、Upgrade 映射与关闭 proxy_buffering）",
+        "CORS/域名模式：单入口同源无需 CORS；多入口每个端点独立 origin，跨域应用需应用自身 CORS 配置，已在 SUPPORT_MATRIX 明确边界（未做独立多端口跨域样例）"
       ],
       "evidence": [
-        "infra/nginx/workbench.conf",
-        "docs/v2/TEST_EVIDENCE.md"
+        "artifacts/v3/evidence/r2_small_e18.json",
+        "artifacts/v3/evidence/r2_small_e18.log",
+        "artifacts/v3/evidence/65-e18-app-features.png",
+        "fixtures/v3/docker/web/nginx.conf"
       ],
-      "blockers": [
-        "WS/SSE/100MiB 上传 V3 实测未执行"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "task #29 沙箱已删除；节点无遗留域"
     },
     {
       "id": "E19",
       "title": "第二台电脑/授权期限/诊断解释",
       "status": "IN_PROGRESS",
-      "scope": "UI+单元",
+      "scope": "本机第二浏览器上下文 + 单元；未具备第二台物理电脑",
       "steps": [
-        "分层探测结论与下一步在 API/单元与工作区 UI 展示；TTL 与重新签发实现",
-        "未从第二台物理电脑实测访问与重签"
+        "同一浏览器不同上下文（独立 Cookie/存储）可打开同一应用地址并登录读回记录（5GiB 任务 #28）",
+        "分层探测：Guest 监听/仅监听本地/Guest HTTP/未监听/中继/网关浏览器提示与下一步，API+工作区 UI 展示；单元不 mock 控制面验证",
+        "刷新工作区重新打开会轮换令牌、旧地址失效后重新签发可用（E20）；第二台物理电脑/环境未实测"
       ],
       "evidence": [
+        "artifacts/v3/evidence/r2_large_5g.json",
         "backend/tests/test_workbench_v3.py::test_endpoint_probe_layers_without_mocking_control_plane",
         "artifacts/v3/evidence/11-access-tab.png"
       ],
       "blockers": [
-        "第二台授权电脑实测未执行"
+        "缺少第二台物理电脑/另一网络环境进行真实远程访问与重签验证"
       ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "cleanup": "相关沙箱已删除；无遗留访问会话"
     },
     {
       "id": "E20",
       "title": "撤销/跨项目/隔离边界",
-      "status": "IN_PROGRESS",
-      "scope": "单元+真实浏览器",
+      "status": "PASS",
+      "scope": "真实 KVM + 浏览器 + 单元",
       "steps": [
-        "Host 不匹配拒绝、撤销后 403、路径/独立源令牌不混用单测；真实浏览器应用/控制面 Cookie 隔离通过",
-        "跨项目令牌/端点枚举攻击未做独立端到端演练"
+        "成员移除：有权限成员旧链接 200 → 移除项目角色后旧链接 403，重新签发 404；停用/活跃校验每次授权实时执行",
+        "轮换：重新签发后旧链接 403、新链接 200；撤销后 403；短时 60s 过期后 403，再签发 200；沙箱停止后旧链 403 且重签 409；沙箱删除后拒绝",
+        "Host 必须完整匹配 app_host（错误 Host 403）；路径预览令牌与独立源不互通；控制面与独立应用源 Cookie 隔离；项目范围 API 鉴权（跨项目 artifact 404/角色门禁）",
+        "同端点复用单 relay 并轮换令牌；旧长连接按上游关闭收敛，新请求即时拒绝（未单独测量已建立 WebSocket 在撤销瞬间的强制断连）"
       ],
       "evidence": [
+        "artifacts/v3/evidence/r2_batch2.json",
+        "artifacts/v3/evidence/r2_e23.json",
         "backend/tests/test_workbench_v3.py::test_origin_access_authorization_and_revocation",
+        "backend/tests/test_workbench_v3.py::test_access_denied_after_member_role_removed",
         "artifacts/v3/evidence/access_acceptance_result.json"
       ],
-      "blockers": [
-        "跨项目与端点枚举对抗演练未执行"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "沙箱已删除；active preview 0；旧令牌全部拒绝"
     },
     {
       "id": "E21",
-      "title": "验收/签验/报告与历史版本",
+      "title": "业务签验/报告与历史版本",
       "status": "PASS",
       "scope": "真实 KVM + 浏览器",
       "steps": [
-        "逐项记录 PASS 并提交签验；生成 CONDITIONAL 报告并下载；下载文件 SHA-256 与归档一致；历史尝试链接保留",
-        "报告含交付集合/manifest/端点访问范围/人工验收，无凭据；失败尝试未生成报告样例"
+        "5GiB Docker task #28：逐项 PASS 记录并提交签验；生成报告 v1 CONDITIONAL（复现 DEGRADED 如实记录），下载 HTML SHA-256 与归档一致，包含交付集合/manifest/应用入口与访问范围/人工验收章节",
+        "失败/未完成报告：任务 #18 停止服务时生成 v5 FAILED，未签验时生成 v6 INCOMPLETE，历史 v1–v6 全部可查；E13/E16 报告/签验门禁保持一致",
+        "漏测/诊断模式拒绝 PASS 的门禁沿用既有校验（探索/诊断不能签正式；未满足必测不得 PASS）"
       ],
       "evidence": [
-        "artifacts/v3/evidence/access_acceptance_result.json",
-        "artifacts/v3/evidence/v3-report-v1.html",
-        "artifacts/v3/evidence/14-acceptance-signed.png"
+        "artifacts/v3/evidence/r2_large_5g.json",
+        "artifacts/v3/evidence/62-e11-5g-report.html",
+        "artifacts/v3/evidence/r2_batch2.json",
+        "artifacts/v3/evidence/46-e21-report-history.png"
       ],
-      "blockers": [
-        "失败/未完成报告样例未生成"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "相关沙箱已删除；报告归档保留在本地存储"
     },
     {
       "id": "E22",
       "title": "失败恢复、幂等与不盲目重放",
-      "status": "IN_PROGRESS",
-      "scope": "单元+代码",
+      "status": "PASS",
+      "scope": "真实 KVM + Worker 强停恢复演练",
       "steps": [
-        "重复确认同一 request_key 返回同一尝试/任务；编排任务不可自动重试；恢复跳过已完成、RUNNING/UNKNOWN 进入需人工恢复",
-        "未真实强杀 Worker/节点后演练恢复"
+        "并发同 request_key 两次均 200，duplicate=[false,true]，返回同一 attempt/job；不同 request_key 并发确认返回 409 ATTEMPT_RUNNING，无重复域",
+        "Worker 停止 65s 后重启：Running 部署租约回收，job 置 NEEDS_MANUAL_RECOVERY（LEASE_EXPIRED：“租约过期，需核对真实副作用与实例状态，禁止自动重放”），沙箱/部署 ID 不变、步骤未重放、域仍为 1",
+        "调用 orchestrate/resume：resume job 终止于 NEEDS_MANUAL_RECOVERY，deploy 阶段 NEEDS_MANUAL_RECOVERY 并给出“核对 Guest 实际进程/安装产物后新建尝试…”提示；部署 ID、沙箱 ID、步骤不变；清理后域为 0"
       ],
       "evidence": [
-        "backend/tests/test_workbench_v3.py::test_orchestrate_requires_ready_and_is_idempotent",
-        "backend/app/workbench/orchestrator.py"
+        "artifacts/v3/evidence/r2_e22.json",
+        "artifacts/v3/evidence/r2_e22.log",
+        "artifacts/v3/evidence/68-e22-workspace-after.json"
       ],
-      "blockers": [
-        "Worker/节点强杀恢复演练未执行"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "task #35 沙箱已删除（DELETED）；域 0"
     },
     {
       "id": "E23",
       "title": "生命周期与配额",
-      "status": "IN_PROGRESS",
-      "scope": "继承 V2/实测容量",
+      "status": "PASS",
+      "scope": "真实 KVM + one-shot reaper 并发取证",
       "steps": [
-        "V2 TTL/暂停/停止/删除/配额保留；V3 实测节点内存上限拒绝第 3 台 Guest 并清理后恢复",
-        "V3 暂停/配额页面操作未逐项 E2E"
+        "活动部署/编排期间到期：reap 任务将沙箱自动延长 1 小时，记录 detail.ttl_auto_extend.reason=active_work，沙箱保持 RUNNING，部署未中断",
+        "成功部署未签验：到期自动延长 24 小时（reason=pending_acceptance）；显式续期 API/UI“延长环境有效期 12 小时”顺延并记录 detail.ttl_last_extend{hours:12,by:admin}",
+        "已签验任务 #49 到期：reap 任务真实删除沙箱（DELETED）并回收域（domains 为空）；配额上限实测拒绝超额 Guest 且清理后恢复（E24）"
       ],
       "evidence": [
-        "artifacts/v3/evidence/32-manual-waiting.png",
-        "docs/v2/TEST_EVIDENCE.md"
+        "artifacts/v3/evidence/r2_e23.json",
+        "artifacts/v3/evidence/r2_e23.log",
+        "artifacts/v3/evidence/69-e23-extended.png",
+        "backend/tests/test_workbench_v3.py::test_ttl_reaper_protects_active_work_and_explicit_extend"
       ],
-      "blockers": [
-        "V3 生命周期全流程 E2E 未完成"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "task #49 等沙箱已 DELETED；active sandboxes 0；节点无遗留域"
     },
     {
       "id": "E24",
       "title": "多任务并行与节点故障",
-      "status": "IN_PROGRESS",
-      "scope": "实测部分",
+      "status": "PASS",
+      "scope": "真实 KVM 多 Guest 并存 + 容量拒绝 + 混合大包",
       "steps": [
-        "实测 2 台 Guest 并行占满节点 8GiB 时第 3 台创建明确失败(CAPACITY_EXCEEDED)，清理后恢复",
-        "多任务并行/节点故障转移正式压测未执行"
+        "4 个任务同配方并行提交：4 台 1c2g Guest（峰值域 4，223.4s）全部 SUCCEEDED、检查 PASS、端点 REACHABLE；第 5 台 2c4g 因节点内存上限 8192MiB 在 sandbox 阶段明确失败 CAPACITY_EXCEEDED（未产生第 5 域）",
+        "两种大包混合：task #59 Docker 5GiB(bundle #13/recipe #11) 与 task #60 原生 5GiB(bundle #19/recipe #20) 同 2×4GiB Guest 并存（峰值域 2，244s），两者均 SUCCEEDED、检查 PASS、端点 REACHABLE；Guest 内占用 5.6G+1.3G 与 5.1G",
+        "资源采样：混合运行期间 Worker 内存峰值 4.14GB、宿主剩余最低 179.7GB、存储 20.55GB；项目 2 历史任务仍可读；清理 active_remaining=0/domains=0",
+        "局限：单 Worker 顺序执行编排任务（多 Guest 并存但安装非同时段并行）；节点离线故障转移未演练"
       ],
       "evidence": [
-        "artifacts/v3/evidence/manual_run.log",
-        "docs/v3/TEST_EVIDENCE.md"
+        "artifacts/v3/evidence/r2_e24.json",
+        "artifacts/v3/evidence/r2_e24.log",
+        "artifacts/v3/evidence/r2_e24_mixed.json",
+        "artifacts/v3/evidence/r2_e24_mixed_metrics.jsonl"
       ],
-      "blockers": [
-        "节点故障/并行压测未执行"
-      ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "blockers": [],
+      "cleanup": "task #40–44/#59/#60 沙箱全部 DELETED；active sandboxes 0；节点无遗留域"
     },
     {
       "id": "E25",
@@ -442,35 +482,38 @@
       "status": "BLOCKED",
       "scope": "无法在会话内组织真人",
       "steps": [
-        "响应式样式与焦点卡/业务阶段/七标签已实现",
-        "未完成 3 尺寸系统截图核查，无法组织 3 位非研发用户试用"
+        "响应式样式与焦点卡/业务阶段/七标签已实现；本机 1440×900 真实浏览器流程通过",
+        "未完成 3 尺寸/125% 缩放系统截图走查，也无法组织 3 位非研发用户试用"
       ],
       "evidence": [
         "frontend/src/views/Workbench.vue",
+        "frontend/src/views/NewValidation.vue",
         "frontend/src/views/TaskWorkspace.vue"
       ],
       "blockers": [
-        "缺少真人用户试用与系统性多尺寸走查"
+        "缺少 3 位非研发真人用户试用与系统性多尺寸/125% 走查"
       ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "cleanup": "无额外沙箱"
     },
     {
       "id": "E26",
       "title": "升级/回退/离线部署与恢复",
       "status": "IN_PROGRESS",
-      "scope": "历史库副本",
+      "scope": "历史库副本迁移已验证；离线从零部署未演练",
       "steps": [
-        "历史 vvplocal 库副本 alembic 升级/降级/再升级成功，旧 23 份报告/92 任务保留并清理临时库",
-        "离线环境从零部署与回滚完整演练未执行"
+        "历史 vvplocal 库副本 alembic 升级/降级/再升级成功，旧 23 份报告与 92 个任务保留且内容不变；临时库已删除",
+        "单 Worker 崩溃重启/租约回收与恢复原任务由 E22 实测；当前工作树 120 后端测试通过",
+        "干净 Linux/Windows 离线环境从零安装与回滚完整演练未执行"
       ],
       "evidence": [
         "docs/v3/TEST_EVIDENCE.md",
-        "backend/migrations/versions/c3d4e5f6a7b8_v3_workbench_delivery.py"
+        "backend/migrations/versions/c3d4e5f6a7b8_v3_workbench_delivery.py",
+        "backend/tests/test_workbench_v3.py"
       ],
       "blockers": [
-        "离线从零部署/回滚演练未执行"
+        "离线从零部署与回滚演练未执行（缺少独立干净机器/离线介质准备）"
       ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "cleanup": "迁移测试临时库已删除；无额外沙箱"
     },
     {
       "id": "E27",
@@ -478,14 +521,14 @@
       "status": "BLOCKED",
       "scope": "等待授权输入",
       "steps": [
-        "功能链路由自有工程样例替代验证",
-        "无授权公司真实包"
+        "功能链路以自有工程样例（Docker/原生/自管脚本）替代验证",
+        "无公司授权真实交付包"
       ],
       "evidence": [],
       "blockers": [
         "缺少公司真实交付包授权输入"
       ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "cleanup": "无额外沙箱"
     },
     {
       "id": "E28",
@@ -494,13 +537,13 @@
       "scope": "等待授权输入",
       "steps": [
         "样例客户画像由真实 Guest 采集报告建模",
-        "无授权客户真实画像"
+        "无公司授权客户真实环境画像"
       ],
       "evidence": [],
       "blockers": [
         "缺少公司授权客户环境画像"
       ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "cleanup": "无额外沙箱"
     },
     {
       "id": "E29",
@@ -508,46 +551,49 @@
       "status": "BLOCKED",
       "scope": "环境缺失",
       "steps": [
-        "架构不匹配阻断与独立模板逻辑已具备",
+        "架构不匹配阻断与 TCG 诊断边界已实现并验证",
         "本机仅有 x86_64 KVM 节点，无授权国产化镜像/物理 ARM 节点"
       ],
       "evidence": [],
       "blockers": [
         "缺少国产化目标 OS 与物理 ARM 节点/授权镜像"
       ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "cleanup": "无额外沙箱"
     },
     {
       "id": "E30",
       "title": "安全回归与边界验证",
       "status": "IN_PROGRESS",
-      "scope": "单元+真实隔离",
+      "scope": "自动化回归 + 真实隔离；完整安全审计未执行",
       "steps": [
-        "114 后端测试通过（项目隔离/角色门禁/上传/签名/预览/执行边界）；独立源 Cookie 隔离与凭据边界实测通过；归档越界拒绝",
-        "未执行完整安全审计/渗透与依赖扫描"
+        "120 后端测试通过（项目隔离/角色门禁/访问实时校验/归档安全/TTL 保护/配方复用/慢启动检查）；ruff、前端 typecheck/build 通过",
+        "真实独立源 Cookie 隔离、成员移除 403、撤销/过期/停止拒绝、控制面 Cookie 隔离、Worker 租约恢复无重放已实测",
+        "完整安全审计/渗透与依赖漏洞扫描未执行；端点记录历史 access_state 未随沙箱删除回写（授权仍按沙箱状态拒绝）"
       ],
       "evidence": [
         "backend/tests/test_workbench_v3.py",
-        "artifacts/v3/evidence/access_acceptance_result.json"
+        "artifacts/v3/evidence/r2_batch2.json",
+        "artifacts/v3/evidence/r2_e22.json",
+        "artifacts/v3/evidence/r2_e23.json"
       ],
       "blockers": [
-        "完整安全审计未执行"
+        "完整安全审计、渗透测试与依赖漏洞扫描未执行"
       ],
-      "cleanup": "已清理真实沙箱；证据保存在 artifacts/v3/evidence（本地忽略）"
+      "cleanup": "active sandboxes 0、active preview 0、active jobs 0；virsh 无域；隔离栈 vvpv3 保留供本地查看（卷/证据本地忽略）"
     }
   ],
   "gates": {
     "G1": {
       "status": "IN_PROGRESS",
-      "summary": "M0-M4 工程切片主链路真实通过（工作台、一次确认编排、三模式部署、独立源应用访问、验收报告）；E01/E02/E03/E04/E05/E07/E08/E09/E10/E12/E13/E14/E15/E16/E18/E19/E20/E22/E23/E24/E26/E30 未全部闭环"
+      "summary": "E01–E08、E11–E18、E20–E24 已按工程样例真实通过；G1 仍列 IN_PROGRESS 仅因 E19 缺第二台物理电脑/另一网络环境实测（本机第二浏览器上下文与分层探测已通过），另 E09/E10/E25/E26/E30 未闭环"
     },
     "G2": {
       "status": "IN_PROGRESS",
-      "summary": "规模/故障/真人试用与全量 E 项未闭环"
+      "summary": "5GiB Docker/原生、三模式、真实登录/写入/刷新、故障/幂等/生命周期/多 Guest 混合大包已通过；仍缺 E09/E10 故障注入、E19 第二客户端、E25 真人试用、E26 离线从零部署回滚、E30 完整安全审计"
     },
     "G3": {
       "status": "BLOCKED",
-      "summary": "缺少公司真实交付包、真实客户画像与国产化环境授权输入"
+      "summary": "缺少公司真实交付包、真实客户画像与国产化/ARM 环境授权输入（E27–E29 BLOCKED）"
     }
   }
 }
