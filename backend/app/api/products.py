@@ -5,12 +5,12 @@ import json
 import logging
 import posixpath
 import re
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
@@ -98,16 +98,42 @@ def _infer_kind(filename: str) -> str:
 
 
 @router.get("/projects/{project_id}/products")
-def list_products(project_id: int, user: CurrentUser, session: DbSession) -> list[dict]:
+def list_products(
+    project_id: int, user: CurrentUser, session: DbSession,
+    page: int | None = Query(default=None, ge=1, le=2147483647),
+    page_size: int | None = Query(default=None, ge=1, le=100),
+    q: str = Query(default="", max_length=160),
+    sort: Literal["oldest", "newest"] = "oldest",
+) -> list[dict] | dict:
     ensure_project_access(session, user, project_id)
-    rows = session.scalars(select(Product).where(Product.project_id == project_id).order_by(Product.id)).all()
+    conditions = [Product.project_id == project_id]
+    term = q.strip()
+    digits = term.removeprefix("#")
+    ident = int(digits) if digits.isascii() and digits.isdecimal() and len(digits) <= 10 else None
+    if ident is not None and ident > 2147483647:
+        ident = None
+    if term.startswith("#") and ident is not None:
+        conditions.append(Product.id == ident)
+    elif term:
+        matching = Product.name.icontains(term, autoescape=True) | Product.description.icontains(term, autoescape=True)
+        if ident is not None:
+            matching = matching | (Product.id == ident)
+        conditions.append(matching)
+    query = select(Product).where(*conditions).order_by(Product.id.desc() if sort == "newest" else Product.id.asc())
+    paginated = page is not None or page_size is not None
+    if paginated:
+        page, page_size = page or 1, page_size or 20
+        total = session.scalar(select(func.count(Product.id)).where(*conditions)) or 0
+        query = query.offset((page - 1) * page_size).limit(page_size)
+    rows = session.scalars(query).all()
     summaries = product_version_summaries(session, project_id, [product.id for product in rows])
-    return [
+    items = [
         {"id": p.id, "name": p.name, "description": p.description, "created_at": p.created_at.isoformat(),
          **summaries.get(p.id, {"version_count": 0, "latest_version": None, "architectures": [],
                                 "deployment_modes": [], "validation_status": "UNVERIFIED", "validation_phase": None})}
         for p in rows
     ]
+    return {"items": items, "total": total, "page": page, "page_size": page_size} if paginated else items
 
 
 @router.post("/projects/{project_id}/products", status_code=201)
@@ -138,7 +164,8 @@ def edit_product(project_id: int, product_id: int, payload: ProductCreate, user:
 
 
 @router.get("/projects/{project_id}/products/{product_id}")
-def get_product(project_id: int, product_id: int, user: CurrentUser, session: DbSession, include_artifacts: bool = True) -> dict:
+def get_product(project_id: int, product_id: int, user: CurrentUser, session: DbSession,
+                include_artifacts: bool = True, include_asset_summary: bool = False) -> dict:
     ensure_project_access(session, user, project_id)
     product = session.get(Product, product_id)
     if product is None or product.project_id != project_id:
@@ -146,14 +173,35 @@ def get_product(project_id: int, product_id: int, user: CurrentUser, session: Db
     versions = session.scalars(
         select(ProductVersion).where(ProductVersion.product_id == product_id).order_by(ProductVersion.id)
     ).all()
+    version_ids = [v.id for v in versions]
     artifacts = session.scalars(select(Artifact).where(
-        Artifact.project_id == project_id, Artifact.product_version_id.in_([v.id for v in versions]),
+        Artifact.project_id == project_id, Artifact.product_version_id.in_(version_ids),
     ).order_by(Artifact.id.desc())).all() if include_artifacts and versions else []
+    version_rows = [{"id": v.id, "version": v.version, "notes": v.notes} for v in versions]
+    if include_asset_summary and version_ids:
+        summaries = {vid: {"artifact_count": 0, "architectures": set(), "deployment_modes": set()} for vid in version_ids}
+        projection = select(Artifact.product_version_id, Artifact.arch, Artifact.deployment_mode,
+                            Artifact.analysis["architectures"], Artifact.analysis["architecture"].as_string()).where(
+            Artifact.project_id == project_id, Artifact.product_version_id.in_(version_ids),
+        )
+        for version_id, arch, mode, architectures, architecture in session.execute(projection):
+            summary = summaries[version_id]
+            summary["artifact_count"] += 1
+            if isinstance(architectures, list):
+                summary["architectures"].update(item for item in architectures if isinstance(item, str))
+            elif architecture or arch:
+                summary["architectures"].add(architecture or arch)
+            if mode:
+                summary["deployment_modes"].add(mode)
+        for version in version_rows:
+            summary = summaries[version["id"]]
+            version.update(artifact_count=summary["artifact_count"], architectures=sorted(summary["architectures"]),
+                           deployment_modes=sorted(summary["deployment_modes"]))
     return {
         "id": product.id,
         "name": product.name,
         "description": product.description,
-        "versions": [{"id": v.id, "version": v.version, "notes": v.notes} for v in versions],
+        "versions": version_rows,
         "artifacts": [artifact_to_dict(a) for a in artifacts],
     }
 
@@ -434,28 +482,53 @@ def artifact_to_dict(artifact: Artifact | None) -> dict:
 
 @router.get("/projects/{project_id}/artifacts")
 def list_artifacts(
-    project_id: int, user: CurrentUser, session: DbSession, page: int = Query(default=1, ge=1),
+    project_id: int, user: CurrentUser, session: DbSession, page: int = Query(default=1, ge=1, le=2147483647),
     page_size: int = Query(default=20, ge=1, le=200), version_id: int | None = Query(default=None, gt=0),
     q: str = Query(default="", max_length=160),
+    deployment_mode: Literal["docker", "native"] | None = None,
+    sort: Literal["oldest", "newest"] = "newest",
+    summary: bool = False,
 ) -> dict:
     ensure_project_access(session, user, project_id)
     conditions = [Artifact.project_id == project_id]
     if version_id is not None:
         conditions.append(Artifact.product_version_id == version_id)
+    if deployment_mode is not None:
+        conditions.append(Artifact.deployment_mode == deployment_mode)
     term = q.strip().removeprefix("#")
     if term.isascii() and term.isdecimal() and len(term) <= 18:
         conditions.append(Artifact.id == int(term))
     elif term:
         conditions.append(Artifact.name.icontains(term, autoescape=True))
     total = session.scalar(select(func.count(Artifact.id)).where(*conditions)) or 0
-    rows = session.scalars(
-        select(Artifact)
+    order = Artifact.id.asc() if sort == "oldest" else Artifact.id.desc()
+    projection = select(Artifact)
+    if summary:
+        projection = (
+            select(Artifact.id, Artifact.name, Artifact.kind, Artifact.arch, Artifact.os_family, Artifact.deployment_mode,
+                   Artifact.size_bytes, Artifact.sha256, Artifact.state, Artifact.product_version_id, Artifact.created_at,
+                   Artifact.analysis["architectures"].label("architectures"),
+                   Artifact.analysis["architecture"].as_string().label("architecture"),
+                   ProductVersion.version.label("product_version"), Product.name.label("product_name"), Product.id.label("product_id"))
+            .outerjoin(ProductVersion, ProductVersion.id == Artifact.product_version_id)
+            .outerjoin(Product, and_(Product.id == ProductVersion.product_id, Product.project_id == project_id))
+        )
+    query = (
+        projection
         .where(*conditions)
-        .order_by(Artifact.id.desc())
+        .order_by(order)
         .offset((page - 1) * page_size)
         .limit(page_size)
-    ).all()
-    return {"items": [artifact_to_dict(a) for a in rows], "total": total, "page": page, "page_size": page_size}
+    )
+    if summary:
+        items = [dict(row) for row in session.execute(query).mappings()]
+        for row in items:
+            row["analysis"] = {"architectures": row.pop("architectures"), "architecture": row.pop("architecture")}
+            if row["product_id"] is None:
+                row["product_version"] = None
+    else:
+        items = [artifact_to_dict(a) for a in session.scalars(query)]
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 @router.get("/projects/{project_id}/artifacts/{artifact_id}")

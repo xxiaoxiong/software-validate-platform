@@ -97,9 +97,9 @@ def regression_evidence(item):
                   "scheduled-reconciliation/scheduled-reconciliation.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
         "AT-14": (
-            "offline-inventory-e1-profile-inventory.json", "profile-inventory-build-binding.json",
-            "clean-linux-e1-profile-inventory-jammy/result.json", "clean-linux-e1-profile-inventory-jammy/web-e2e-result.json",
-            "clean-linux-e1-profile-inventory-noble/result.json", "clean-linux-e1-profile-inventory-noble/web-e2e-result.json",
+            "offline-inventory-e1-asset-inventory.json", "asset-inventory-build-binding.json",
+            "clean-linux-e1-asset-inventory-jammy/result.json", "clean-linux-e1-asset-inventory-jammy/web-e2e-result.json",
+            "clean-linux-e1-asset-inventory-noble/result.json", "clean-linux-e1-asset-inventory-noble/web-e2e-result.json",
         ),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
@@ -198,6 +198,7 @@ def regression_evidence(item):
         agent_digest = inventory["go_binaries"]["vvp-host-agent-linux-amd64"]["sha256"]
         required_platform = ("offline_sha256", "agent_install", "backup_restore", "host_reboot_recovery", "web_e2e", "guest_removed")
         required_browser = ("packaged_snapshot_detail_and_verified_download", "packaged_profile_search_and_latest_snapshot",
+                            "packaged_asset_inventory_scopes_version_and_search",
                             "packaged_job_workspace_preserves_scope_and_filters",
                             "packaged_knowledge_workspace_persists_note_and_filters", "packaged_report_workspace_filters_empty_project",
                             "packaged_archive_exact_search", "packaged_deployment_workspace_persists_exact_search",

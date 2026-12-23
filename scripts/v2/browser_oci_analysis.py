@@ -52,12 +52,14 @@ def upload(page, version, path):
     data = result.value.json()
     with path.open("rb") as source:
         assert data["sha256"] == hashlib.file_digest(source, "sha256").hexdigest()
-    expect(page.get_by_role("row").filter(has=page.get_by_role("cell", name=path.name, exact=True))).to_be_visible()
+    name = page.get_by_role("rowheader", name=path.name, exact=True).or_(page.get_by_role("cell", name=path.name, exact=True))
+    expect(page.get_by_role("row").filter(has=name)).to_be_visible()
     return data
 
 
 def open_analysis(page, artifact):
-    row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=artifact["name"], exact=True))
+    name = page.get_by_role("rowheader", name=artifact["name"], exact=True).or_(page.get_by_role("cell", name=artifact["name"], exact=True))
+    row = page.get_by_role("row").filter(has=name)
     row.get_by_role("button", name="查看分析", exact=True).click()
     section = page.get_by_role("region", name=re.compile(rf"制品分析 · #{artifact['id']}\b"))
     expect(section).to_be_visible()

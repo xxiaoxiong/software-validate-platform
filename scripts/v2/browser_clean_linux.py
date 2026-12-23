@@ -159,6 +159,19 @@ def check_oci(page, nav, archive, destination):
     expect(details).to_contain_text("OCI 镜像布局")
     no_overflow(page)
     page.screenshot(path=destination / "clean-workbench-oci.jpg", quality=87, animations="disabled")
+    if os.environ.get("AT14_ASSET_INVENTORY") == "1":
+        details.get_by_role("button", name="关闭分析", exact=True).click()
+        field = page.get_by_label("查找制品", exact=True)
+        field.fill(f"#{artifact['id']}")
+        with page.expect_response(lambda response: "/artifacts?" in response.url and "q=%23" in response.url and "summary=true" in response.url) as matched:
+            field.press("Enter")
+        assert matched.value.ok and matched.value.json()["total"] == 1
+        row, = matched.value.json()["items"]
+        assert row["product_version_id"] == version and row["sha256"] == artifact["sha256"]
+        assert "details" not in row["analysis"]
+        page.reload()
+        expect(field).to_have_value(f"#{artifact['id']}")
+        expect(open_analysis(page, artifact)).to_contain_text("OCI 镜像布局")
     return {"sha256": artifact["sha256"], "architectures": artifact["analysis"]["architectures"], "version_id": version}
 
 
@@ -328,6 +341,8 @@ def main():
         if archive:
             result["packaged_oci_analysis"] = check_oci(page, nav, Path(archive), destination)
             checks["packaged_oci_reports_both_architectures"] = True
+            if os.environ.get("AT14_ASSET_INVENTORY") == "1":
+                checks["packaged_asset_inventory_scopes_version_and_search"] = True
         if os.environ.get("AT14_RECIPE_DRAFT") == "1":
             assert archive, "Recipe verification needs the product version prepared for OCI verification"
             result["packaged_recipe"] = check_recipe_draft(page, destination)

@@ -1,6 +1,6 @@
 <script setup>
 import PageHeader from "../components/ui/PageHeader.vue"
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, downloadArtifact, downloadContractRules } from '../api'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Plus, RefreshCw } from '@lucide/vue'
@@ -15,7 +15,7 @@ import ProductValidationHistory from '../components/domain/ProductValidationHist
 import DataTable from '../components/ui/DataTable.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
-import { artifactArchitectures, formatTime, validationPhaseLabel } from '../app/presentation'
+import { artifactArchitectures, formatTime, relativeTime, validationPhaseLabel } from '../app/presentation'
 
 const props = defineProps({ projectId: Number, projectRole: String, user: Object })
 const route = useRoute()
@@ -26,7 +26,6 @@ const canEdit = computed(() => ['admin', 'engineer'].includes(props.user?.role) 
 const canValidate = computed(() => ['admin', 'engineer', 'delivery'].includes(props.user?.role) &&
   ['admin', 'engineer', 'delivery'].includes(props.projectRole))
 const tab = ref(tabFromRoute())
-const productFilter = ref('')
 const productDialog = ref(null)
 const versionDialog = ref(null)
 const recipeEditor = ref(null)
@@ -54,29 +53,42 @@ const KINDS = [
   'offline-bundle'
 ]
 
-const products = ref([])
-const productsLoading = ref(false)
 const selectedProductId = computed(() => Number(route.params.productId) || 0)
-const filteredProducts = computed(() => {
-  const query = productFilter.value.trim().toLowerCase()
-  return products.value.filter(product => !query || [product.name, product.description, product.id]
-    .some(value => String(value || '').toLowerCase().includes(query)))
-})
 const productDetail = ref(null)
 const productLoading = ref(false)
-
-const artifacts = ref([])
-const artifactsLoading = ref(false)
-const displayedArtifacts = computed(() => route.params.productId
-  ? (versionArtifacts.value[activeVersionId.value] || [])
-  : artifacts.value)
-
 const activeVersionId = ref(String(route.query.version || ''))
+const inventory = computed(() => {
+  if (!selectedProductId.value) return tab.value === 'artifacts' ? 'artifact' : 'product'
+  return productDetail.value && activeVersionId.value && tab.value === 'artifacts' ? 'artifact' : ''
+})
+const inventoryLabel = computed(() => inventory.value === 'product' ? '产品' : '制品')
+const queryValue = key => route.query[`${inventory.value}_${key}`]
+const pageSizes = [5, 20, 50]
+const page = computed(() => {
+  const value = queryValue('page')
+  return typeof value === 'string' && /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647 ? Number(value) : 1
+})
+const size = computed(() => pageSizes.includes(Number(queryValue('size'))) ? Number(queryValue('size')) : 20)
+const term = computed(() => typeof queryValue('q') === 'string' ? queryValue('q').trim().slice(0, 160) : '')
+const defaultSort = computed(() => inventory.value === 'product' ? 'oldest' : 'newest')
+const sort = computed(() => ['oldest', 'newest'].includes(queryValue('sort')) ? queryValue('sort') : defaultSort.value)
+const modeFilter = computed(() => inventory.value === 'artifact' && ['docker', 'native'].includes(queryValue('mode')) ? queryValue('mode') : '')
+const filter = ref(term.value)
+const inventoryRows = ref([])
+const inventoryTotal = ref(0)
+const inventoryLoading = ref(false)
+const inventoryError = ref('')
+const copied = ref('')
+const inventorySection = ref(null)
+let inventoryRequest
+let detailRequest
+let pendingInventoryQuery
 const contracts = ref([])
 const contractsLoading = ref(false)
 let contractRequest = 0
 const recipes = ref([])
 const recipesLoading = ref(false)
+let recipeRequest = 0
 
 const productForm = ref({ name: '', description: '' })
 const editingProduct = ref(false)
@@ -103,6 +115,9 @@ const canCancelUpload = computed(() => !cancellingUpload.value && uploadProgress
 
 const analyzingId = ref(null)
 const analysisArtifact = ref(null)
+const requestedAnalysis = ref(null)
+const analysisError = ref('')
+let analysisRequest
 let analysisTrigger
 
 const contractBusy = ref(false)
@@ -141,13 +156,31 @@ function chooseTab(id) {
   return router.replace({ query: { ...route.query, tab: id === 'versions' ? undefined : id } })
 }
 
-function showAnalysis(artifact, trigger) {
+async function showAnalysis(artifact, trigger) {
+  analysisRequest?.abort()
+  const request = new AbortController()
+  analysisRequest = request
+  requestedAnalysis.value = artifact.id
+  analysisArtifact.value = null
+  analysisError.value = ''
   analysisTrigger = trigger
-  analysisArtifact.value = artifact
+  try {
+    const detail = await api.artifact(props.projectId, artifact.id, request.signal)
+    if (!request.signal.aborted) analysisArtifact.value = detail
+  } catch (e) {
+    if (!request.signal.aborted) analysisError.value = e.message
+  }
+}
+
+function clearAnalysis() {
+  analysisRequest?.abort()
+  analysisArtifact.value = null
+  requestedAnalysis.value = null
+  analysisError.value = ''
 }
 
 function closeAnalysis() {
-  analysisArtifact.value = null
+  clearAnalysis()
   analysisTrigger?.focus()
   analysisTrigger = null
 }
@@ -156,47 +189,75 @@ function versionOptions() {
   return productDetail.value ? productDetail.value.versions || [] : []
 }
 
-const versionArtifacts = computed(() => {
-  const map = {}
-  for (const artifact of productDetail.value?.artifacts || artifacts.value) {
-    const key = artifact.product_version_id
-    if (!key) continue
-    if (!map[key]) map[key] = []
-    map[key].push(artifact)
-  }
-  return map
-})
-
-function versionArches(versionId) {
-  const rows = versionArtifacts.value[versionId] || []
-  const set = new Set(rows.flatMap(artifactArchitectures))
-  return set.size ? Array.from(set).join(', ') : '—'
-}
-
-function versionModes(versionId) {
-  const rows = versionArtifacts.value[versionId] || []
-  const set = new Set(rows.map((a) => a.deployment_mode).filter(Boolean))
-  return set.size ? Array.from(set).join(', ') : '—'
-}
-
 function versionName(versionId) {
-  for (const product of products.value) {
-    if (product.id === selectedProductId.value && productDetail.value) {
-      const hit = (productDetail.value.versions || []).find((v) => String(v.id) === String(versionId))
-      if (hit) return hit.version
+  return productDetail.value?.versions.find(v => String(v.id) === String(versionId))?.version || (versionId ? `#${versionId}` : '未绑定')
+}
+
+function returnQuery() {
+  const prefix = route.query.from_artifacts === '1' ? 'artifact_' : 'product_'
+  const query = Object.fromEntries(Object.entries(route.query).filter(([key]) => key.startsWith(prefix)))
+  return prefix === 'artifact_' ? { ...query, tab: 'artifacts' } : { ...query, return_product: selectedProductId.value }
+}
+
+async function changeInventory(patch) {
+  const query = { ...(pendingInventoryQuery || route.query) }
+  for (const [key, value] of Object.entries(patch)) query[`${inventory.value}_${key}`] = value || undefined
+  pendingInventoryQuery = query
+  try {
+    return await router.replace({ query })
+  } finally {
+    if (pendingInventoryQuery === query) pendingInventoryQuery = null
+  }
+}
+
+async function loadInventory() {
+  inventoryRequest?.abort()
+  if (!inventory.value || productLoading.value) return
+  const request = new AbortController()
+  inventoryRequest = request
+  inventoryLoading.value = true
+  inventoryError.value = ''
+  copied.value = ''
+  const query = { page: page.value, page_size: size.value, sort: sort.value }
+  if (term.value) query.q = term.value
+  try {
+    const data = inventory.value === 'product'
+      ? await api.products(props.projectId, query, request.signal)
+      : await api.artifacts(props.projectId, { ...query, versionId: selectedProductId.value ? activeVersionId.value : undefined,
+        deploymentMode: modeFilter.value, summary: true }, request.signal)
+    if (request.signal.aborted) return
+    const lastPage = Math.max(1, Math.ceil(data.total / data.page_size))
+    if (page.value > lastPage) {
+      await changeInventory({ page: lastPage > 1 ? lastPage : undefined })
+      return
+    }
+    inventoryRows.value = data.items
+    inventoryTotal.value = data.total
+  } catch (e) {
+    if (!request.signal.aborted) inventoryError.value = e.message
+  } finally {
+    if (!request.signal.aborted) {
+      inventoryLoading.value = false
+      const returnId = Number(route.query.return_product)
+      if (inventory.value === 'product' && returnId && !inventoryError.value) {
+        await nextTick()
+        if (request.signal.aborted) return
+        if (document.activeElement === document.body) {
+          const trigger = inventorySection.value?.querySelector(`[data-product-link="${returnId}"]`)
+          ;(trigger || inventorySection.value)?.focus()
+        }
+        await router.replace({ query: { ...route.query, return_product: undefined } })
+      }
     }
   }
-  return versionId ? `#${versionId}` : '未绑定'
 }
 
-async function loadProducts() {
-  productsLoading.value = true
+async function copyInventoryId(id) {
   try {
-    products.value = await api.products(props.projectId)
-  } catch (e) {
-    handleError(e)
-  } finally {
-    productsLoading.value = false
+    await navigator.clipboard.writeText(String(id))
+    copied.value = `已复制${inventoryLabel.value}编号 #${id}`
+  } catch {
+    copied.value = '复制失败，请手动记录编号。'
   }
 }
 
@@ -205,32 +266,23 @@ async function loadProductDetail() {
     productDetail.value = null
     return
   }
+  detailRequest?.abort()
+  const request = new AbortController()
+  detailRequest = request
   productLoading.value = true
   try {
     const selected = selectedProductId.value
-    const detail = await api.product(props.projectId, selected)
-    if (selected !== selectedProductId.value) return
+    const detail = await api.product(props.projectId, selected, { includeArtifacts: false, includeAssetSummary: true }, request.signal)
+    if (request.signal.aborted) return
     productDetail.value = detail
     const versions = productDetail.value.versions || []
     const hasVersion = versions.some((v) => String(v.id) === String(activeVersionId.value))
     if (!hasVersion) activeVersionId.value = versions.length ? String(versions.at(-1).id) : ''
     await Promise.all([loadContracts(), loadRecipes()])
   } catch (e) {
-    handleError(e)
+    if (!request.signal.aborted) handleError(e)
   } finally {
-    productLoading.value = false
-  }
-}
-
-async function loadArtifacts() {
-  artifactsLoading.value = true
-  try {
-    const data = await api.artifacts(props.projectId)
-    artifacts.value = data.items || data || []
-  } catch (e) {
-    handleError(e)
-  } finally {
-    artifactsLoading.value = false
+    if (!request.signal.aborted) productLoading.value = false
   }
 }
 
@@ -255,17 +307,21 @@ async function loadContracts() {
 }
 
 async function loadRecipes() {
-  if (!activeVersionId.value) {
-    recipes.value = []
+  const version = Number(activeVersionId.value)
+  const request = ++recipeRequest
+  recipes.value = []
+  if (!version) {
+    recipesLoading.value = false
     return
   }
   recipesLoading.value = true
   try {
-    recipes.value = await api.recipes(props.projectId, Number(activeVersionId.value), { includeDrafts: canEdit.value })
+    const rows = await api.recipes(props.projectId, version, { includeDrafts: canEdit.value })
+    if (request === recipeRequest) recipes.value = rows
   } catch (e) {
-    handleError(e)
+    if (request === recipeRequest) handleError(e)
   } finally {
-    recipesLoading.value = false
+    if (request === recipeRequest) recipesLoading.value = false
   }
 }
 
@@ -273,7 +329,8 @@ async function loadAll() {
   error.value = ''
   message.value = ''
   permissionDenied.value = false
-  await Promise.all([loadProducts(), selectedProductId.value ? loadProductDetail() : loadArtifacts()])
+  if (selectedProductId.value) await loadProductDetail()
+  await loadInventory()
 }
 
 function openProductForm(product = null) {
@@ -303,7 +360,8 @@ async function saveProduct() {
       : await api.createProduct(props.projectId, payload)
     message.value = `${editingProduct.value ? '已更新' : '已创建'}产品 #${data.id} ${data.name}`
     productDialog.value.close()
-    await Promise.all([loadProducts(), selectedProductId.value ? loadProductDetail() : Promise.resolve()])
+    if (selectedProductId.value) await loadProductDetail()
+    else await loadInventory()
   } catch (e) {
     handleError(e)
   } finally {
@@ -339,9 +397,7 @@ async function createVersion() {
 
 async function chooseVersion(versionId) {
   activeVersionId.value = String(versionId)
-  analysisArtifact.value = null
-  analysisTrigger = null
-  await router.replace({ query: { ...route.query, version: versionId } })
+  await router.replace({ query: { ...route.query, version: versionId, artifact_page: undefined } })
   await Promise.all([loadContracts(), loadRecipes()])
 }
 
@@ -388,9 +444,10 @@ async function submitUpload() {
     const result = await uploadOperation
     uploadSession.value = null
     uploadResult.value = result
-    message.value = `上传完成：${result.name}（状态 ${result.state}）`
+    message.value = `上传完成：${result.name}`
     upload.value.file = null
-    await Promise.all([loadArtifacts(), loadProductDetail()])
+    if (selectedProductId.value) await loadProductDetail()
+    await loadInventory()
   } catch (e) {
     if (controller.signal.aborted) uploadPaused.value = true
     else uploadFailure.value = e.message
@@ -422,19 +479,31 @@ async function cancelUpload() {
   }
 }
 
-onBeforeUnmount(() => uploadController?.abort())
+onBeforeUnmount(() => {
+  uploadController?.abort()
+  inventoryRequest?.abort()
+  detailRequest?.abort()
+  analysisRequest?.abort()
+  contractRequest++
+  recipeRequest++
+})
 
-async function analyze(artifact) {
+async function analyze(artifact, trigger) {
+  if (analyzingId.value) return
+  const list = inventoryRequest
   error.value = ''
   message.value = ''
   permissionDenied.value = false
   analyzingId.value = artifact.id
   try {
     const result = await api.analyzeArtifact(props.projectId, artifact.id)
-    analysisArtifact.value = result
-    const index = artifacts.value.findIndex((a) => a.id === result.id)
-    if (index >= 0) artifacts.value[index] = result
-    if (productDetail.value) productDetail.value.artifacts = productDetail.value.artifacts.map(item => item.id === result.id ? result : item)
+    if (list === inventoryRequest && inventory.value === 'artifact') {
+      clearAnalysis()
+      analysisTrigger = trigger
+      analysisArtifact.value = result
+    }
+    const index = inventoryRows.value.findIndex((a) => a.id === result.id)
+    if (inventory.value === 'artifact' && index >= 0) inventoryRows.value[index] = { ...inventoryRows.value[index], ...result }
     message.value = `制品 #${result.id} 分析完成：${result.state}`
   } catch (e) {
     handleError(e)
@@ -488,12 +557,11 @@ function checkExpectation(check) {
 }
 
 watch(() => route.query.tab, () => { tab.value = tabFromRoute() })
-watch(selectedProductId, () => {
-  activeVersionId.value = String(route.query.version || '')
-  productDetail.value = null
-  analysisArtifact.value = null
+watch([inventory, term], () => { filter.value = term.value })
+watch([inventory, term, page, size, sort, modeFilter, activeVersionId], () => {
+  clearAnalysis()
   analysisTrigger = null
-  loadAll()
+  return loadInventory()
 })
 onMounted(loadAll)
 </script>
@@ -503,7 +571,9 @@ onMounted(loadAll)
     <PageHeader :title="route.params.productId ? (productDetail?.name || '产品详情') : '产品与制品'"
       :description="route.params.productId ? (productDetail?.description || '') : '为产品版本维护制品、部署契约、配方与验证记录。'">
       <template #actions>
-        <RouterLink v-if="route.params.productId" class="button" :to="{ name: 'products', params: { projectId } }">返回产品列表</RouterLink>
+        <RouterLink v-if="route.params.productId" class="button" :to="{ name: 'products', params: { projectId }, query: returnQuery() }">
+          {{ route.query.from_artifacts === '1' ? '返回项目制品' : '返回产品列表' }}
+        </RouterLink>
         <button type="button" @click="loadAll"><RefreshCw :size="15" />刷新</button>
         <button v-if="!route.params.productId && canEdit" class="primary" @click="openProductForm()"><Plus :size="16" />新建产品</button>
         <button v-if="route.params.productId && productDetail && canEdit" type="button" @click="openProductForm(productDetail)">编辑产品</button>
@@ -543,29 +613,6 @@ onMounted(loadAll)
       <button :aria-pressed="tab === 'versions'" @click="chooseTab('versions')">产品列表</button>
       <button :aria-pressed="tab === 'artifacts'" @click="chooseTab('artifacts')">项目制品</button>
     </nav>
-    <section v-if="!route.params.productId && tab === 'versions'" class="card" aria-label="产品清单">
-      <div class="toolbar"><label for="product-filter">查找产品</label><input id="product-filter" v-model="productFilter" placeholder="名称、描述或 ID" /></div>
-      <StatePanel v-if="productsLoading" kind="loading" title="正在读取产品" />
-      <StatePanel v-else-if="!filteredProducts.length" :title="products.length ? '没有匹配的产品' : '暂无产品'" />
-      <DataTable v-else label="产品及最近版本">
-        <thead><tr><th scope="col">产品</th><th scope="col">版本数</th><th scope="col">最近版本</th><th scope="col">架构</th><th scope="col">部署方式</th><th scope="col">验证状态</th><th scope="col">操作</th></tr></thead>
-        <tbody>
-          <tr v-for="p in filteredProducts" :key="p.id">
-            <th scope="row">{{ p.name }}<div v-if="p.description" class="muted product-description">{{ p.description }}</div></th>
-            <td>{{ p.version_count }}</td>
-            <td>{{ p.latest_version?.version || '暂无版本' }}
-              <div v-if="p.latest_version" class="muted"><time :datetime="p.latest_version.created_at">{{ formatTime(p.latest_version.created_at) }}</time></div>
-            </td>
-            <td>{{ p.architectures?.join('、') || '未识别' }}</td>
-            <td>{{ p.deployment_modes?.map(mode => ({ docker: 'Docker', native: '原生' })[mode] || mode).join('、') || '—' }}</td>
-            <td><StatusBadge :status="p.validation_status || 'UNVERIFIED'" /><div v-if="p.validation_phase" class="muted">{{ validationPhaseLabel[p.validation_phase] }}</div></td>
-            <td>
-              <RouterLink :to="{ name: 'product-detail', params: { projectId, productId: p.id }, query: { version: p.latest_version?.id } }">管理产品</RouterLink>
-            </td>
-          </tr>
-        </tbody>
-      </DataTable>
-    </section>
 
     <div v-if="route.params.productId && productLoading" class="card"><p class="muted">产品详情加载中…</p></div>
     <nav v-if="route.params.productId && productDetail" class="section-nav" aria-label="产品版本资产">
@@ -585,11 +632,11 @@ onMounted(loadAll)
             <td>{{ v.id }}</td>
             <td>{{ v.version }}</td>
             <td class="muted">{{ v.notes || '—' }}</td>
-            <td>{{ (versionArtifacts[v.id] || []).length }}</td>
-            <td class="muted">{{ versionArches(v.id) }}</td>
-            <td class="muted">{{ versionModes(v.id) }}</td>
+            <td>{{ v.artifact_count }}</td>
+            <td class="muted">{{ v.architectures?.join(', ') || '—' }}</td>
+            <td class="muted">{{ v.deployment_modes?.join(', ') || '—' }}</td>
             <td>
-              <button @click="chooseVersion(v.id)">
+              <button :disabled="String(v.id) === String(activeVersionId)" @click="chooseVersion(v.id)">
                 {{ String(v.id) === String(activeVersionId) ? '已选中' : '选择' }}
               </button>
             </td>
@@ -600,7 +647,7 @@ onMounted(loadAll)
       <p class="muted">产品版本本身不存储架构/部署模式，二者随制品记录并按版本汇总展示。</p>
     </div>
 
-    <div v-if="tab === 'artifacts' && canEdit" class="card artifact-upload">
+    <div v-if="inventory === 'artifact' && canEdit" class="card artifact-upload">
       <h3>上传制品</h3>
       <ArtifactFilePicker :filename="upload.file?.name" :size="upload.file ? fmtSize(upload.file.size) : ''" :disabled="uploadLocked"
         @selected="onFileSelected" @invalid="uploadFailure = $event" />
@@ -635,7 +682,7 @@ onMounted(loadAll)
       <div v-if="uploadResult" style="margin-top: 8px">
         <p>
           制品 #{{ uploadResult.id }} · {{ uploadResult.name }}
-          <span class="badge" :class="uploadResult.state" style="margin-left: 8px">{{ uploadResult.state }}</span>
+          <StatusBadge :status="uploadResult.state" />
         </p>
         <p class="muted">
           类型 {{ uploadResult.kind }} · 架构 {{ artifactArchitectures(uploadResult).join('、') || '未识别' }} · OS {{ uploadResult.os_family || '未识别' }}
@@ -646,39 +693,102 @@ onMounted(loadAll)
       </div>
     </div>
 
-    <ArtifactAnalysis v-if="tab === 'artifacts' && analysisArtifact" :artifact="analysisArtifact" @close="closeAnalysis" />
-    <div v-if="tab === 'artifacts'" class="card">
-      <h3>制品列表</h3>
-      <div style="overflow-x: auto">
-        <table>
-          <tr>
-            <th>ID</th><th>名称</th><th>类型</th><th>架构</th><th>部署模式</th><th>大小</th>
-            <th>SHA-256</th><th>状态</th><th>产品版本</th><th>创建时间</th><th>操作</th>
+    <ArtifactAnalysis v-if="inventory === 'artifact' && analysisArtifact" :artifact="analysisArtifact" @close="closeAnalysis" />
+    <StatePanel v-else-if="inventory === 'artifact' && requestedAnalysis" :kind="analysisError ? 'error' : 'loading'"
+      :title="analysisError ? '制品分析加载失败' : '正在读取制品分析'" :detail="analysisError">
+      <button v-if="analysisError" @click="showAnalysis({ id: requestedAnalysis }, analysisTrigger)">重试分析读取</button>
+      <button @click="closeAnalysis">关闭分析</button>
+    </StatePanel>
+    <section v-if="inventory" ref="inventorySection" class="surface" :aria-label="inventory === 'product' ? '产品清单' : '制品清单'" tabindex="-1">
+      <header class="section-heading"><h2>{{ inventoryLabel }}列表</h2></header>
+      <form class="toolbar" @submit.prevent="changeInventory({ q: filter.trim(), page: undefined })">
+        <div class="row"><label for="inventory-filter">查找{{ inventoryLabel }}</label>
+          <input id="inventory-filter" v-model="filter" maxlength="160" :placeholder="inventory === 'product' ? '名称、描述或 #产品编号' : '名称或 #制品编号'" />
+        </div>
+        <div class="row">
+          <button type="submit">搜索{{ inventoryLabel }}</button>
+          <button v-if="term || modeFilter || sort !== defaultSort || page > 1" type="button"
+            @click="filter = ''; changeInventory({ q: undefined, mode: undefined, sort: undefined, page: undefined })">清除筛选</button>
+        </div>
+        <div v-if="inventory === 'artifact'" class="row"><label for="inventory-mode">筛选部署方式</label>
+          <select id="inventory-mode" :value="modeFilter" @change="changeInventory({ mode: $event.target.value, page: undefined })">
+            <option value="">全部</option><option value="docker">Docker</option><option value="native">原生</option>
+          </select>
+        </div>
+        <div class="row"><label for="inventory-sort">创建顺序</label>
+          <select id="inventory-sort" :value="sort" @change="changeInventory({ sort: $event.target.value, page: undefined })">
+            <option value="oldest">最早优先</option><option value="newest">最新优先</option>
+          </select>
+        </div>
+        <div class="row"><label for="inventory-size">每页条数</label>
+          <select id="inventory-size" :value="size" @change="changeInventory({ size: $event.target.value, page: undefined })">
+            <option v-for="count in pageSizes" :key="count" :value="count">{{ count }}</option>
+          </select>
+        </div>
+      </form>
+      <div v-if="copied" class="toolbar" role="status">{{ copied }}</div>
+      <StatePanel v-if="inventoryError" kind="error" :title="`${inventoryLabel}列表加载失败`" :detail="inventoryError"><button @click="loadInventory">重试</button></StatePanel>
+      <StatePanel v-else-if="inventoryLoading" kind="loading" :title="`正在读取${inventoryLabel}`" />
+      <StatePanel v-else-if="!inventoryRows.length" :title="term || modeFilter ? `没有匹配的${inventoryLabel}` : `暂无${inventoryLabel}`" />
+      <DataTable v-else-if="inventory === 'product'" class="product-table" label="产品及最近版本">
+        <thead><tr><th scope="col">产品编号</th><th scope="col">产品</th><th scope="col">版本数</th><th scope="col">最近版本</th><th scope="col">架构</th><th scope="col">部署方式</th><th scope="col">验证状态</th><th scope="col">操作</th></tr></thead>
+        <tbody>
+          <tr v-for="p in inventoryRows" :key="p.id">
+            <td><button type="button" class="text-button" :aria-label="`复制产品编号 ${p.id}`" @click="copyInventoryId(p.id)">#{{ p.id }}</button></td>
+            <th scope="row">{{ p.name }}<div v-if="p.description" class="muted product-description">{{ p.description }}</div></th>
+            <td>{{ p.version_count }}</td>
+            <td>{{ p.latest_version?.version || '暂无版本' }}
+              <div v-if="p.latest_version" class="muted inventory-date">
+                <time :datetime="p.latest_version.created_at">{{ relativeTime(p.latest_version.created_at) }}</time><div>{{ formatTime(p.latest_version.created_at) }}</div>
+              </div>
+            </td>
+            <td>{{ p.architectures?.join('、') || '未识别' }}</td>
+            <td>{{ p.deployment_modes?.map(mode => ({ docker: 'Docker', native: '原生' })[mode] || mode).join('、') || '—' }}</td>
+            <td><StatusBadge :status="p.validation_status || 'UNVERIFIED'" /><div v-if="p.validation_phase" class="muted">{{ validationPhaseLabel[p.validation_phase] }}</div></td>
+            <td><RouterLink :data-product-link="p.id" :to="{ name: 'product-detail', params: { projectId, productId: p.id }, query: { ...route.query, version: p.latest_version?.id } }">管理产品</RouterLink></td>
           </tr>
-          <tr v-for="a in displayedArtifacts" :key="a.id">
-            <td>{{ a.id }}</td>
-            <td>{{ a.name }}</td>
+        </tbody>
+      </DataTable>
+      <DataTable v-else class="artifact-table" label="制品列表">
+        <thead><tr>
+            <th scope="col">制品编号</th><th scope="col">名称</th><th scope="col">类型</th><th scope="col">架构</th><th scope="col">部署方式</th><th scope="col">大小</th>
+            <th scope="col">SHA-256</th><th scope="col">状态</th><th scope="col">产品版本</th><th scope="col">创建时间</th><th scope="col">操作</th>
+        </tr></thead>
+        <tbody>
+          <tr v-for="a in inventoryRows" :key="a.id">
+            <td><button type="button" class="text-button" :aria-label="`复制制品编号 ${a.id}`" @click="copyInventoryId(a.id)">#{{ a.id }}</button></td>
+            <th scope="row">{{ a.name }}</th>
             <td>{{ a.kind }}</td>
             <td>{{ artifactArchitectures(a).join('、') || '未识别' }}</td>
-            <td>{{ a.deployment_mode || '—' }}</td>
+            <td>{{ { docker: 'Docker', native: '原生' }[a.deployment_mode] || '—' }}</td>
             <td>{{ fmtSize(a.size_bytes) }}</td>
-            <td class="muted" style="word-break: break-all; max-width: 240px">{{ a.sha256 }}</td>
-            <td><span class="badge" :class="a.state">{{ a.state }}</span></td>
-            <td class="muted">{{ versionName(a.product_version_id) }}</td>
-            <td class="muted">{{ a.created_at }}</td>
+            <td><code class="artifact-hash">{{ a.sha256 }}</code></td>
+            <td><StatusBadge :status="a.state" /></td>
+            <td class="muted asset-version">
+              <RouterLink v-if="!selectedProductId && a.product_id"
+                :to="{ name: 'product-detail', params: { projectId, productId: a.product_id },
+                  query: { ...route.query, tab: 'versions', from_artifacts: '1', version: a.product_version_id } }">{{ a.product_name }} · {{ a.product_version }}</RouterLink>
+              <template v-else>{{ a.product_version || versionName(a.product_version_id) }}</template>
+            </td>
+            <td class="inventory-date"><time v-if="a.created_at" :datetime="a.created_at">{{ relativeTime(a.created_at) }}</time><div class="muted">{{ formatTime(a.created_at) }}</div></td>
             <td>
-              <button v-if="canEdit" :disabled="analyzingId === a.id" @click="analyze(a)">
+              <div class="row inventory-actions">
+              <button v-if="canEdit" :disabled="analyzingId !== null" @click="analyze(a, $event.currentTarget)">
                 {{ analyzingId === a.id ? '分析中…' : '重新分析' }}
               </button>
-              <button style="margin-left: 6px" @click="showAnalysis(a, $event.currentTarget)">查看分析</button>
-              <button style="margin-left: 6px" @click="download(a)">下载</button>
+              <button @click="showAnalysis(a, $event.currentTarget)">查看分析</button>
+              <button @click="download(a)">下载</button>
+              </div>
             </td>
           </tr>
-        </table>
-      </div>
-      <p v-if="artifactsLoading" class="muted">加载中…</p>
-      <p v-else-if="!displayedArtifacts.length" class="muted">暂无制品</p>
-    </div>
+        </tbody>
+      </DataTable>
+      <nav v-if="inventoryTotal && !inventoryLoading && !inventoryError" class="pagination" :aria-label="`${inventoryLabel}分页`">
+        <span>共 {{ inventoryTotal }} 条 · 第 {{ page }} 页</span>
+        <button type="button" :disabled="page === 1" @click="changeInventory({ page: page > 2 ? page - 1 : undefined })">上一页</button>
+        <button type="button" :disabled="page * size >= inventoryTotal" @click="changeInventory({ page: page + 1 })">下一页</button>
+      </nav>
+    </section>
 
     <section v-if="route.params.productId && tab === 'contracts'" class="surface">
       <header class="section-heading"><h2>契约规则</h2>
@@ -764,6 +874,17 @@ onMounted(loadAll)
 
 <style scoped>
 .product-description { margin-block-start: var(--space-1); font-weight: normal; max-width: 28ch; overflow-wrap: anywhere; }
+.product-table :deep(table) { min-width: 50rem; }
+.artifact-table :deep(table) { min-width: 72rem; }
+:is(.product-table, .artifact-table) :deep(thead th),
+:is(.product-table, .artifact-table) :deep(.status-badge),
+.inventory-date { white-space: nowrap; }
+.artifact-table :deep(th[scope="row"]) { min-width: 8rem; }
+.artifact-table :deep(.asset-version) { min-width: 8rem; }
+.artifact-table :deep(td:nth-child(-n+6)) { white-space: nowrap; }
+.inventory-actions { min-width: 11rem; }
+.artifact-hash { display: block; min-width: 9rem; max-width: 20rem; overflow-wrap: anywhere; }
+#inventory-filter { width: min(16rem, 100%); }
 .artifact-upload { display: grid; gap: var(--space-3); }
 .artifact-upload > :is(h3, p) { margin: 0; }
 .upload-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: var(--space-3); align-items: end; }

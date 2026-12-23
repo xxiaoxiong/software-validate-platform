@@ -231,23 +231,30 @@ export const api = {
   },
   envDiff: (projectId, body) => post(`/projects/${projectId}/environment-diffs`, body),
 
-  products: (projectId) => get(`/projects/${projectId}/products`),
+  products: (projectId, query, signal) => get(`/projects/${projectId}/products${query ? `?${new URLSearchParams(query)}` : ''}`, signal),
   createProduct: (projectId, body) => post(`/projects/${projectId}/products`, body),
   editProduct: (projectId, id, body) => request(`/projects/${projectId}/products/${id}`, { method: 'PUT', body }),
-  product: (projectId, id, { includeArtifacts = true } = {}) =>
-    get(`/projects/${projectId}/products/${id}${includeArtifacts ? '' : '?include_artifacts=false'}`),
+  product: (projectId, id, { includeArtifacts = true, includeAssetSummary = false } = {}, signal) => {
+    const query = new URLSearchParams()
+    if (!includeArtifacts) query.set('include_artifacts', 'false')
+    if (includeAssetSummary) query.set('include_asset_summary', 'true')
+    return get(`/projects/${projectId}/products/${id}${query.size ? `?${query}` : ''}`, signal)
+  },
   createVersion: (projectId, productId, body) => post(`/projects/${projectId}/products/${productId}/versions`, body),
   productValidationHistory: (projectId, productId, versionId, page, signal) =>
     get(`/projects/${projectId}/products/${productId}/versions/${versionId}/validation-history?page=${page}`, signal),
   uploadArtifact: uploadWithSession,
   abandonArtifactUpload,
-  artifacts: (projectId, { versionId, page = 1, page_size = 20, q = '' } = {}, signal) => {
+  artifacts: (projectId, { versionId, page = 1, page_size = 20, q = '', sort, deploymentMode, summary } = {}, signal) => {
     const query = new URLSearchParams({ page, page_size })
     if (versionId) query.set('version_id', versionId)
     if (q) query.set('q', q)
+    if (sort) query.set('sort', sort)
+    if (deploymentMode) query.set('deployment_mode', deploymentMode)
+    if (summary) query.set('summary', 'true')
     return get(`/projects/${projectId}/artifacts?${query}`, signal)
   },
-  artifact: (projectId, id) => get(`/projects/${projectId}/artifacts/${id}`),
+  artifact: (projectId, id, signal) => get(`/projects/${projectId}/artifacts/${id}`, signal),
   analyzeArtifact: (projectId, id) => post(`/projects/${projectId}/artifacts/${id}/analyze`),
 
   contracts: (projectId, versionId) => get(`/projects/${projectId}/product-versions/${versionId}/contracts`),

@@ -19,6 +19,7 @@ const states: Record<string, [string, Kind]> = {
   DRAFT: ['待确认', 'pending'], DRAFT_MANUAL_REVIEW: ['需人工核对', 'warn'], CONFIRMED: ['已确认', 'good'], SIGNED: ['已签验', 'good'],
   UNVERIFIED: ['未验证', 'neutral'], CANCELLED: [jobStatusLabels.CANCELLED, 'neutral'], STOPPED: ['已停止', 'neutral'],
   SUPERSEDED: ['已替换', 'neutral'],
+  READY: ['已解析', 'good'], ANALYZED_WITH_WARNINGS: ['解析有警告', 'warn'],
   DELETED: ['已删除', 'neutral'], OFFLINE: ['离线', 'neutral'], DIAGNOSTIC: ['诊断运行', 'warn'],
 }
 const icons = { good: CircleCheck, active: Loader, bad: CircleAlert, warn: CircleAlert, neutral: CircleHelp, pending: CirclePause }
