@@ -445,14 +445,15 @@ class OrchestrationContext:
         self.job = job
 
     def mark(self, stage: str, state: str, message: str = "", *, progress: int | None = None,
-             counters: dict | None = None, error: dict | None = None, hint: str | None = None) -> None:
+             counters: dict | None = None, error: dict | None = None, hint: str | None = None,
+             allow_cancelled: bool = False) -> None:
         with SessionLocal() as session:
             current = session.get(Job, self.job.id, with_for_update=True)
             if (current is None or current.fencing_token != self.job.fencing_token
                     or current.status not in {"RUNNING", "CANCEL_REQUESTED"}
                     or not current.lease_expires_at or current.lease_expires_at <= utcnow()):
                 raise ApiError("FENCED", "编排任务租约失效，需核对实际状态", status_code=409)
-            if current.cancel_requested:
+            if current.cancel_requested and not allow_cancelled:
                 raise ApiError("CANCELLED", "收到取消请求，停止后续阶段", status_code=409)
             row = _stage_row(session, self.attempt_id, self.project_id, stage)
             row.state = state
@@ -613,13 +614,22 @@ def handle_validation_orchestrate(payload: dict[str, Any], job: Job) -> dict[str
                 attempt_row.sandbox_job_id = job.id
                 sandbox_id = sandbox.id
                 session.commit()
-            handle_sandbox_create({"sandbox_id": sandbox_id}, job)
+            created = handle_sandbox_create({"sandbox_id": sandbox_id}, job)
+            if isinstance(created, dict) and created.get("state") == "DELETED":
+                raise ApiError("CANCELLED", "验证环境创建已取消，已清理沙箱与资源预留", status_code=409)
         except Exception as exc:
             code = getattr(exc, "error_code", type(exc).__name__)
             message = getattr(exc, "message", None) or str(exc)
-            ctx.mark("sandbox", "FAILED", f"创建验证环境失败：{message}",
-                     error={"error_code": code, "message": message},
-                     hint="查看任务事件或节点对账；修复资源后新建尝试，避免重复创建 Guest")
+            if code == "CANCELLED":
+                ctx.mark("sandbox", "CANCELLED", "验证环境创建已取消，已停止并清理沙箱与资源预留",
+                         error={"error_code": "CANCELLED", "message": message},
+                         hint="需要继续验证时请新建尝试重新执行", allow_cancelled=True)
+                for later_stage in ("repro", "deploy", "checks", "endpoints"):
+                    ctx.mark(later_stage, "CANCELLED", "创建已取消，后续阶段未执行", allow_cancelled=True)
+            else:
+                ctx.mark("sandbox", "FAILED", f"创建验证环境失败：{message}",
+                         error={"error_code": code, "message": message},
+                         hint="查看任务事件或节点对账；修复资源后新建尝试，避免重复创建 Guest")
             raise
         with SessionLocal() as session:
             sandbox = session.get(Sandbox, sandbox_id)
@@ -808,13 +818,37 @@ def handle_validation_orchestrate(payload: dict[str, Any], job: Job) -> dict[str
         try:
             execute_deployment(run_id, job)
         except Exception as exc:
-            if getattr(exc, "error_code", "") not in {"FENCED"}:
-                mark_deployment_failed(run_id, f"{type(exc).__name__}: {exc}")
             code = getattr(exc, "error_code", type(exc).__name__)
             message = getattr(exc, "message", None) or str(exc)
-            ctx.mark("deploy", "FAILED" if code not in {"FENCED", "CANCELLED", "TIMED_OUT"} else "NEEDS_MANUAL_RECOVERY",
-                     f"部署执行失败：{message}", error={"error_code": code, "message": message},
-                     hint="查看安装与日志标签；已上传文件保留，修复后新建尝试或重新检查")
+            if code != "FENCED":
+                mark_deployment_failed(run_id, f"{type(exc).__name__}: {exc}")
+            with SessionLocal() as session:
+                run_row = session.get(DeploymentRun, run_id)
+                run_state = run_row.state if run_row else "UNKNOWN"
+            if code == "CANCELLED":
+                if run_state == "CANCELLED":
+                    ctx.mark("deploy", "CANCELLED",
+                             "部署已取消：已停止后续步骤并清理 Guest 未完成暂存文件；已上传文件与原始交付制品保留",
+                             progress=55, error={"error_code": "CANCELLED", "message": message},
+                             hint="需要继续验证时请新建尝试重新执行；当前验证环境保留供核对，可在环境页清理",
+                             allow_cancelled=True)
+                else:
+                    ctx.mark("deploy", "NEEDS_MANUAL_RECOVERY",
+                             f"部署已取消（安装阶段已开始）：{message}",
+                             error={"error_code": "DEPLOYMENT_RECOVERY_REQUIRED", "message": message, "cause": code},
+                             hint="核对 Guest 内实际进程/安装产物后新建尝试；或使用部署详情的人工恢复核验",
+                             allow_cancelled=True)
+                ctx.mark("checks", "CANCELLED", "部署已取消，自动检查未执行", allow_cancelled=True)
+                ctx.mark("endpoints", "CANCELLED", "部署已取消，入口探测未执行", allow_cancelled=True)
+            elif run_state == "FAILED":
+                ctx.mark("deploy", "FAILED", f"部署未完成：{message}", error={"error_code": code, "message": message},
+                         hint="查看安装与日志标签中的失败步骤/日志；已上传文件保留，修复后新建尝试（保留现场）")
+                ctx.mark("checks", "SKIPPED", "部署未完成，未执行自动检查")
+                ctx.mark("endpoints", "SKIPPED", "部署未完成，入口探测未执行")
+            else:
+                ctx.mark("deploy", "FAILED" if code not in {"FENCED", "TIMED_OUT"} else "NEEDS_MANUAL_RECOVERY",
+                         f"部署执行失败：{message}", error={"error_code": code, "message": message},
+                         hint="查看安装与日志标签；已上传文件保留，修复后新建尝试或重新检查")
             raise
     elif state in {"RUNNING", "UNKNOWN"}:
         message = f"检测到上次部署运行状态 {state}，禁止盲目重放安装"

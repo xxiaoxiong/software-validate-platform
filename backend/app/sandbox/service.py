@@ -23,6 +23,7 @@ from app.compatibility.cpu import normalize_arch
 from app.db import SessionLocal
 from app.errors import ApiError
 from app.models import (
+    ApplicationEndpoint,
     DeploymentRun,
     EnvironmentFact,
     EnvironmentProfile,
@@ -1411,6 +1412,10 @@ def _revoke_sessions(session: Session, sandbox_id: int) -> None:
     ):
         preview.state = "REVOKING"
         preview.revoked_at = utcnow()
+    for endpoint in session.scalars(select(ApplicationEndpoint).where(
+        ApplicationEndpoint.sandbox_id == sandbox_id, ApplicationEndpoint.access_state == "active"
+    )):
+        endpoint.access_state = "revoked"
     for term in session.scalars(select(TerminalSession).where(
         TerminalSession.sandbox_id == sandbox_id, TerminalSession.state == "ACTIVE"
     )):
@@ -1426,6 +1431,15 @@ def finish_preview_relay(session: Session, preview: PreviewSession) -> None:
             raise ApiError("PREVIEW_CLEANUP_PENDING", "暂时无法确认预览端口释放", status_code=502)
         HostAgentClient(node).remove_relays(sandbox.domain_name, [preview.relay_port], timeout=5)
     preview.state = "REVOKED" if preview.revoked_at else "EXPIRED"
+    if preview.endpoint_id and preview.state == "EXPIRED":
+        endpoint = session.get(ApplicationEndpoint, preview.endpoint_id)
+        if endpoint is not None and endpoint.access_state == "active":
+            remaining = session.scalar(select(func.count(PreviewSession.id)).where(
+                PreviewSession.endpoint_id == preview.endpoint_id, PreviewSession.id != preview.id,
+                PreviewSession.state == "ACTIVE",
+            ))
+            if not remaining:
+                endpoint.access_state = "revoked"
 
 
 def reap_preview_relays() -> None:

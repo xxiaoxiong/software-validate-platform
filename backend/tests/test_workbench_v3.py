@@ -756,3 +756,44 @@ def test_run_checks_waits_for_slow_start_and_records_observation():
     failed = run_checks(SlowConnector(False), checks, observe_seconds=0, ready_timeout_seconds=0.2, check_interval_seconds=0.05)
     assert failed[0]["status"] == "FAIL"
     assert failed[0]["readiness"]["ready"] is False and failed[0]["readiness"]["attempts"] >= 2
+
+
+def test_upload_storage_enospc_maps_to_507():
+    import errno
+
+    from app.errors import ApiError
+    from app.storage.uploads import upload_storage_write
+
+    with pytest.raises(ApiError) as failure:
+        with upload_storage_write():
+            raise OSError(errno.ENOSPC, "No space left on device")
+    assert failure.value.error_code == "UPLOAD_STORAGE_FULL" and failure.value.status_code == 507
+
+
+def test_sandbox_revoke_sessions_marks_active_endpoint_revoked(client, auth, project_id):
+    from app.models import ApplicationEndpoint
+    from app.sandbox.service import _revoke_sessions
+
+    platform = _seed_platform(project_id)
+    with SessionLocal() as session:
+        sandbox = Sandbox(
+            project_id=project_id, name="v3-revoke-endpoint", template_id=platform["template_id"],
+            node_id=platform["node_id"], backend="kvm", state="RUNNING", repro_status="VERIFIED",
+            domain_name="vvp-v3-revoke-endpoint", ssh_port=23007, detail={}, network_config={"mode": "isolated"},
+        )
+        session.add(sandbox)
+        session.commit()
+        sandbox_id = sandbox.id
+    endpoint_resp = client.post(f"/api/v1/projects/{project_id}/application-endpoints", headers=auth, json={
+        "sandbox_id": sandbox_id, "name": "前端", "port": 8080, "path": "/", "protocol": "http"})
+    assert endpoint_resp.status_code == 201, endpoint_resp.text
+    endpoint_id = endpoint_resp.json()["id"]
+    with SessionLocal() as session:
+        endpoint = session.get(ApplicationEndpoint, endpoint_id)
+        endpoint.access_state = "active"
+        session.commit()
+    with SessionLocal() as session:
+        _revoke_sessions(session, sandbox_id)
+        session.commit()
+    with SessionLocal() as session:
+        assert session.get(ApplicationEndpoint, endpoint_id).access_state == "revoked"

@@ -233,6 +233,7 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         expected_changes = list((recipe.spec or {}).get("expected_environment_changes", []))
         session.commit()
 
+    execution_started = False
     try:
         before_step()
         connector.wait_ready(timeout=120)
@@ -369,6 +370,7 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
 
         upload_assets()
         before_check_count = trace.sequence
+        execution_started = True
         try:
             execution = executor.run(context)
             success, error = True, ""
@@ -436,6 +438,20 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                 "drift": drift["status"],
                 "steps": installation_steps,
             }
+    except ApiError as exc:
+        if not execution_started:
+            # 失败/取消发生在交付传输/前置阶段（安装尚未开始）：未完成暂存文件由 publish_file finally 清理，
+            # 明确落 CANCELLED/FAILED 终态，避免停在 RUNNING/UNKNOWN 误导为仍在执行。
+            with SessionLocal() as session:
+                run = session.get(DeploymentRun, run_id, with_for_update=True)
+                if run is not None and run.state == "RUNNING":
+                    run.state = "CANCELLED" if exc.error_code == "CANCELLED" else "FAILED"
+                    run.finished_at = utcnow()
+                    detail = ("用户取消，已停止传输并清理未完成暂存文件" if exc.error_code == "CANCELLED"
+                              else f"{exc.error_code} · {exc.message}")
+                    run.result = {**(run.result or {}), "error": detail, "failed_step": _failed_step_name(session, run_id)}
+                    session.commit()
+        raise
     finally:
         connector.close()
 
