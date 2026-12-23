@@ -263,10 +263,10 @@ export const api = {
   publishChecklist: (projectId, versionId, body) => post(`/projects/${projectId}/product-versions/${versionId}/acceptance-checklists`, body),
   recipe: (projectId, id) => get(`/projects/${projectId}/recipes/${id}`),
 
-  compatRuns: (projectId) => get(`/projects/${projectId}/compatibility-runs`),
-  compatRun: (projectId, id) => get(`/projects/${projectId}/compatibility-runs/${id}`),
+  compatRuns: (projectId, query = {}, signal) => get(`/projects/${projectId}/compatibility-runs?${new URLSearchParams(query)}`, signal),
+  compatRun: (projectId, id, signal) => get(`/projects/${projectId}/compatibility-runs/${id}`, signal),
   createCompatRun: (projectId, body) => post(`/projects/${projectId}/compatibility-runs`, body),
-  plans: (projectId) => get(`/projects/${projectId}/reproduction-plans`),
+  plans: (projectId, query = {}, signal) => get(`/projects/${projectId}/reproduction-plans?${new URLSearchParams(query)}`, signal),
   plan: (projectId, id) => get(`/projects/${projectId}/reproduction-plans/${id}`),
   createPlan: (projectId, body) => post(`/projects/${projectId}/reproduction-plans`, body),
   revisePlan: (projectId, id, body) => post(`/projects/${projectId}/reproduction-plans/${id}/revise`, body),

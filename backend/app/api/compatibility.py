@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -263,15 +263,23 @@ def list_runs(
     session: DbSession,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    number: int | None = Query(default=None, gt=0, le=2147483647),
+    conclusion: Literal["PASS", "PASS_WITH_RISK", "BLOCKED", "UNVERIFIED", "UNKNOWN"] | None = None,
+    sort: Literal["newest", "oldest"] = "newest",
 ) -> dict:
     ensure_project_access(session, user, project_id)
+    rules = [CompatibilityRun.project_id == project_id]
+    if number is not None:
+        rules.append(CompatibilityRun.id == number)
+    if conclusion:
+        rules.append(CompatibilityRun.summary["conclusion"].as_string() == conclusion)
     total = session.scalar(
-        select(func.count(CompatibilityRun.id)).where(CompatibilityRun.project_id == project_id)
+        select(func.count(CompatibilityRun.id)).where(*rules)
     ) or 0
     rows = session.scalars(
         select(CompatibilityRun)
-        .where(CompatibilityRun.project_id == project_id)
-        .order_by(CompatibilityRun.id.desc())
+        .where(*rules)
+        .order_by(CompatibilityRun.id.asc() if sort == "oldest" else CompatibilityRun.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
@@ -361,16 +369,24 @@ def create_plan(project_id: int, payload: PlanCreate, user: CurrentUser, session
 
 @router.get("/projects/{project_id}/reproduction-plans")
 def list_plans(
-    project_id: int, user: CurrentUser, session: DbSession, page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100)
+    project_id: int, user: CurrentUser, session: DbSession, page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),
+    number: int | None = Query(default=None, gt=0, le=2147483647),
+    state: Literal["DRAFT", "CONFIRMED"] | None = None,
+    sort: Literal["newest", "oldest"] = "newest",
 ) -> dict:
     ensure_project_access(session, user, project_id)
+    rules = [ReproductionPlan.project_id == project_id]
+    if number is not None:
+        rules.append(ReproductionPlan.id == number)
+    if state:
+        rules.append(ReproductionPlan.state == state)
     total = session.scalar(
-        select(func.count(ReproductionPlan.id)).where(ReproductionPlan.project_id == project_id)
+        select(func.count(ReproductionPlan.id)).where(*rules)
     ) or 0
     rows = session.scalars(
         select(ReproductionPlan)
-        .where(ReproductionPlan.project_id == project_id)
-        .order_by(ReproductionPlan.id.desc())
+        .where(*rules)
+        .order_by(ReproductionPlan.id.asc() if sort == "oldest" else ReproductionPlan.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()

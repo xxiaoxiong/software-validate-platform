@@ -97,9 +97,9 @@ def regression_evidence(item):
                   "scheduled-reconciliation/scheduled-reconciliation.json"),
         "AT-13": ("browser-admin.json", "browser-guest.json", "preview-expiry.json", "project-policy-matrix.json", "guest-egress-matrix.json"),
         "AT-14": (
-            "offline-inventory-e1-scheduled-reconcile.json", "scheduled-reconcile-build-binding.json",
-            "clean-linux-e1-scheduled-reconcile-jammy/result.json", "clean-linux-e1-scheduled-reconcile-jammy/web-e2e-result.json",
-            "clean-linux-e1-scheduled-reconcile-noble/result.json", "clean-linux-e1-scheduled-reconcile-noble/web-e2e-result.json",
+            "offline-inventory-e1-compat-history.json", "compat-history-build-binding.json",
+            "clean-linux-e1-compat-history-jammy/result.json", "clean-linux-e1-compat-history-jammy/web-e2e-result.json",
+            "clean-linux-e1-compat-history-noble/result.json", "clean-linux-e1-compat-history-noble/web-e2e-result.json",
         ),
     }
     paths = [V2_EVIDENCE / name for name in known.get(item, ())]
