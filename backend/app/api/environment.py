@@ -7,6 +7,7 @@ from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
+from sqlalchemy.orm import lazyload
 
 from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
@@ -109,39 +110,78 @@ async def import_report(
 
 
 @router.get("/projects/{project_id}/environment-profiles")
-def list_profiles(project_id: int, user: CurrentUser, session: DbSession) -> list[dict]:
+def list_profiles(
+    project_id: int,
+    user: CurrentUser,
+    session: DbSession,
+    page: int | None = Query(default=None, ge=1, le=2147483647),
+    page_size: int | None = Query(default=None, ge=1, le=100),
+    q: str = Query(default="", max_length=160),
+    customer_id: int | None = Query(default=None, gt=0, le=2147483647),
+    sort: Literal["oldest", "newest"] = "oldest",
+) -> list[dict] | dict:
     ensure_project_access(session, user, project_id)
-    rows = session.execute(
-        select(EnvironmentProfile, Customer, func.count(EnvironmentSnapshot.id))
+    conditions = [EnvironmentProfile.project_id == project_id, Customer.project_id == project_id]
+    if customer_id is not None:
+        conditions.append(Customer.id == customer_id)
+    term = q.strip()
+    digits = term.removeprefix("#")
+    ident = int(digits) if digits.isascii() and digits.isdecimal() and len(digits) <= 10 else None
+    if ident is not None and ident > 2147483647:
+        ident = None
+    if term.startswith("#") and ident is not None:
+        conditions.append(EnvironmentProfile.id == ident)
+    elif term:
+        matching = EnvironmentProfile.host_alias.icontains(term, autoescape=True) | Customer.name.icontains(term, autoescape=True)
+        if ident is not None:
+            matching = matching | (EnvironmentProfile.id == ident)
+        conditions.append(matching)
+    snapshot_count = (
+        select(func.count(EnvironmentSnapshot.id))
+        .where(EnvironmentSnapshot.profile_id == EnvironmentProfile.id, EnvironmentSnapshot.project_id == project_id)
+        .scalar_subquery()
+    )
+    scoped = (
+        select(EnvironmentProfile, Customer, snapshot_count)
         .join(Customer, Customer.id == EnvironmentProfile.customer_id)
-        .outerjoin(EnvironmentSnapshot, EnvironmentSnapshot.profile_id == EnvironmentProfile.id)
-        .where(EnvironmentProfile.project_id == project_id)
-        .group_by(EnvironmentProfile.id, Customer.id)
-        .order_by(EnvironmentProfile.id)
-    ).all()
-    return [
+        .where(*conditions)
+    )
+    query = scoped.order_by(EnvironmentProfile.id.desc() if sort == "newest" else EnvironmentProfile.id.asc())
+    paginated = page is not None or page_size is not None
+    if paginated:
+        page, page_size = page or 1, page_size or 20
+        total = session.scalar(select(func.count()).select_from(scoped.with_only_columns(EnvironmentProfile.id).subquery())) or 0
+        query = query.offset((page - 1) * page_size).limit(page_size)
+    items = [
         {
             "id": p.id,
             "host_alias": p.host_alias,
             "description": p.description,
             "customer": {"id": c.id, "name": c.name},
             "snapshot_count": count,
+            "created_at": p.created_at.isoformat(),
         }
-        for p, c, count in rows
+        for p, c, count in session.execute(query)
     ]
+    return {"items": items, "total": total, "page": page, "page_size": page_size} if paginated else items
 
 
 @router.get("/projects/{project_id}/environment-profiles/{profile_id}")
-def get_profile(project_id: int, profile_id: int, user: CurrentUser, session: DbSession) -> dict:
+def get_profile(project_id: int, profile_id: int, user: CurrentUser, session: DbSession,
+                snapshot_limit: int | None = Query(default=None, ge=1, le=100)) -> dict:
     ensure_project_access(session, user, project_id)
     profile = session.get(EnvironmentProfile, profile_id)
     if profile is None or profile.project_id != project_id:
         raise ApiError("NOT_FOUND", "环境档案不存在", status_code=404)
-    snapshots = session.scalars(
+    query = (
         select(EnvironmentSnapshot)
-        .where(EnvironmentSnapshot.profile_id == profile_id)
-        .order_by(EnvironmentSnapshot.collected_at.desc())
-    ).all()
+        .options(lazyload(EnvironmentSnapshot.facts))
+        .where(EnvironmentSnapshot.profile_id == profile_id, EnvironmentSnapshot.project_id == project_id)
+        .order_by(EnvironmentSnapshot.collected_at.desc(), EnvironmentSnapshot.id.desc())
+    )
+    if snapshot_limit is not None:
+        query = query.limit(snapshot_limit)
+    snapshots = session.scalars(query).all()
     return {
         "id": profile.id,
         "host_alias": profile.host_alias,

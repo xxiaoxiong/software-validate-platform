@@ -214,9 +214,9 @@ export const api = {
     if (customerId) form.append('customer_id', customerId)
     return request(`/projects/${projectId}/environment-reports/import`, { method: 'POST', body: form })
   },
-  profiles: (projectId) => get(`/projects/${projectId}/environment-profiles`),
+  profiles: (projectId, query, signal) => get(`/projects/${projectId}/environment-profiles${query ? `?${new URLSearchParams(query)}` : ''}`, signal),
   collectors: (projectId, signal) => get(`/projects/${projectId}/collectors`, signal),
-  profile: (projectId, id) => get(`/projects/${projectId}/environment-profiles/${id}`),
+  profile: (projectId, id, signal) => get(`/projects/${projectId}/environment-profiles/${id}?snapshot_limit=1`, signal),
   profileSnapshots: (projectId, id) => get(`/projects/${projectId}/environment-profiles/${id}/snapshots`),
   snapshots: (projectId, { page = 1, page_size = 50, q = '', origin = '' } = {}) => {
     const query = new URLSearchParams({ page, page_size })
@@ -224,7 +224,7 @@ export const api = {
     if (origin) query.set('origin', origin)
     return get(`/projects/${projectId}/environment-snapshots?${query}`)
   },
-  snapshot: (projectId, id) => get(`/projects/${projectId}/environment-snapshots/${id}`),
+  snapshot: (projectId, id, signal) => get(`/projects/${projectId}/environment-snapshots/${id}`, signal),
   snapshotRaw: async (projectId, id) => {
     const response = await scopedRead(projectId, 'snapshot.raw', id, `/projects/${projectId}/environment-snapshots/${id}/raw`)
     return response.json()

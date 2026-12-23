@@ -1,6 +1,6 @@
 <script setup>
 import PageHeader from "../components/ui/PageHeader.vue"
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { FileUp, Plus, RefreshCw } from '@lucide/vue'
 import StatePanel from '../components/ui/StatePanel.vue'
@@ -8,7 +8,7 @@ import CollectorDownload from '../components/domain/CollectorDownload.vue'
 import EnvironmentSnapshotFacts from '../components/domain/EnvironmentSnapshotFacts.vue'
 import DataTable from '../components/ui/DataTable.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
-import { formatTime } from '../app/presentation'
+import { formatTime, relativeTime } from '../app/presentation'
 import { api, downloadSnapshot } from '../api'
 
 const props = defineProps({ projectId: Number, projectRole: String, user: Object })
@@ -17,7 +17,6 @@ const router = useRouter()
 const detailId = Number(route.params.snapshotId) || null
 const editingRoles = new Set(['admin', 'engineer', 'delivery'])
 const canEdit = computed(() => editingRoles.has(props.projectRole) && editingRoles.has(props.user?.role))
-const section = ref('snapshots')
 const customerDialog = ref(null)
 const importDialog = ref(null)
 const snapshotQuery = computed(() => typeof route.query.q === 'string' ? route.query.q : '')
@@ -30,6 +29,29 @@ const snapshotListQuery = computed(() => ({ q: snapshotQuery.value || undefined,
 const snapshotPageSize = 20
 const tabs = [{ id: 'snapshots', label: '环境快照' }, { id: 'profiles', label: '环境档案' },
   { id: 'customers', label: '客户' }, { id: 'diff', label: '快照差异' }]
+const section = computed(() => tabs.find(tab => tab.id === route.query.tab)?.id || 'snapshots')
+
+function queryId(key) {
+  const value = route.query[key]
+  return typeof value === 'string' && /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647 ? value : ''
+}
+
+const profileId = computed(() => section.value === 'profiles' ? queryId('profile') : '')
+const profilePage = computed(() => Number(queryId('profile_page')) || 1)
+const profileQuery = computed(() => typeof route.query.profile_q === 'string' ? route.query.profile_q.trim().slice(0, 160) : '')
+const profileCustomer = computed(() => queryId('profile_customer'))
+const profileSort = computed(() => route.query.profile_sort === 'newest' ? 'newest' : 'oldest')
+const profileRouteQuery = computed(() => ({
+  ...snapshotListQuery.value,
+  tab: 'profiles',
+  profile_q: profileQuery.value || undefined,
+  profile_customer: profileCustomer.value || undefined,
+  profile_sort: profileSort.value === 'newest' ? 'newest' : undefined,
+  profile_page: profilePage.value > 1 ? String(profilePage.value) : undefined,
+}))
+const environmentReturnQuery = computed(() => profileId.value
+  ? { ...profileRouteQuery.value, profile: profileId.value }
+  : snapshotListQuery.value)
 
 const DOMAINS = [
   { key: 'cpu', label: 'CPU 与内存' },
@@ -50,13 +72,24 @@ const customerForm = ref({ name: '', code: '' })
 
 const profiles = ref([])
 const profilesLoading = ref(false)
-const profileFilter = ref('')
+const profileTotal = ref(0)
+const profilePageSize = 20
+const profileListError = ref('')
+const profileFilter = ref(profileQuery.value)
+const profileCopied = ref('')
+const profileList = ref(null)
+const profileHeading = ref(null)
 const profileDetail = ref(null)
 const profileFacts = ref([])
+const profileFactsError = ref('')
 const profileLoading = ref(false)
 const profileError = ref('')
+let profileListRequest
+let profileDetailRequest
+let pendingProfileQuery
+let returnToProfile
+let focusProfile = false
 const visibleCustomers = computed(() => customers.value.filter(row => matches(customerFilter.value, [row.id, row.name, row.code])))
-const visibleProfiles = computed(() => profiles.value.filter(row => matches(profileFilter.value, [row.id, row.host_alias, row.customer?.name])))
 
 function matches(input, values) {
   const term = input.trim().toLowerCase()
@@ -136,13 +169,58 @@ async function loadCustomers() {
 }
 
 async function loadProfiles() {
+  profileListRequest?.abort()
+  const request = new AbortController()
+  profileListRequest = request
   profilesLoading.value = true
+  profileListError.value = ''
+  profileCopied.value = ''
   try {
-    profiles.value = await api.profiles(props.projectId)
+    const query = { page: profilePage.value, page_size: profilePageSize, sort: profileSort.value }
+    if (profileCustomer.value) query.customer_id = profileCustomer.value
+    if (profileQuery.value) query.q = profileQuery.value
+    const result = await api.profiles(props.projectId, query, request.signal)
+    if (request.signal.aborted) return
+    const lastPage = Math.max(1, Math.ceil(result.total / result.page_size))
+    if (profilePage.value > lastPage) {
+      await changeProfileQuery({ profile_page: lastPage > 1 ? String(lastPage) : undefined })
+      return
+    }
+    profiles.value = result.items
+    profileTotal.value = result.total
   } catch (e) {
-    handleError(e)
+    if (!request.signal.aborted) profileListError.value = e.message
   } finally {
-    profilesLoading.value = false
+    if (!request.signal.aborted) {
+      profilesLoading.value = false
+      await nextTick()
+      if (!request.signal.aborted && !profileListError.value && returnToProfile) {
+        if (document.activeElement === document.body) {
+          const trigger = profileList.value?.querySelector(`[data-profile-link="${returnToProfile}"]`)
+          ;(trigger || profileList.value)?.focus()
+        }
+        returnToProfile = null
+      }
+    }
+  }
+}
+
+async function changeProfileQuery(patch) {
+  const query = { ...(pendingProfileQuery || profileRouteQuery.value), ...patch }
+  pendingProfileQuery = query
+  try {
+    return await router.replace({ query })
+  } finally {
+    if (pendingProfileQuery === query) pendingProfileQuery = null
+  }
+}
+
+async function copyProfileId(id) {
+  try {
+    await navigator.clipboard.writeText(String(id))
+    profileCopied.value = `已复制档案编号 #${id}`
+  } catch {
+    profileCopied.value = '复制失败，请手动记录档案编号。'
   }
 }
 
@@ -163,7 +241,8 @@ async function loadSnapshots() {
 }
 
 async function goToSnapshots(page, query = snapshotQuery.value) {
-  const next = { q: query.trim() || undefined, page: page > 1 ? String(page) : undefined }
+  const next = { ...route.query, tab: undefined, profile: undefined,
+    q: query.trim() || undefined, page: page > 1 ? String(page) : undefined }
   if (route.fullPath === router.resolve({ query: next }).fullPath) await loadSnapshots()
   else await router.push({ query: next })
 }
@@ -184,15 +263,9 @@ async function loadComparisonOptions() {
 }
 
 function openSection(id) {
-  section.value = id
-  if (id === 'diff') loadComparisonOptions()
-}
-
-async function loadAll() {
-  error.value = ''
-  message.value = ''
-  permissionDenied.value = false
-  await Promise.all([loadCustomers(), loadProfiles(), loadSnapshots()])
+  if (id !== section.value || profileId.value) {
+    return router.push({ query: { ...route.query, profile: undefined, tab: id === 'snapshots' ? undefined : id } })
+  }
 }
 
 async function createCustomer() {
@@ -237,7 +310,7 @@ async function submitImport() {
     message.value = importResult.value.duplicate
       ? `报告已存在（内容一致），复用快照 #${importResult.value.id}`
       : `导入成功：快照 #${importResult.value.id}`
-    await Promise.all([loadProfiles(), goToSnapshots(1, ''), loadCustomers()])
+    await Promise.all([goToSnapshots(1, ''), loadCustomers()])
   } catch (e) {
     handleError(e)
   } finally {
@@ -249,23 +322,39 @@ function onImportFileChange(event) {
   importFile.value = event.target.files && event.target.files[0] ? event.target.files[0] : null
 }
 
-async function openProfile(profile) {
+async function loadProfile(id) {
+  profileDetailRequest?.abort()
+  const request = new AbortController()
+  profileDetailRequest = request
+  const project = props.projectId
   profileError.value = ''
+  profileFactsError.value = ''
   profileLoading.value = true
   profileDetail.value = null
   profileFacts.value = []
   try {
-    const detail = await api.profile(props.projectId, profile.id)
+    const detail = await api.profile(project, id, request.signal)
+    if (request.signal.aborted) return
     profileDetail.value = detail
+    if (focusProfile) {
+      await nextTick()
+      if (request.signal.aborted) return
+      profileHeading.value?.focus()
+      focusProfile = false
+    }
     const latest = (detail.snapshots || [])[0]
     if (latest) {
-      const snapshot = await api.snapshot(props.projectId, latest.id)
+      const snapshot = await api.snapshot(project, latest.id, request.signal)
+      if (request.signal.aborted) return
       profileFacts.value = snapshot.facts || []
     }
   } catch (e) {
-    profileError.value = describeError(e)
+    if (!request.signal.aborted) {
+      if (profileDetail.value) profileFactsError.value = e.message
+      else profileError.value = e.message
+    }
   } finally {
-    profileLoading.value = false
+    if (!request.signal.aborted) profileLoading.value = false
   }
 }
 
@@ -391,16 +480,41 @@ async function runDiff() {
 }
 
 async function refresh() {
-  if (detailId) await openSnapshot({ id: detailId })
-  else await Promise.all([loadAll(), section.value === 'diff' ? loadComparisonOptions() : null])
+  if (detailId) return openSnapshot({ id: detailId })
+  error.value = ''
+  message.value = ''
+  permissionDenied.value = false
+  const loaders = { snapshots: loadSnapshots, diff: loadComparisonOptions,
+    profiles: () => profileId.value ? loadProfile(profileId.value) : loadProfiles() }
+  return Promise.all([loadCustomers(), loaders[section.value]?.()])
 }
 
 onMounted(refresh)
-watch([snapshotQuery, snapshotPage], () => {
-  if (detailId || route.name !== 'environments') return
+watch([section, snapshotQuery, snapshotPage], () => {
+  if (detailId || route.name !== 'environments' || section.value !== 'snapshots') return
   snapshotFilter.value = snapshotQuery.value
-  loadSnapshots()
+  return loadSnapshots()
 })
+watch(section, value => {
+  if (!detailId && value === 'diff') return loadComparisonOptions()
+})
+watch(profileQuery, value => { profileFilter.value = value })
+watch([() => props.projectId, section, profileId, profileQuery, profileCustomer, profilePage, profileSort],
+  ([project, tab, id], [priorProject, priorTab, priorId]) => {
+    profileListRequest?.abort()
+    profileDetailRequest?.abort()
+    if (detailId || route.name !== 'environments' || tab !== 'profiles') {
+      returnToProfile = null
+      focusProfile = false
+      return
+    }
+    if (project === priorProject && tab === priorTab && id !== priorId) {
+      returnToProfile = id ? null : priorId
+      focusProfile = !!id
+    }
+    return id ? loadProfile(id) : loadProfiles()
+  })
+onBeforeUnmount(() => { profileListRequest?.abort(); profileDetailRequest?.abort() })
 </script>
 
 <template>
@@ -408,7 +522,7 @@ watch([snapshotQuery, snapshotPage], () => {
     <PageHeader :title="detailId ? '环境快照 #' + detailId : '客户环境'"
       :description="detailId ? snapshotDetail?.anonymous_host_alias : '从脱敏报告建立环境档案，查看快照与环境差异。'">
       <template #actions>
-        <RouterLink v-if="detailId" class="button" :to="{ name: 'environments', params: { projectId }, query: snapshotListQuery }">返回环境列表</RouterLink>
+        <RouterLink v-if="detailId" class="button" :to="{ name: 'environments', params: { projectId }, query: environmentReturnQuery }">{{ profileId ? '返回环境档案' : '返回环境列表' }}</RouterLink>
         <button type="button" @click="refresh"><RefreshCw :size="15" />刷新</button>
         <CollectorDownload v-if="!detailId" :project-id="projectId" />
         <button v-if="!detailId && canEdit" type="button" @click="customerDialog.showModal()"><Plus :size="15" />新建客户</button>
@@ -440,7 +554,7 @@ watch([snapshotQuery, snapshotPage], () => {
     </section>
 
     <dialog v-if="canEdit" ref="customerDialog" class="confirm-dialog" aria-labelledby="env-customer-title">
-      <form class="dialog-form" @submit.prevent="async () => { await createCustomer(); if (!error) { section = 'customers'; customerDialog.close() } }">
+      <form class="dialog-form" @submit.prevent="async () => { await createCustomer(); if (!error) { openSection('customers'); customerDialog.close() } }">
         <h2 id="env-customer-title">新建客户</h2>
         <label for="customer-name">客户名称</label>
         <input id="customer-name" v-model.trim="customerForm.name" required autofocus />
@@ -451,7 +565,7 @@ watch([snapshotQuery, snapshotPage], () => {
       </form>
     </dialog>
     <dialog v-if="canEdit" ref="importDialog" class="confirm-dialog" aria-labelledby="env-import-title">
-      <form class="dialog-form" @submit.prevent="async () => { await submitImport(); if (!error && importResult) { section = 'snapshots'; importDialog.close() } }">
+      <form class="dialog-form" @submit.prevent="async () => { await submitImport(); if (!error && importResult) importDialog.close() }">
         <h2 id="env-import-title">导入环境报告</h2>
         <p class="muted">选择采集器生成的脱敏 JSON，导入后保留同内容重复记录的提示。</p>
         <label for="report-json">环境报告 JSON</label>
@@ -477,38 +591,70 @@ watch([snapshotQuery, snapshotPage], () => {
       </div>
       <RouterLink class="button" :to="{ name: 'environment-detail', params: { projectId, snapshotId: importResult.id } }">查看快照</RouterLink>
     </div>
-    <section v-if="!detailId && section === 'profiles'" class="surface" aria-labelledby="profiles-heading">
+    <section v-if="!detailId && section === 'profiles' && !profileId" ref="profileList" class="surface" tabindex="-1" aria-labelledby="profiles-heading">
       <header class="section-heading"><h2 id="profiles-heading">环境档案</h2></header>
-      <div class="toolbar"><label for="environment-profile-filter">查找主机</label><input id="environment-profile-filter" v-model="profileFilter" placeholder="主机别名、客户或档案 ID" /></div>
-      <StatePanel v-if="profilesLoading" kind="loading" title="正在读取环境档案" />
-      <DataTable v-else-if="visibleProfiles.length" label="环境档案列表">
-        <thead><tr><th scope="col">ID</th><th scope="col">主机别名</th><th scope="col">客户</th><th scope="col">快照数</th><th scope="col">说明</th><th scope="col">操作</th></tr></thead>
-        <tbody><tr v-for="p in visibleProfiles" :key="p.id">
-            <td>{{ p.id }}</td>
+      <form class="toolbar" @submit.prevent="changeProfileQuery({ profile_q: profileFilter.trim() || undefined, profile_page: undefined })">
+        <div class="row"><label for="environment-profile-filter">查找主机</label>
+          <input id="environment-profile-filter" v-model="profileFilter" maxlength="160" placeholder="主机别名、客户或 #档案编号" />
+        </div>
+        <div class="row">
+          <button type="submit">搜索档案</button>
+          <button v-if="profileQuery || profileCustomer || profileSort === 'newest' || profilePage > 1" type="button"
+            @click="profileFilter = ''; changeProfileQuery({ profile_q: undefined, profile_customer: undefined, profile_sort: undefined, profile_page: undefined })">清除筛选</button>
+        </div>
+        <div class="row"><label for="environment-profile-customer">关联客户</label>
+          <select id="environment-profile-customer" :value="profileCustomer" @change="changeProfileQuery({ profile_customer: $event.target.value || undefined, profile_page: undefined })">
+            <option value="">全部客户</option><option v-for="row in customers" :key="row.id" :value="row.id">{{ row.name }}</option>
+          </select>
+        </div>
+        <div class="row"><label for="environment-profile-order">建档顺序</label>
+          <select id="environment-profile-order" :value="profileSort" @change="changeProfileQuery({ profile_sort: $event.target.value === 'newest' ? 'newest' : undefined, profile_page: undefined })">
+            <option value="oldest">最早优先</option><option value="newest">最新优先</option>
+          </select>
+        </div>
+      </form>
+      <div v-if="profileCopied" class="toolbar" role="status">{{ profileCopied }}</div>
+      <StatePanel v-if="profileListError" kind="error" title="环境档案加载失败" :detail="profileListError"><button type="button" @click="loadProfiles">重试</button></StatePanel>
+      <StatePanel v-else-if="profilesLoading" kind="loading" title="正在读取环境档案" />
+      <DataTable v-else-if="profiles.length" class="profile-table" label="环境档案列表">
+        <thead><tr><th scope="col">档案编号</th><th scope="col">主机别名</th><th scope="col">客户</th><th scope="col">快照数</th><th scope="col">建档时间</th><th scope="col">说明</th><th scope="col">操作</th></tr></thead>
+        <tbody><tr v-for="p in profiles" :key="p.id">
+            <td><button type="button" class="text-button" :aria-label="`复制档案编号 ${p.id}`" @click="copyProfileId(p.id)">#{{ p.id }}</button></td>
             <td>{{ p.host_alias }}</td>
             <td>{{ (p.customer || {}).name || '—' }}</td>
             <td>{{ p.snapshot_count }}</td>
+            <td class="profile-date"><time :datetime="p.created_at">{{ relativeTime(p.created_at) }}</time><div class="muted">{{ formatTime(p.created_at) }}</div></td>
             <td class="muted">{{ p.description || '—' }}</td>
-            <td><button type="button" @click="openProfile(p)">查看画像</button></td>
+            <td><button type="button" :data-profile-link="p.id" @click="router.push({ query: { ...profileRouteQuery, profile: p.id } })">查看画像</button></td>
         </tr></tbody>
       </DataTable>
-      <StatePanel v-else :title="profileFilter ? '没有匹配的主机' : '暂无环境档案'" />
+      <StatePanel v-else :title="profileQuery || profileCustomer ? '没有匹配的主机' : '暂无环境档案'" />
+      <nav v-if="profileTotal && !profilesLoading && !profileListError" class="pagination" aria-label="环境档案分页">
+        <span>共 {{ profileTotal }} 条 · 第 {{ profilePage }} 页</span>
+        <button type="button" :disabled="profilePage === 1" @click="changeProfileQuery({ profile_page: profilePage > 2 ? String(profilePage - 1) : undefined })">上一页</button>
+        <button type="button" :disabled="profilePage * profilePageSize >= profileTotal" @click="changeProfileQuery({ profile_page: String(profilePage + 1) })">下一页</button>
+      </nav>
     </section>
 
-    <div v-if="section === 'profiles' && profileLoading" class="card"><p class="muted">画像加载中…</p></div>
-    <div v-else-if="section === 'profiles' && profileError" class="card"><p style="color: var(--fail)">{{ profileError }}</p></div>
-    <template v-else-if="section === 'profiles' && profileDetail">
-      <section class="surface environment-record">
-        <header class="section-heading">
-          <div><h2>九域画像 · {{ profileDetail.host_alias }}</h2><p>档案 #{{ profileDetail.id }}</p></div>
-          <RouterLink v-if="profileDetail.snapshots?.[0]" class="button"
-            :to="{ name: 'environment-detail', params: { projectId, snapshotId: profileDetail.snapshots[0].id } }">
-            打开最新快照 #{{ profileDetail.snapshots[0].id }}
-          </RouterLink>
-        </header>
-        <StatePanel v-if="!profileDetail.snapshots?.length" title="该档案暂无快照" />
-      </section>
-      <EnvironmentSnapshotFacts v-if="profileDetail.snapshots?.length" :key="profileDetail.id" :facts="profileFacts" :domains="DOMAINS" :domain-of="domainOf" />
+    <template v-if="!detailId && profileId">
+      <div class="row profile-back"><RouterLink class="button" :to="{ query: profileRouteQuery }">返回环境档案列表</RouterLink></div>
+      <StatePanel v-if="profileLoading && !profileDetail" kind="loading" title="正在读取环境画像" />
+      <StatePanel v-else-if="profileError" kind="error" title="环境画像加载失败" :detail="profileError"><button @click="loadProfile(profileId)">重试</button></StatePanel>
+      <template v-else-if="profileDetail">
+        <section class="surface environment-record">
+          <header class="section-heading">
+            <div><h2 ref="profileHeading" tabindex="-1">九域画像 · {{ profileDetail.host_alias }}</h2><p>档案 #{{ profileDetail.id }}</p></div>
+            <RouterLink v-if="profileDetail.snapshots?.[0]" class="button"
+              :to="{ name: 'environment-detail', params: { projectId, snapshotId: profileDetail.snapshots[0].id }, query: environmentReturnQuery }">
+              打开最新快照 #{{ profileDetail.snapshots[0].id }}
+            </RouterLink>
+          </header>
+          <StatePanel v-if="!profileDetail.snapshots?.length" title="该档案暂无快照" />
+        </section>
+        <StatePanel v-if="profileFactsError" kind="error" title="最新快照事实加载失败" :detail="profileFactsError"><button @click="loadProfile(profileId)">重试</button></StatePanel>
+        <StatePanel v-else-if="profileLoading" kind="loading" title="正在读取最新快照事实" />
+        <EnvironmentSnapshotFacts v-else-if="profileDetail.snapshots?.length" :key="profileDetail.id" :facts="profileFacts" :domains="DOMAINS" :domain-of="domainOf" />
+      </template>
     </template>
 
     <section v-if="!detailId && section === 'snapshots'" class="surface" aria-labelledby="snapshots-heading">
@@ -641,6 +787,12 @@ watch([snapshotQuery, snapshotPage], () => {
 <style scoped>
 .environment-record { padding: var(--space-4); min-width: 0; }
 .environment-record summary { cursor: pointer; }
+.profile-back { margin-bottom: var(--space-3); }
+.profile-table :deep(table) { min-width: 50rem; }
+.profile-table :deep(th),
+.profile-table :deep(td:last-child),
+.profile-date { white-space: nowrap; }
+#environment-profile-filter { width: min(18rem, 100%); }
 .snapshot-identifiers { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-3); }
 .snapshot-identifiers dt { color: var(--muted); }
 .snapshot-identifiers dd { margin: 0; overflow-wrap: anywhere; }

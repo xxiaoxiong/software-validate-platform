@@ -302,6 +302,28 @@ def main():
             result["snapshot_digest"] = expected_digest
             checks["packaged_snapshot_detail_and_verified_download"] = True
             page.screenshot(path=destination / "clean-workbench-snapshot.jpg", quality=87, animations="disabled")
+        if os.environ.get("AT14_PROFILE_INVENTORY") == "1":
+            profile = imported.value.json()["profile_id"]
+            nav.get_by_role("link", name="客户环境", exact=True).click()
+            page.get_by_role("button", name="环境档案", exact=True).click()
+            search = page.get_by_label("查找主机", exact=True)
+            search.fill(f"#{profile}")
+            report_path = f"/projects/{result['project_id']}/environment-profiles"
+            with page.expect_response(lambda response: report_path in response.url and "q=%23" in response.url) as matched:
+                search.press("Enter")
+            assert matched.value.status == 200 and matched.value.json()["total"] == 1
+            assert matched.value.json()["items"][0]["id"] == profile
+            table = page.get_by_role("region", name="环境档案列表", exact=True)
+            table.get_by_role("button", name="查看画像", exact=True).click()
+            latest = page.get_by_role("link", name=f"打开最新快照 #{imported_snapshot}", exact=True)
+            expect(latest).to_be_visible()
+            page.reload()
+            expect(latest).to_be_visible()
+            page.get_by_role("link", name="返回环境档案列表", exact=True).click()
+            expect(search).to_have_value(f"#{profile}")
+            checks["packaged_profile_search_and_latest_snapshot"] = True
+            result["packaged_profile_id"] = profile
+            page.screenshot(path=destination / "clean-workbench-profile-search.jpg", quality=87, animations="disabled")
         archive = os.environ.get("AT14_OCI_ARTIFACT")
         if archive:
             result["packaged_oci_analysis"] = check_oci(page, nav, Path(archive), destination)
