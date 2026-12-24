@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.acceptance import ChecklistCreate, latest_checklist, validate_checklist
+from app.acceptance import ChecklistCreate, validate_checklist
 from app.audit import record_audit
 from app.db import SessionLocal
 from app.errors import ApiError
@@ -135,20 +135,35 @@ def _create_recipe(session: Session, *, project_id: int, version_id: int, name: 
     return recipe
 
 
+def _checklist_mode_key(items: list[dict[str, Any]] | None) -> str:
+    """同一产品版本可能分别以 Docker 与原生方式验证，清单需按安装方式区分版本。"""
+    ids = {str(item.get("id")) for item in (items or []) if isinstance(item, dict)}
+    if "containers" in ids:
+        return "docker_compose"
+    if "install-step" in ids:
+        return "script"
+    return "manual"
+
+
 def _ensure_checklist(session: Session, *, project_id: int, version_id: int, items: list[dict[str, Any]], user: User) -> AcceptanceChecklist:
-    existing = latest_checklist(session, project_id, version_id)
-    if existing is not None:
-        return existing
+    wanted_key = _checklist_mode_key(items)
+    rows = session.scalars(select(AcceptanceChecklist).where(
+        AcceptanceChecklist.project_id == project_id, AcceptanceChecklist.product_version_id == version_id,
+    ).order_by(AcceptanceChecklist.version.desc())).all()
+    for row in rows:
+        if _checklist_mode_key(row.items) == wanted_key:
+            return row
     request = ChecklistCreate(items=items)
     clean, digest = validate_checklist(request)
+    version = (rows[0].version + 1) if rows else 1
     record = AcceptanceChecklist(
-        project_id=project_id, product_version_id=version_id, items=clean, version=1, content_sha256=digest, created_by=user.id,
+        project_id=project_id, product_version_id=version_id, items=clean, version=version, content_sha256=digest, created_by=user.id,
     )
     session.add(record)
     session.flush()
     record_audit(session, action="acceptance.checklist_publish", user=user, project_id=project_id,
                  object_type="acceptance_checklist", object_id=record.id,
-                 detail={"sha256": digest, "source": "workbench_candidate"})
+                 detail={"sha256": digest, "source": "workbench_candidate", "version": version, "mode_key": wanted_key})
     return record
 
 

@@ -514,6 +514,16 @@ def rerun_checks(run_id: int, job: Job | None = None) -> dict[str, Any]:
         return {"check_run_id": check_run.id, "summary": check_run.summary}
 
 
+def _bounded_step_name(name: str, limit: int = 128) -> str:
+    """部署步骤名称需落入 deployment_steps.name(128)，过长时保留首尾并截断中间部分。"""
+    text = (name or "step").strip() or "step"
+    if len(text) <= limit:
+        return text
+    tail = min(48, limit // 2)
+    head = limit - tail - 1
+    return text[:head] + "…" + text[-tail:]
+
+
 def _save_step(session: Session, run_id: int, seq: int, step: StepResult) -> None:
     relative = storage.log_relative(
         _project_of_run(session, run_id), "deployment", f"{run_id}-{seq}-{step.name}"
@@ -524,7 +534,7 @@ def _save_step(session: Session, run_id: int, seq: int, step: StepResult) -> Non
         DeploymentStep(
             run_id=run_id,
             seq=seq,
-            name=step.name,
+            name=_bounded_step_name(step.name),
             kind=step.kind,
             status=step.status,
             command=redact_log(step.command)[:4000],

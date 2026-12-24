@@ -55,7 +55,7 @@ class VersionCreate(BaseModel):
 
 class UploadInit(BaseModel):
     filename: str = Field(min_length=1, max_length=256)
-    size_bytes: int = Field(gt=0)
+    size_bytes: int = Field(ge=0)
     sha256: str = Field(default="", max_length=64)
 
 
