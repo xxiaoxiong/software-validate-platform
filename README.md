@@ -17,7 +17,9 @@ docker/       docker-compose.yml、nginx/ 网关配置、lab-node/ 实验节点
 deploy/       Linux 部署与备份脚本（host/）、systemd 单元（systemd/）、本地启动脚本 start.ps1
 testdata/     脱敏环境画像 environment/、Schema 样例 schema/、smoke/、V3 样例 v3/
 scripts/      构建、CI、验收与离线打包脚本
-log/          本地启动与运行日志（运行期生成，不提交）
+artifacts/    本地生成物与验证证据（不提交）：bin/ 构建产物、images/ 基础镜像、offline/ 离线包、work/ 本地工作区、test-evidence/ 与 v2/ v3/ 各轮证据
+var/          原生运行期数据（不提交）：storage/ 制品、报告、密钥与平台日志对象
+log/          本地日志（运行期生成，不提交）：launcher/ 启动日志与状态、backend/ 原生服务日志、scripts/ 脚本日志
 docs/         各轮交付文档与部署/用户指南
 start.bat     Windows 双击启动本地服务
 ```
@@ -37,11 +39,11 @@ docker compose --env-file backend/.env -f docker/docker-compose.yml up -d --buil
 在已安装并启动 Docker Desktop 的 Windows 开发机上，双击项目根目录的 `start.bat` 即可拉起平台服务，脚本会自动：
 
 1. 检查 Docker CLI、Docker 引擎与 Docker Compose v2；
-2. 选择环境文件：显式 `-EnvFile` / `VVP_ENV_FILE` → `log/.start-state.json` 上次成功配置 → 正在运行的同仓库服务栈 → `backend/.env` → 由 `backend/.env.example` 生成；
+2. 选择环境文件：显式 `-EnvFile` / `VVP_ENV_FILE` → `log/launcher/.start-state.json` 上次成功配置 → 正在运行的同仓库服务栈 → `backend/.env` → 由 `backend/.env.example` 生成；
 3. 若环境文件缺少 `VVP_JWT_SECRET`（或不足 32 字节）或 `POSTGRES_PASSWORD`，自动生成随机值补全（不输出明文）；
 4. 识别指向 `vvp-lab` 等容器节点的配置并自动追加 `docker/lab-node/compose.override.yml`；
 5. `frontend/dist` 缺失时安装依赖并构建前端，然后执行 `docker compose up -d --build --wait`；
-6. 等待工作台与 API 健康后打开浏览器，日志写入 `log/start-*.log`。
+6. 等待工作台与 API 健康后打开浏览器，启动日志写入 `log/launcher/start-*.log`，前端构建日志写入 `log/launcher/frontend-build-*.log`。
 
 ```bat
 start.bat

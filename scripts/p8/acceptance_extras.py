@@ -91,7 +91,7 @@ def main() -> int:
     stripped["report_id"] = f"{report['report_id'][:60]}-missing-arch-{STAMP}"
     before = len(stripped["facts"])
     stripped["facts"] = [f for f in stripped["facts"] if f.get("fact_key") != "cpu.arch"]
-    tmp_path = ROOT / "artifacts/tmp/p8-report-missing-arch.json"
+    tmp_path = ROOT / "artifacts/work/tmp/p8-report-missing-arch.json"
     tmp_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path.write_text(json.dumps(stripped, ensure_ascii=False), encoding="utf-8")
     payload = tmp_path.read_bytes()

@@ -6,7 +6,7 @@
 #   3. 按需补全缺失的 VVP_JWT_SECRET / POSTGRES_PASSWORD，并自动识别实验节点 override；
 #   4. 缺少 frontend/dist 时自动安装依赖并构建前端；
 #   5. 执行 docker compose up -d --build --wait，等待工作台就绪并打开浏览器；
-#   6. 启动日志写入 log/start-<时间戳>.log。
+#   6. 启动日志写入 log/launcher/start-<时间戳>.log。
 #
 # 常用参数（不区分大小写，单双短横线均可）：
 #   -EnvFile <path>       指定环境文件（也可用环境变量 VVP_ENV_FILE）
@@ -23,7 +23,7 @@
 $ErrorActionPreference = "Stop"
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$logDir = Join-Path $root "log"
+$logDir = Join-Path $root "log\launcher"
 if (-not (Test-Path -LiteralPath $logDir -PathType Container)) {
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 }

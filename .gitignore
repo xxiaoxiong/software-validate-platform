@@ -1,5 +1,8 @@
+# 本地生成物与运行数据（分类见 README）
 /artifacts/
 /var/
+/log/*
+!/log/.gitkeep
 /.venv/
 .env
 .env.*
@@ -12,8 +15,6 @@ node_modules/
 dist/
 /agents/collector/collector
 /agents/host-agent/hostagent
-/log/*
-!/log/.gitkeep
 .envrc
 *.pem
 *.key

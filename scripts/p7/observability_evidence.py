@@ -1,7 +1,7 @@
 """P7-05 可观测性实机证据：结构化日志 + trace_id/job_id/sandbox_id + /metrics 指标。
 
 前置：API 与 Worker 以 VVP_LOG_FILE 启动（证据运行脚本会设置）：
-  api.log、worker-a.log、worker-b.log 位于 var/logs/。
+  api.log、worker-a.log、worker-b.log 位于 log/backend/。
 
 覆盖任务书 P7-05：
   1) /metrics 暴露队列积压、任务类型/状态、任务耗时、Guest 启动失败、存储水位、Worker/Agent 健康；
@@ -37,11 +37,11 @@ EVID = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "artifacts/test-evidenc
 EVID.mkdir(parents=True, exist_ok=True)
 TIMELINE = EVID / "timeline.log"
 STAMP = time.strftime("%H%M%S")
-API_LOG = Path(os.environ.get("VVP_API_LOG", str(ROOT / "var/logs/api.log")))
+API_LOG = Path(os.environ.get("VVP_API_LOG", str(ROOT / "log/backend/api.log")))
 WORKER_LOGS = [
     Path(item)
     for item in os.environ.get(
-        "VVP_WORKER_LOGS", f"{ROOT / 'var/logs/worker-a.log'},{ROOT / 'var/logs/worker-b.log'}"
+        "VVP_WORKER_LOGS", f"{ROOT / 'log/backend/worker-a.log'},{ROOT / 'log/backend/worker-b.log'}"
     ).split(",")
     if item
 ]
