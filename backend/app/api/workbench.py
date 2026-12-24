@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 
 from app.api.deployment import get_deployment_run
 from app.api.validation import _attempt_extras, _attempt_out, _task
@@ -26,7 +26,6 @@ from app.models import (
     Job,
     ManualInstallationSession,
     OSImage,
-    PreviewSession,
     Product,
     ProductVersion,
     Report,
@@ -448,6 +447,39 @@ def workbench_summary(project_id: int, user: CurrentUser, session: DbSession) ->
                 job_ids.add(row.job_id)
     jobs = {job.id: job for job in session.scalars(select(Job).where(Job.id.in_(job_ids)))} if job_ids else {}
 
+    from app.models import PreviewSession
+    from app.workbench.endpoints import build_preview_url
+
+    sandbox_ids = {a.sandbox_id for a in attempts.values() if a.sandbox_id}
+    app_url_by_sandbox: dict[int, str] = {}
+    if sandbox_ids:
+        now = utcnow()
+        running_ids = set(session.scalars(select(Sandbox.id).where(
+            Sandbox.id.in_(sandbox_ids), Sandbox.state == "RUNNING")).all())
+        ep_rows = list(session.scalars(select(ApplicationEndpoint).where(
+            ApplicationEndpoint.sandbox_id.in_(running_ids),
+            ApplicationEndpoint.probe_status == "REACHABLE",
+        ).order_by(ApplicationEndpoint.id)).all()) if running_ids else []
+        if ep_rows:
+            ep_by_id = {ep.id: ep for ep in ep_rows}
+            pv_rows = list(session.scalars(select(PreviewSession).where(
+                PreviewSession.endpoint_id.in_(ep_by_id.keys()),
+                PreviewSession.state == "ACTIVE",
+            ).order_by(PreviewSession.created_at.desc())).all())
+            best_pv: dict[int, PreviewSession] = {}
+            for pv in pv_rows:
+                if pv.endpoint_id not in ep_by_id or (pv.expires_at and pv.expires_at <= now):
+                    continue
+                prev = best_pv.get(pv.endpoint_id)
+                if prev is None or (prev.access_mode != "origin" and pv.access_mode == "origin"):
+                    best_pv[pv.endpoint_id] = pv
+            for ep in ep_rows:
+                if ep.sandbox_id in app_url_by_sandbox or ep.id not in best_pv:
+                    continue
+                url = build_preview_url(best_pv[ep.id], path=ep.path)
+                if url:
+                    app_url_by_sandbox[ep.sandbox_id] = url
+
     groups: dict[str, list[dict]] = {"needs_action": [], "in_progress": [], "recent_done": []}
     for task, phase, status, pending, customer_name in rows:
         attempt = attempts.get(task.id)
@@ -466,6 +498,7 @@ def workbench_summary(project_id: int, user: CurrentUser, session: DbSession) ->
             "snapshot_alias": binding.get("snapshot_alias", ""),
             "attempt_id": attempt.id if attempt else None, "revision": attempt.revision if attempt else None,
             "sandbox_id": attempt.sandbox_id if attempt else None,
+            "app_url": app_url_by_sandbox.get(attempt.sandbox_id) if attempt else None,
             "deployment_run_id": attempt.deployment_run_id if attempt else None,
             "report_id": None, "draft_revision": task.draft_revision,
             "has_draft": bool(task.draft), "active_job": job_active,
@@ -530,15 +563,7 @@ def workbench_summary(project_id: int, user: CurrentUser, session: DbSession) ->
 
 # --- 应用入口 --------------------------------------------------------------
 def _endpoint_out(session: DbSession, endpoint: ApplicationEndpoint) -> dict:
-    data = endpoint_service.endpoint_to_dict(endpoint)
-    previews = session.scalars(select(PreviewSession).where(
-        PreviewSession.endpoint_id == endpoint.id, PreviewSession.state == "ACTIVE",
-    ).order_by(PreviewSession.created_at.desc()).limit(5)).all()
-    data["access"] = {
-        "configured_mode": "origin" if get_settings().app_access_domain.strip() else "path",
-        "active_sessions": [{"id": p.id, "mode": p.access_mode, "expires_at": p.expires_at.isoformat() if p.expires_at else None} for p in previews],
-    }
-    return data
+    return endpoint_service.endpoint_with_access(session, endpoint)
 
 
 @router.get("/projects/{project_id}/application-endpoints")
@@ -550,7 +575,10 @@ def list_endpoints(project_id: int, user: CurrentUser, session: DbSession,
     if attempt_id:
         query = query.where(ApplicationEndpoint.attempt_id == attempt_id)
     if sandbox_id:
-        query = query.where(ApplicationEndpoint.sandbox_id == sandbox_id)
+        query = query.where(or_(
+            ApplicationEndpoint.sandbox_id == sandbox_id,
+            ApplicationEndpoint.attempt_id.in_(select(ValidationAttempt.id).where(ValidationAttempt.sandbox_id == sandbox_id)),
+        ))
     return [_endpoint_out(session, row) for row in session.scalars(query.order_by(ApplicationEndpoint.id)).all()]
 
 

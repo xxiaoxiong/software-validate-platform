@@ -1137,7 +1137,7 @@ onMounted(init)
 .draft-title { display: grid; gap: 4px; }
 .draft-title input { font-size: 17px; font-weight: 600; max-width: 640px; }
 .mode-pick { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
-.mode-pick label { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
+.mode-pick label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
 .diag-toggle { margin-inline-start: auto; }
 .nv-block { margin-top: var(--space-4); padding: var(--space-4) var(--space-5); display: grid; gap: var(--space-3); }
 .nv-block-head { display: flex; gap: var(--space-3); align-items: flex-start; }
@@ -1156,8 +1156,8 @@ onMounted(init)
 .bundle-head { display: flex; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; align-items: center; }
 .bundle-head > div { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
 .nv-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.nv-table th, .nv-table td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-.nv-table th { color: var(--muted); font-weight: 600; background: var(--panel-muted); }
+.nv-table th, .nv-table td { border-bottom: 1px solid var(--line); padding: 10px 12px; text-align: left; vertical-align: middle; overflow-wrap: break-word; }
+.nv-table th { color: var(--muted); font-weight: 650; background: var(--panel-muted); white-space: nowrap; }
 .nv-table input, .nv-table select { width: 100%; min-width: 90px; }
 .upload-area { display: grid; gap: var(--space-3); }
 .dropzone { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-4); border: 1px dashed var(--control-line); border-radius: var(--r); background: var(--panel-muted); }
@@ -1166,7 +1166,7 @@ onMounted(init)
 .queue { border: 1px solid var(--line); border-radius: var(--r); padding: var(--space-3); display: grid; gap: var(--space-2); }
 .queue-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .bundle-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: var(--space-3); align-items: end; }
-.bundle-fields > div { display: grid; gap: 4px; }
+.bundle-fields > div { display: grid; gap: 6px; }
 .bundle-save button { width: 100%; }
 .mode-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); }
 .mode-card { text-align: left; display: grid; gap: 4px; padding: var(--space-3) var(--space-4); min-height: 92px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); cursor: pointer; }

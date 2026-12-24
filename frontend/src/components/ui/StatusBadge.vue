@@ -21,6 +21,7 @@ const states: Record<string, [string, Kind]> = {
   SUPERSEDED: ['已替换', 'neutral'],
   READY: ['已解析', 'good'], ANALYZED_WITH_WARNINGS: ['解析有警告', 'warn'],
   DELETED: ['已删除', 'neutral'], OFFLINE: ['离线', 'neutral'], DIAGNOSTIC: ['诊断运行', 'warn'],
+  ACTIVE: ['可访问', 'good'], REVOKED: ['已撤销', 'neutral'], EXPIRED: ['已过期', 'warn'], REVOKING: ['清理中', 'warn'],
 }
 const icons = { good: CircleCheck, active: Loader, bad: CircleAlert, warn: CircleAlert, neutral: CircleHelp, pending: CirclePause }
 const state = computed<[string, Kind]>(() => states[props.status || ''] || [props.status || '未知', 'neutral'])

@@ -18,6 +18,7 @@ const busy = ref(false)
 const error = ref('')
 const downloading = ref(null)
 const downloadError = ref('')
+const appUrl = ref('')
 const records = computed(() => Object.fromEntries((props.run?.acceptance || []).map(item => [item.item, item])))
 const selectedItem = computed(() => props.run?.checklist?.items.find(item => item.id === selected.value))
 const coverage = computed(() => props.run?.acceptance_coverage || {})
@@ -34,6 +35,14 @@ watch(selected, key => {
   evidence.value = entry?.evidence_artifact_id ? { id: entry.evidence_artifact_id, sha256: entry.evidence_sha256 } : null
 })
 watch(() => props.run?.id, () => { selected.value = ''; error.value = ''; downloadError.value = '' })
+watch(() => [props.run?.sandbox_id, props.run?.sandbox_state], async ([sandboxId, state]) => {
+  appUrl.value = ''
+  if (!sandboxId || state !== 'RUNNING') return
+  try {
+    const list = await api.endpoints(props.projectId, { sandbox_id: sandboxId })
+    appUrl.value = (list || []).find(item => item.access?.url)?.access?.url || ''
+  } catch { appUrl.value = '' }
+}, { immediate: true })
 
 async function downloadEvidence(entry) {
   downloading.value = entry.item
@@ -76,7 +85,8 @@ async function submit(sign = false) {
 
 <template>
   <section aria-label="人工验收">
-    <div v-if="run" class="toolbar">
+    <div v-if="run" class="toolbar acceptance-toolbar">
+      <a v-if="appUrl" class="button primary" :href="appUrl" target="_blank" rel="noopener noreferrer">直接打开应用</a>
       <RouterLink v-if="run.sandbox_id && run.sandbox_state === 'RUNNING'" class="button" :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: run.sandbox_id }, query: { panel: 'preview' } }">打开沙箱预览</RouterLink>
       <span v-if="run.checklist" class="muted">清单 v{{ run.checklist.version }} · {{ coverage.completed_count || 0 }}/{{ coverage.required_count || 0 }} 项必测已有结论</span>
       <StatusBadge v-if="run.acceptance_signed_at" status="VERIFIED" label="已签验" />

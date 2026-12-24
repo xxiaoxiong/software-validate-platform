@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { ArrowRight, CircleAlert, Plus, RefreshCw } from '@lucide/vue'
+import { ArrowRight, CircleAlert, ExternalLink, Plus, RefreshCw } from '@lucide/vue'
 import { api } from '../api'
 import { formatTime } from '../app/presentation'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -143,6 +143,7 @@ onMounted(load)
           <header class="wb-column-head">
             <div><h2>{{ column.title }} <span class="count">{{ column.items.length }}</span></h2><p class="muted small">{{ column.hint }}</p></div>
           </header>
+          <div class="wb-column-body">
           <StatePanel v-if="!column.items.length" :title="column.key === 'needs_action' ? '当前没有待处理事项' : '暂无任务'" :detail="column.key === 'needs_action' ? '新建部署验证后，需要确认或修复的事项会出现在这里。' : ''" />
           <ul v-else class="wb-list">
             <li v-for="item in column.items" :key="item.id" class="wb-item">
@@ -160,10 +161,16 @@ onMounted(load)
               </div>
               <div class="wb-item-foot">
                 <time class="muted small" :datetime="item.updated_at">{{ formatTime(item.updated_at) }}</time>
-                <RouterLink class="button" :to="taskRoute(item)">{{ item.action?.label || '查看' }} <ArrowRight :size="14" aria-hidden="true" /></RouterLink>
+                <div class="wb-item-actions">
+                  <a v-if="item.app_url" class="button primary" :href="item.app_url" target="_blank" rel="noopener noreferrer">
+                    <ExternalLink :size="14" aria-hidden="true" />打开应用
+                  </a>
+                  <RouterLink class="button" :class="{ primary: !item.app_url }" :to="taskRoute(item)">{{ item.action?.label || '查看' }} <ArrowRight :size="14" aria-hidden="true" /></RouterLink>
+                </div>
               </div>
             </li>
           </ul>
+          </div>
         </section>
       </div>
       <p class="page-footnote muted small">工作台更新时间 <time :datetime="data.generated_at">{{ formatTime(data.generated_at) }}</time></p>
@@ -185,13 +192,15 @@ onMounted(load)
 .hero-card h2 { margin: 0 0 6px; font-size: 21px; color: var(--hero-text); }
 .hero-card .muted { color: var(--hero-muted); }
 .hero-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
-.replay-control { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
+.replay-control { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .replay-control select { min-width: 220px; max-width: 100%; background: #fff; color: var(--text); }
 .hero-card .button.primary { background: var(--hero-accent); color: #10233d; border-color: transparent; font-weight: 650; }
 .hero-card .button.primary:hover { background: #c4dcff; }
 .wb-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); margin-top: var(--space-4); align-items: start; }
-.wb-column { min-width: 0; }
-.wb-column-head { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line); }
+.wb-column { min-width: 0; overflow: hidden; }
+.wb-column-body { max-height: 680px; overflow-y: auto; overscroll-behavior: contain; }
+.wb-column-body > .state-panel { margin: var(--space-3); }
+.wb-column-head { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 1; }
 .wb-column-head h2 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
 .count { font-size: 12px; font-weight: 600; color: var(--brand-text); background: var(--brand-soft); border-radius: 999px; padding: 1px 8px; }
 .wb-list { list-style: none; margin: 0; padding: 0; }
@@ -203,7 +212,8 @@ onMounted(load)
 .wb-item-hint { margin: 0; color: var(--warn); font-size: 12px; overflow-wrap: anywhere; }
 .wb-progress { height: 6px; background: var(--panel-muted); border-radius: 999px; overflow: hidden; border: 1px solid var(--line); }
 .wb-progress span { display: block; height: 100%; background: var(--brand); }
-.wb-item-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wb-item-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px 12px; flex-wrap: wrap; padding-top: 4px; }
+.wb-item-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .small { font-size: 12px; }
 @media (max-width: 1100px) { .wb-columns { grid-template-columns: 1fr; } }
 </style>

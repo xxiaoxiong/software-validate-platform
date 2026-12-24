@@ -391,6 +391,6 @@ onBeforeUnmount(() => listRequest?.abort())
 .archive-detail :deep(table) { min-width: 35rem; }
 .archive-detail :deep(th[scope="row"]) { min-width: 8rem; }
 .archive-detail :deep(.status-badge) { white-space: nowrap; }
-.archive-detail :deep(td) { overflow-wrap: anywhere; }
+.archive-detail :deep(td) { overflow-wrap: break-word; }
 .archive-detail code { font-size: .8rem; }
 </style>

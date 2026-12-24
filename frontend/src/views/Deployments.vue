@@ -13,13 +13,14 @@ import DeploymentChecks from '../components/domain/DeploymentChecks.vue'
 import DeploymentDrift from '../components/domain/DeploymentDrift.vue'
 import DataTable from '../components/ui/DataTable.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
+import ApplicationAccessPanel from '../components/domain/ApplicationAccessPanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 
 const props = defineProps({ projectId: Number, user: Object, projectRole: String })
 const route = useRoute()
 const router = useRouter()
 const tabs = [
-  ['steps', '步骤与日志'], ['checks', '自动检查'], ['drift', '环境漂移'], ['acceptance', '人工验收'], ['events', '执行事件'],
+  ['steps', '步骤与日志'], ['access', '应用访问'], ['checks', '自动检查'], ['drift', '环境漂移'], ['acceptance', '人工验收'], ['events', '执行事件'],
 ]
 const states = { CREATED: '已创建', QUEUED: '等待执行', RUNNING: '运行中', SUCCEEDED: '执行成功',
   FAILED: '失败', CHECKS_FAILED: '检查失败', CANCELLED: '已取消', UNKNOWN: '未知' }
@@ -305,9 +306,12 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
         <StatusBadge :status="detail.state" />
         <StatusBadge v-if="detail.result?.diagnostic_mode" status="DIAGNOSTIC" />
         <span v-if="detail.started_at" class="muted">开始 <time :datetime="detail.started_at">{{ formatTime(detail.started_at) }}</time></span>
-        <RouterLink v-if="detail.validation_task_id" :to="{ name: 'validation-task', params: { projectId, taskId: detail.validation_task_id }, query: { attempt: detail.validation_attempt_id } }">验证任务 #{{ detail.validation_task_id }}</RouterLink>
-        <RouterLink :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: detail.sandbox_id } }">沙箱 #{{ detail.sandbox_id }}</RouterLink>
+        <RouterLink v-if="detail.validation_task_id" :to="{ name: 'validation-workspace', params: { projectId, taskId: detail.validation_task_id } }">验证工作区 #{{ detail.validation_task_id }}</RouterLink>
+        <RouterLink :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: detail.sandbox_id }, query: { panel: 'preview' } }">沙箱 #{{ detail.sandbox_id }}</RouterLink>
       </div>
+      <ApplicationAccessPanel v-if="detail.sandbox_id && selectedTab !== 'access'" :project-id="projectId"
+        :sandbox-id="detail.sandbox_id" :sandbox-state="detail.sandbox_state || ''" :can-manage="canOperate"
+        compact :auto-discover="false" @show-all="router.replace({ query: { ...route.query, tab: 'access' } })" />
       <nav class="toolbar deployment-tabs" aria-label="部署工作区">
         <RouterLink v-for="[id, label] in tabs" :key="id" v-slot="{ href, navigate }" custom
           :to="{ query: { ...route.query, tab: id !== 'steps' ? id : undefined } }">
@@ -316,6 +320,8 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
       </nav>
       <section class="surface deployment-panel" :aria-label="tabs.find(([id]) => id === selectedTab)?.[1]">
         <DeploymentSteps v-if="selectedTab === 'steps'" :project-id="projectId" :run="detail" :can-inspect-recovery="canOperate" />
+        <ApplicationAccessPanel v-else-if="selectedTab === 'access'" :project-id="projectId"
+          :sandbox-id="detail.sandbox_id" :sandbox-state="detail.sandbox_state || ''" :can-manage="canOperate" />
         <template v-else-if="selectedTab === 'checks'">
           <div class="toolbar">
             <button v-if="canOperate" type="button" :disabled="!!busy || !!checkDisabledReason" @click="rerun">重新执行检查</button>
@@ -341,10 +347,12 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
 </template>
 
 <style scoped>
-.deployment-detail { display: grid; gap: var(--space-3); min-width: 0; }
-.deployment-tabs { padding: 0; }
-.deployment-tabs [aria-current='page'] { background: var(--brand-soft); color: var(--brand-text); border-color: var(--control-line); }
-.deployment-panel { padding: var(--space-4); }
+.deployment-detail { display: grid; gap: var(--space-4); min-width: 0; }
+.deployment-detail > .app-access { margin-bottom: 0; }
+.deployment-tabs { padding: 0; gap: 4px; border-bottom: 1px solid var(--line); background: transparent; border-top: 0; border-inline: 0; border-radius: 0; margin-bottom: calc(-1 * var(--space-4)); }
+.deployment-tabs a.button { border: 0; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; background: transparent; min-height: 40px; }
+.deployment-tabs [aria-current='page'] { background: transparent; color: var(--brand-text); border-bottom-color: var(--brand); font-weight: 650; }
+.deployment-panel { padding: var(--space-5); margin-bottom: 0; }
 .deployment-search input { width: 8rem; }
 .deployment-list :deep(table) { min-width: 42rem; }
 .deployment-list :deep(.status-badge) { white-space: nowrap; }

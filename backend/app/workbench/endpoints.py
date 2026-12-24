@@ -25,7 +25,7 @@ from app.models import (
     utcnow,
 )
 from app.sandbox.guest import GuestConnector
-from app.security import new_token, token_hash
+from app.security import new_token, open_secret, seal_secret, token_hash
 from app.workbench.planning import DENIED_ENDPOINT_PORTS
 
 SSH_LISTEN_RE = re.compile(r"(?:0\.0\.0\.0|\*|\[::\]|127\.0\.0\.1|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|\[[0-9a-f:]+\]):(\d+)")
@@ -80,13 +80,19 @@ def create_endpoint(
         sandbox = session.get(Sandbox, sandbox_id)
         if sandbox is None or sandbox.project_id != project_id:
             raise ApiError("NOT_FOUND", "沙箱不存在", status_code=404)
-    existing = session.scalar(select(ApplicationEndpoint).where(
+    conditions = [
         ApplicationEndpoint.project_id == project_id,
-        ApplicationEndpoint.attempt_id == (attempt.id if attempt else None),
-        ApplicationEndpoint.sandbox_id == sandbox_id,
         ApplicationEndpoint.port == port,
         ApplicationEndpoint.path == path,
-    ))
+    ]
+    if sandbox_id is not None:
+        conditions.append(ApplicationEndpoint.sandbox_id == sandbox_id)
+    else:
+        conditions.append(ApplicationEndpoint.attempt_id == (attempt.id if attempt else None))
+        conditions.append(ApplicationEndpoint.sandbox_id.is_(None))
+    existing = session.scalars(
+        select(ApplicationEndpoint).where(*conditions).order_by(ApplicationEndpoint.id).limit(1)
+    ).first()
     if existing is not None:
         return existing
     endpoint = ApplicationEndpoint(
@@ -116,10 +122,84 @@ def _origin_public_url(label: str, endpoint: ApplicationEndpoint, settings) -> t
     return f"{scheme}://{netloc}{prefix}{path}", netloc
 
 
+def _plain_token(preview: PreviewSession | None) -> str:
+    if preview is None or not preview.token_sealed:
+        return ""
+    try:
+        token = open_secret(preview.token_sealed)
+    except Exception:
+        return ""
+    return token if token_hash(token) == preview.token_hash else ""
+
+
+def build_preview_url(preview: PreviewSession, *, path: str = "/", settings=None) -> str:
+    token = _plain_token(preview)
+    if not token:
+        return ""
+    settings = settings or get_settings()
+    clean_path = (path or "/").strip() or "/"
+    if not clean_path.startswith("/"):
+        clean_path = "/" + clean_path
+    if preview.access_mode == "origin":
+        base = settings.app_access_public_base.strip()
+        parsed = urlsplit(base) if base else None
+        scheme = (parsed.scheme if parsed and parsed.scheme else "http")
+        prefix = parsed.path.rstrip("/") if parsed else ""
+        domain = settings.app_access_domain.strip().strip(".")
+        if preview.app_host:
+            netloc = preview.app_host
+        else:
+            host = f"{token}.{domain}"
+            port = parsed.port if parsed else None
+            netloc = host if port in (None, 80 if scheme == "http" else 443) else f"{host}:{port or 8090}"
+            if parsed is None:
+                netloc = f"{host}:8090"
+        return f"{scheme}://{netloc}{prefix}{clean_path}"
+    return f"{settings.preview_public_base.rstrip('/')}/p/{token}{clean_path}"
+
+
+def endpoint_with_access(session: Session, endpoint: ApplicationEndpoint) -> dict[str, Any]:
+    data = endpoint_to_dict(endpoint)
+    settings = get_settings()
+    now = utcnow()
+    previews = list(session.scalars(select(PreviewSession).where(
+        PreviewSession.endpoint_id == endpoint.id,
+        PreviewSession.state == "ACTIVE",
+    ).order_by(PreviewSession.created_at.desc())).all())
+    active_sessions = []
+    current = None
+    for p in previews:
+        expired = p.expires_at is not None and p.expires_at <= now
+        url = "" if expired else build_preview_url(p, path=endpoint.path, settings=settings)
+        active_sessions.append({
+            "id": p.id, "mode": p.access_mode, "url": url or None,
+            "expires_at": p.expires_at.isoformat() if p.expires_at else None,
+        })
+        if url and current is None:
+            current = active_sessions[-1]
+    data["access"] = {
+        "configured_mode": "origin" if settings.app_access_domain.strip() else "path",
+        "url": current["url"] if current else None,
+        "mode": current["mode"] if current else None,
+        "expires_at": current["expires_at"] if current else None,
+        "preview_id": current["id"] if current else None,
+        "active_sessions": active_sessions,
+    }
+    if current:
+        data["access_state"] = "active"
+    elif endpoint.access_state == "active":
+        data["access_state"] = "expired"
+    return data
+
+
 def issue_access(
     session: Session, endpoint: ApplicationEndpoint, user: User, *, ttl_seconds: int | None = None,
 ) -> dict[str, Any]:
-    """为端点签发短时授权访问地址。每次调用生成新凭据，不把秘密长期保存在浏览器或数据库明文。"""
+    """签发或复用端点的固定授权访问地址。
+
+    同一应用入口复用同一访问凭据与中继端口，重复打开/复制/刷新不改变 URL；
+    仅在首次签发、显式撤销后重新开启或过期后重新开启时生成新凭据。
+    """
     sandbox = session.get(Sandbox, endpoint.sandbox_id) if endpoint.sandbox_id else None
     if sandbox is None or sandbox.project_id != endpoint.project_id:
         if endpoint.attempt_id:
@@ -129,82 +209,105 @@ def issue_access(
         raise ApiError("NO_SANDBOX", "应用入口尚未绑定验证环境", status_code=409)
     if sandbox.state != "RUNNING":
         raise ApiError("SANDBOX_NOT_RUNNING", "验证环境未运行，无法打开应用", status_code=409)
+    endpoint = session.get(ApplicationEndpoint, endpoint.id, with_for_update=True, populate_existing=True)
     settings = get_settings()
     from app.sandbox.service import allocate_preview_relay_port, finish_preview_relay
 
+    now = utcnow()
     ttl = ttl_seconds or settings.app_access_ttl_seconds
-    expires_at = utcnow() + dt.timedelta(seconds=ttl)
-    mode = "origin" if settings.app_access_domain.strip() else "path"
-    # 同一端点复用同一 relay（避免每次打开都新增宿主端口）；只轮换访问凭据，旧链接立即失效。
-    active = list(session.scalars(select(PreviewSession).where(
-        PreviewSession.endpoint_id == endpoint.id, PreviewSession.sandbox_id == sandbox.id,
-        PreviewSession.state == "ACTIVE", PreviewSession.relay_port > 0).order_by(PreviewSession.created_at.desc())))
-    preview = active[0] if active else None
-    for stale in active[1:]:
-        stale.state = "REVOKING"
-        stale.revoked_at = utcnow()
-        try:
-            finish_preview_relay(session, stale)
-        except ApiError:
-            pass
-    if preview is None:
-        relay_port = allocate_preview_relay_port(session)
-        node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
-        if node is None:
-            raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
-        from app.sandbox.agent_client import HostAgentClient
-
-        HostAgentClient(node).add_relays(sandbox.domain_name, [{"guest_port": endpoint.port, "host_port": relay_port}])
-        preview = PreviewSession(
-            project_id=endpoint.project_id, sandbox_id=sandbox.id, port=endpoint.port, relay_port=relay_port,
-            scheme=endpoint.protocol, state="ACTIVE", allow_websocket=True, access_mode=mode, endpoint_id=endpoint.id,
-            created_by=user.id, expires_at=expires_at,
-        )
-        session.add(preview)
+    if ttl_seconds is not None:
+        expires_at = now + dt.timedelta(seconds=ttl_seconds)
+    elif sandbox.expires_at is not None and sandbox.expires_at > now + dt.timedelta(seconds=60):
+        expires_at = sandbox.expires_at
     else:
-        preview.port = endpoint.port
-        preview.scheme = endpoint.protocol
-        preview.access_mode = mode
-        preview.state = "ACTIVE"
-        preview.revoked_at = None
-        preview.expires_at = expires_at
-        preview.created_by = user.id
+        expires_at = now + dt.timedelta(seconds=ttl)
+    mode = "origin" if settings.app_access_domain.strip() else "path"
+
+    rows = list(session.scalars(select(PreviewSession).where(
+        PreviewSession.endpoint_id == endpoint.id,
+        PreviewSession.sandbox_id == sandbox.id,
+    ).order_by(PreviewSession.created_at.desc(), PreviewSession.id).with_for_update()).all())
+    active = [row for row in rows if row.state == "ACTIVE"]
+    reusable = next((row for row in active if row.access_mode == mode and _plain_token(row)
+                     and (row.expires_at is None or row.expires_at > now)), None)
+    preview = (reusable or (active[0] if active else None)
+               or next((row for row in rows if row.state in {"REVOKED", "EXPIRED"}), None))
+    reused = reusable is not None
+    plain = _plain_token(reusable) if reused else ""
+    if not plain:
+        plain = secrets.token_hex(16) if mode == "origin" else new_token(24)
+
+    node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
+    if node is None:
+        raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
+    from app.sandbox.agent_client import HostAgentClient
+
+    relay_port = preview.relay_port if preview is not None and preview.relay_port else allocate_preview_relay_port(session)
+    HostAgentClient(node).add_relays(sandbox.domain_name, [{"guest_port": endpoint.port, "host_port": relay_port}])
+
     if mode == "origin":
-        label = secrets.token_hex(16)
-        preview.token_hash = token_hash(label)
-        url, app_host = _origin_public_url(label, endpoint, settings)
-        preview.app_host = app_host
+        _, app_host = _origin_public_url(plain, endpoint, settings)
         warnings = []
         control_host = urlsplit(settings.preview_public_base or "").hostname or ""
         if control_host and settings.app_access_domain.strip().endswith(control_host):
             warnings.append("应用访问域与控制面共享可注册域，存在 Cookie Domain 扩大风险；请为应用访问配置独立域")
     else:
-        token = new_token(24)
-        preview.token_hash = token_hash(token)
-        preview.app_host = ""
-        base = settings.preview_public_base.rstrip("/")
-        path = endpoint.path if endpoint.path.startswith("/") else "/" + endpoint.path
-        url = f"{base}/p/{token}{path}"
         app_host = ""
         warnings = ["当前未配置独立应用访问域，使用路径预览：Cookie 登录、绝对路径资源、固定域名跳转可能不可用"]
+
+    if preview is None:
+        preview = PreviewSession(project_id=endpoint.project_id, sandbox_id=sandbox.id)
+        session.add(preview)
+    preview.port = endpoint.port
+    preview.relay_port = relay_port
+    preview.scheme = endpoint.protocol
+    preview.state = "ACTIVE"
+    preview.allow_websocket = True
+    preview.access_mode = mode
+    preview.endpoint_id = endpoint.id
+    preview.token_hash = token_hash(plain)
+    preview.token_sealed = seal_secret(plain)
+    preview.app_host = app_host
+    preview.expires_at = expires_at
+    preview.revoked_at = None
+    preview.created_by = user.id
     session.flush()
+
+    for stale in rows:
+        if stale.id == preview.id:
+            continue
+        if stale.state in {"ACTIVE", "REVOKING"}:
+            stale.state = "REVOKING"
+            stale.revoked_at = now
+            try:
+                finish_preview_relay(session, stale)
+            except ApiError:
+                pass
+        else:
+            stale.token_sealed = ""
+
+    url = build_preview_url(preview, path=endpoint.path, settings=settings)
     endpoint.access_state = "active"
     record_audit(session, action="endpoint.access_issue", user=user, project_id=endpoint.project_id,
                  object_type="application_endpoint", object_id=endpoint.id,
-                 detail={"mode": mode, "preview_id": preview.id, "port": endpoint.port, "expires_at": expires_at.isoformat()})
+                 detail={"mode": mode, "preview_id": preview.id, "port": endpoint.port,
+                         "expires_at": expires_at.isoformat(), "reused": reused})
     session.commit()
     return {
         "endpoint_id": endpoint.id, "preview_id": preview.id, "url": url, "mode": mode,
         "expires_at": expires_at.isoformat(), "port": endpoint.port, "path": endpoint.path,
-        "app_host": app_host, "warnings": warnings,
+        "app_host": app_host, "warnings": warnings, "reused": reused,
         "isolation": {"independent_origin": mode == "origin", "platform_credentials_forwarded": False,
                       "cookie_passthrough": mode == "origin"},
     }
 
 
 def revoke_endpoint_access(session: Session, endpoint: ApplicationEndpoint, user: User) -> int:
-    previews = session.scalars(select(PreviewSession).where(
-        PreviewSession.endpoint_id == endpoint.id, PreviewSession.state.in_(("ACTIVE", "REVOKING")))).all()
+    all_previews = list(session.scalars(select(PreviewSession).where(
+        PreviewSession.endpoint_id == endpoint.id)).all())
+    for item in all_previews:
+        item.token_sealed = ""
+    previews = [item for item in all_previews if item.state in {"ACTIVE", "REVOKING"}]
     from app.sandbox.service import finish_preview_relay
 
     revoked = 0

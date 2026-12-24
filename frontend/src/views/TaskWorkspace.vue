@@ -1,8 +1,8 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
-  ArrowLeft, CircleAlert, CircleCheck, CircleDashed, Copy, Eye, FileText, FolderOpen, Play, Plus, RefreshCw, Trash2, Upload,
+  ArrowLeft, CircleAlert, CircleCheck, CircleDashed, Eye, ExternalLink, FileText, FolderOpen, Play, RefreshCw, Trash2, Upload,
 } from '@lucide/vue'
 import { api, downloadReport, openGuestDownload } from '../api'
 import { formatTime } from '../app/presentation'
@@ -10,6 +10,7 @@ import PageHeader from '../components/ui/PageHeader.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import AcceptancePanel from '../components/domain/AcceptancePanel.vue'
+import ApplicationAccessPanel from '../components/domain/ApplicationAccessPanel.vue'
 import DeploymentChecks from '../components/domain/DeploymentChecks.vue'
 import DeploymentDrift from '../components/domain/DeploymentDrift.vue'
 import DeploymentSteps from '../components/domain/DeploymentSteps.vue'
@@ -18,19 +19,22 @@ import JobActivity from '../components/domain/JobActivity.vue'
 
 const props = defineProps({ projectId: Number, user: Object, projectRole: String })
 const route = useRoute()
+const router = useRouter()
 const taskId = Number(route.params.taskId)
 const ws = ref(null)
 const loading = ref(true)
 const error = ref('')
-const tab = ref('overview')
+const tabKeys = new Set(['overview', 'logs', 'terminal', 'files', 'access', 'acceptance', 'evidence'])
+const tab = computed({
+  get: () => (tabKeys.has(route.query.tab) ? route.query.tab : 'overview'),
+  set: value => router.replace({ query: { ...route.query, tab: value === 'overview' ? undefined : value } }),
+})
 const actionBusy = ref('')
 const actionError = ref('')
 const actionNotice = ref('')
 const jobDetail = ref(null)
 const extraJobId = ref(null)
 const bundleInfo = ref(null)
-const accessInfo = ref({})
-const openLayers = ref({})
 let pollTimer = null
 let disposed = false
 let syncingManual = false
@@ -56,6 +60,11 @@ const sandboxRunning = computed(() => sandbox.value?.state === 'RUNNING')
 const stages = computed(() => ws.value?.stages || [])
 const stageMap = computed(() => Object.fromEntries(stages.value.map(row => [row.stage, row])))
 const endpoints = computed(() => ws.value?.endpoints || [])
+const primaryAccessUrl = computed(() => {
+  if (!sandboxRunning.value) return ''
+  const ready = endpoints.value.filter(ep => ep.access?.url)
+  return (ready.find(ep => ep.probe_status === 'REACHABLE') || ready[0])?.access?.url || ''
+})
 const manual = computed(() => ws.value?.manual_session || null)
 const reports = computed(() => ws.value?.reports || [])
 const manualWaiting = computed(() => stageMap.value.deploy?.state === 'WAITING_MANUAL' || Boolean(manual.value))
@@ -158,8 +167,11 @@ const focus = computed(() => {
     const reject = endpoints.value.filter(ep => ep.probe_status !== 'REACHABLE')
     if (run.acceptance_signed_at) return { tone: 'done', title: '业务验收已签验', detail: '可在「证据与报告」生成并下载正式报告。', action: 'report' }
     return {
-      tone: 'good', title: reject.length ? `部署已完成，${reject.length} 个应用入口待处理` : '应用已通过就绪探测（不是最终通过）',
-      detail: reject.length ? '应用入口未完全就绪，请到「应用访问」查看分层探测结论与下一步。' : '可直接打开应用完成业务验收；最终结论仍以必测签验为准。', action: 'acceptance',
+      tone: 'good', title: reject.length ? `部署已完成，${reject.length} 个应用入口待处理` : '应用已就绪，可直接访问',
+      detail: primaryAccessUrl.value
+        ? '应用固定访问地址已生成，可直接打开或复制保存；完成业务验证后再进行验收签核。'
+        : '可在右侧开启固定应用访问地址，或进入「应用访问」查看分层探测结论。',
+      action: 'app-access',
     }
   }
   if (sb && sb.state === 'RUNNING' && ['VERIFIED', 'DEGRADED'].includes(sb.repro_status)) {
@@ -305,125 +317,15 @@ async function downloadReportFile(row) {
 }
 
 // --- 应用访问 --------------------------------------------------------------
-const accessBusy = ref('')
-const suggested = ref([])
-const endpointForm = ref({ name: '', port: 8080, protocol: 'http', path: '/' })
-const showAddEndpoint = ref(false)
-
-async function openAccess(endpoint) {
-  if (accessBusy.value) return
-  accessBusy.value = 'open-' + endpoint.id
-  actionError.value = ''
-  let win = null
-  try { win = window.open('about:blank', '_blank') } catch { win = null }
-  try {
-    const data = await api.endpointAccess(props.projectId, endpoint.id, {})
-    accessInfo.value = { ...accessInfo.value, [endpoint.id]: data }
-    if (win) { win.opener = null; win.location.href = data.url }
-    actionNotice.value = `已为「${endpoint.name}」签发${data.mode === 'origin' ? '独立站点域' : '路径预览'}访问地址，有效至 ${formatTime(data.expires_at)}。`
-    await refreshWorkspace({ silent: true })
-  } catch (failure) {
-    if (win) win.close()
-    actionError.value = failure.message
-  } finally {
-    accessBusy.value = ''
-  }
-}
-
-async function copyAccess(endpoint) {
-  if (accessBusy.value) return
-  accessBusy.value = 'copy-' + endpoint.id
+async function copyPrimaryAccess() {
+  if (!primaryAccessUrl.value) return
   actionError.value = ''
   try {
-    const data = await api.endpointAccess(props.projectId, endpoint.id, {})
-    accessInfo.value = { ...accessInfo.value, [endpoint.id]: data }
-    await navigator.clipboard.writeText(data.url)
-    actionNotice.value = `已复制访问地址（有效至 ${formatTime(data.expires_at)}）；刷新后需要重新签发。`
-    await refreshWorkspace({ silent: true })
-  } catch (failure) {
-    actionError.value = failure.message
-  } finally {
-    accessBusy.value = ''
-  }
-}
-
-async function probe(endpoint) {
-  if (accessBusy.value) return
-  accessBusy.value = 'probe-' + endpoint.id
-  actionError.value = ''
-  try {
-    await api.probeEndpoint(props.projectId, endpoint.id)
-    actionNotice.value = `已重新探测「${endpoint.name}」。`
-    await refreshWorkspace({ silent: true })
-  } catch (failure) {
-    actionError.value = failure.message
-  } finally {
-    accessBusy.value = ''
-  }
-}
-
-async function revokeAccess(endpoint) {
-  if (accessBusy.value) return
-  accessBusy.value = 'revoke-' + endpoint.id
-  actionError.value = ''
-  try {
-    const result = await api.revokeEndpointAccess(props.projectId, endpoint.id)
-    const next = { ...accessInfo.value }
-    delete next[endpoint.id]
-    accessInfo.value = next
-    actionNotice.value = `已撤销「${endpoint.name}」的 ${result.revoked} 个访问会话。`
-    await refreshWorkspace({ silent: true })
-  } catch (failure) {
-    actionError.value = failure.message
-  } finally {
-    accessBusy.value = ''
-  }
-}
-
-async function discoverPorts() {
-  if (!attempt.value || actionBusy.value) return
-  actionBusy.value = 'suggest'
-  actionError.value = ''
-  try {
-    const result = await api.suggestEndpoints(props.projectId, { attempt_id: attempt.value.id })
-    suggested.value = result.candidates || []
-    if (!suggested.value.length) actionNotice.value = '未发现新的业务监听端口；确认应用已启动并监听非管理端口。'
-  } catch (failure) {
-    actionError.value = failure.message
-  } finally {
-    actionBusy.value = ''
-  }
-}
-
-async function adoptSuggested(row) {
-  if (!attempt.value) return
-  actionError.value = ''
-  try {
-    await api.declareEndpoint(props.projectId, {
-      attempt_id: attempt.value.id, name: row.name || `端口 ${row.port}`, port: row.port, protocol: 'http', path: '/',
-    })
-    suggested.value = suggested.value.filter(item => item.port !== row.port)
-    actionNotice.value = `已声明应用入口：${row.name}（端口 ${row.port}）。`
-    await refreshWorkspace({ silent: true })
-  } catch (failure) {
-    actionError.value = failure.message
-  }
-}
-
-async function declareEndpoint() {
-  if (!attempt.value) return
-  actionError.value = ''
-  try {
-    await api.declareEndpoint(props.projectId, {
-      attempt_id: attempt.value.id, name: endpointForm.value.name || `应用 ${endpointForm.value.port}`,
-      port: Number(endpointForm.value.port), protocol: endpointForm.value.protocol, path: endpointForm.value.path || '/',
-    })
-    showAddEndpoint.value = false
-    endpointForm.value = { name: '', port: 8080, protocol: 'http', path: '/' }
-    actionNotice.value = '已声明应用入口，可重新探测并打开。'
-    await refreshWorkspace({ silent: true })
-  } catch (failure) {
-    actionError.value = failure.message
+    await navigator.clipboard.writeText(primaryAccessUrl.value)
+    actionNotice.value = '应用固定访问地址已复制。'
+  } catch {
+    shouldSwitchTab('access')
+    actionNotice.value = '已打开应用访问页，可手动选中地址复制。'
   }
 }
 
@@ -656,6 +558,17 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(pollTimer) })
           </button>
           <button v-if="focus.action === 'manual'" type="button" class="primary" @click="shouldSwitchTab('acceptance')">打开手工安装面板</button>
           <button v-if="focus.action === 'checks' && canAccept" type="button" class="primary" :disabled="actionBusy === 'checks'" @click="rerunChecks">重新执行检查（不重装）</button>
+          <template v-if="focus.action === 'app-access'">
+            <a v-if="primaryAccessUrl" class="button primary" :href="primaryAccessUrl" target="_blank" rel="noopener noreferrer">
+              <ExternalLink :size="15" />打开应用
+            </a>
+            <button v-else type="button" class="primary" :disabled="!sandboxRunning" @click="shouldSwitchTab('access')">开启应用访问</button>
+            <button v-if="primaryAccessUrl" type="button" @click="copyPrimaryAccess">复制地址</button>
+            <button type="button" class="primary-soft" @click="shouldSwitchTab('acceptance')">开始业务验收</button>
+          </template>
+          <a v-else-if="primaryAccessUrl && ['report', 'manual', 'acceptance'].includes(focus.action)" class="button" :href="primaryAccessUrl" target="_blank" rel="noopener noreferrer">
+            <ExternalLink :size="14" />打开应用
+          </a>
           <button v-if="focus.action === 'acceptance'" type="button" class="primary" @click="shouldSwitchTab('acceptance')">开始业务验收</button>
           <button v-if="focus.action === 'report' && canAccept" type="button" class="primary" :disabled="actionBusy === 'report'" @click="generateReport">生成报告</button>
           <span v-if="(focus.action === 'resume' || focus.action === 'checks' || focus.action === 'report') && !isEngineer && !canAccept" class="muted small">当前角色仅可查看。</span>
@@ -671,6 +584,9 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(pollTimer) })
 
       <!-- 概览 -->
       <section v-if="tab === 'overview'" id="ws-panel-overview" class="surface ws-panel" role="tabpanel">
+        <ApplicationAccessPanel v-if="endpoints.length || sandboxRunning" :project-id="projectId"
+          :sandbox-id="sandbox?.id || null" :sandbox-state="sandbox?.state || ''" :attempt-id="attempt?.id || null"
+          :can-manage="canAccept" compact @show-all="shouldSwitchTab('access')" />
         <div class="overview-grid">
           <article class="info-card">
             <h3>本次验证绑定</h3>
@@ -802,85 +718,12 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(pollTimer) })
       </section>
 
       <!-- 应用访问 -->
-      <section v-if="tab === 'access'" id="ws-panel-access" class="ws-panel" role="tabpanel">
-        <div class="surface ws-panel">
-          <header class="panel-head">
-            <div>
-              <h3>应用入口与访问</h3>
-              <p class="muted small">入口来自你在方案中的声明、Compose 端口推荐或 Guest 真实监听发现；推荐不会自动暴露。</p>
-            </div>
-            <div class="row">
-              <button type="button" :disabled="!sandboxRunning || actionBusy === 'suggest'" @click="discoverPorts">发现监听端口</button>
-              <button type="button" :disabled="!attempt" @click="showAddEndpoint = !showAddEndpoint"><Plus :size="14" />声明入口</button>
-            </div>
-          </header>
-          <p v-if="!sandboxRunning" class="muted small">验证环境尚未运行；创建完成并部署后此处显示应用入口探测结论。</p>
-          <div v-else-if="deployment?.state === 'SUCCEEDED'" class="ready-line">
-            <CircleCheck :size="16" aria-hidden="true" />应用已通过就绪探测（不是最终通过）；点击「打开应用」即可在浏览器访问。
-          </div>
-          <div v-if="showAddEndpoint" class="endpoint-form surface">
-            <div><label for="ep-name">入口名称</label><input id="ep-name" v-model.trim="endpointForm.name" maxlength="80" placeholder="例如：前端页面" /></div>
-            <div><label for="ep-port">Guest 端口</label><input id="ep-port" v-model.number="endpointForm.port" type="number" min="1" max="65535" /></div>
-            <div><label for="ep-proto">协议</label><select id="ep-proto" v-model="endpointForm.protocol"><option value="http">http</option><option value="https">https</option></select></div>
-            <div><label for="ep-path">路径</label><input id="ep-path" v-model.trim="endpointForm.path" maxlength="256" placeholder="/" /></div>
-            <button type="button" class="primary" @click="declareEndpoint">保存入口</button>
-          </div>
-
-          <div v-if="endpoints.length" class="endpoint-cards">
-            <article v-for="ep in endpoints" :key="ep.id" class="endpoint-card">
-              <div class="endpoint-head">
-                <div><strong>{{ ep.name }}</strong><span class="muted small"> · Guest 127.0.0.1:{{ ep.port }}{{ ep.path }}</span></div>
-                <span class="probe" :data-tone="(PROBE_LABELS[ep.probe_status] || PROBE_LABELS.UNKNOWN)[0]">
-                  {{ (PROBE_LABELS[ep.probe_status] || PROBE_LABELS.UNKNOWN)[1] }}
-                </span>
-              </div>
-              <p v-if="ep.probe_detail?.next_step" class="muted small">下一步：{{ ep.probe_detail.next_step }}</p>
-              <p class="muted small">来源：{{ { declared: '用户声明', compose: 'Compose 端口推荐', discovered: 'Guest 监听发现' }[ep.source] || ep.source }} · 访问状态：{{ { pending: '未授权暴露', active: '已授权', revoked: '已撤销' }[ep.access_state] || ep.access_state }}</p>
-              <div class="endpoint-actions">
-                <button type="button" class="primary" :disabled="Boolean(accessBusy) || !sandboxRunning" @click="openAccess(ep)">
-                  {{ accessBusy === 'open-' + ep.id ? '正在签发…' : '打开应用' }}
-                </button>
-                <button type="button" :disabled="Boolean(accessBusy) || !sandboxRunning" @click="copyAccess(ep)"><Copy :size="14" />复制地址</button>
-                <button type="button" :disabled="Boolean(accessBusy) || !sandboxRunning" @click="probe(ep)"><RefreshCw :size="14" />重新探测</button>
-                <button type="button" :disabled="Boolean(accessBusy)" @click="revokeAccess(ep)">撤销访问</button>
-                <button type="button" class="link-button" @click="openLayers = { ...openLayers, [ep.id]: !openLayers[ep.id] }">{{ openLayers[ep.id] ? '收起详情' : '探测详情' }}</button>
-              </div>
-              <div v-if="accessInfo[ep.id]" class="access-result">
-                已签发{{ accessInfo[ep.id].mode === 'origin' ? '独立站点域' : '路径预览' }}访问地址，有效至 {{ formatTime(accessInfo[ep.id].expires_at) }}。
-                <ul v-if="accessInfo[ep.id].warnings?.length" class="plain-list"><li v-for="(warn, i) in accessInfo[ep.id].warnings" :key="i" class="warn-text">{{ warn }}</li></ul>
-              </div>
-              <div v-if="openLayers[ep.id]" class="probe-layers">
-                <table class="nv-table">
-                  <thead><tr><th>分层</th><th>结论</th><th>说明</th></tr></thead>
-                  <tbody>
-                    <tr v-for="layer in (ep.probe_detail?.layers || [])" :key="layer.layer">
-                      <td>{{ { sandbox: '验证环境', ssh: 'SSH 通道', guest_listen: 'Guest 监听', guest_http: 'Guest HTTP', relay: '中继端口', gateway: '网关/浏览器' }[layer.layer] || layer.layer }}</td>
-                      <td>{{ layer.status }}</td><td class="muted">{{ layer.detail }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-                <p v-if="ep.probe_detail?.checked_at" class="muted small">探测时间 {{ formatTime(ep.probe_detail.checked_at) }} · 耗时 {{ ep.probe_detail.duration_ms }} ms</p>
-              </div>
-            </article>
-          </div>
-          <StatePanel v-else title="尚未声明应用入口" detail="可在上方声明业务端口，或部署后点击「发现监听端口」从 Guest 实际监听中选择。">
-            <button v-if="attempt" type="button" @click="showAddEndpoint = true">声明入口</button>
-          </StatePanel>
-
-          <div v-if="suggested.length" class="suggest-list">
-            <h4>Guest 真实监听到的候选入口（选择后声明，不自动暴露）</h4>
-            <div v-for="row in suggested" :key="row.port" class="suggest-row">
-              <span>端口 {{ row.port }} <span class="muted small">{{ row.process || row.address }}</span></span>
-              <button type="button" @click="adoptSuggested(row)">设为应用入口</button>
-            </div>
-          </div>
-
-          <p class="muted small access-note">
-            <template v-if="ws.access_mode === 'path'">当前未配置独立应用访问域：使用路径预览作为轻量诊断，Cookie 登录、根路径绝对资源与固定回调可能不可用（详见支持矩阵）。</template>
-            <template v-else>独立站点域访问：每个应用入口使用独立 origin；网关凭据与应用 Cookie 分离，平台凭据不会透传到应用。</template>
-            从第二台授权电脑访问时，请由管理员配置浏览器可达的应用访问域与端口/DNS（见部署指南）。
-          </p>
-        </div>
+      <section v-if="tab === 'access'" id="ws-panel-access" class="surface ws-panel" role="tabpanel">
+        <ApplicationAccessPanel :project-id="projectId" :sandbox-id="sandbox?.id || null" :sandbox-state="sandbox?.state || ''"
+          :attempt-id="attempt?.id || null" :can-manage="canAccept" title="应用入口与访问"
+          description="部署完成后自动为可达入口准备固定访问地址；也可发现 Guest 其他监听端口添加多个应用服务。"
+          @updated="refreshWorkspace({ silent: true })" />
+        <p class="muted small access-note">从第二台授权电脑访问时，请确保该电脑浏览器能解析应用访问域并连通网关端口（见部署指南）。</p>
       </section>
 
       <!-- 验收 -->
@@ -947,6 +790,9 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(pollTimer) })
         </div>
 
         <div v-if="deployment" class="surface ws-panel">
+          <ApplicationAccessPanel v-if="sandboxRunning" :project-id="projectId" :sandbox-id="sandbox?.id || null"
+            :sandbox-state="sandbox?.state || ''" :attempt-id="attempt?.id || null" :can-manage="canAccept"
+            compact :auto-discover="false" @show-all="shouldSwitchTab('access')" />
           <header class="panel-head">
             <div><h3>业务验收</h3><p class="muted small">先通过真实应用入口完成业务操作，再逐项记录结论与证据；必测项完成前不可签验。</p></div>
             <button v-if="canAccept && ['SUCCEEDED', 'CHECKS_FAILED'].includes(deployment.state)" type="button" :disabled="actionBusy === 'checks'" @click="rerunChecks"><RefreshCw :size="14" />重新执行检查</button>
@@ -1062,8 +908,9 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(pollTimer) })
 .stage-list p { margin: 2px 0 0; }
 .job-inline { margin-top: var(--space-2); }
 .ws-panel .nv-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.nv-table th, .nv-table td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-.nv-table th { color: var(--muted); font-weight: 600; background: var(--panel-muted); }
+.nv-table th, .nv-table td { border-bottom: 1px solid var(--line); padding: 10px 12px; text-align: left; vertical-align: middle; overflow-wrap: break-word; }
+.nv-table th { color: var(--muted); font-weight: 650; background: var(--panel-muted); white-space: nowrap; }
+.ws-panel > .app-access { margin-bottom: 0; }
 .plain-stage-log { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 13px; }
 .plain-stage-log li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .endpoint-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: var(--space-3); }

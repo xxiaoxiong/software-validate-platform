@@ -7,6 +7,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, openGuestDownload, waitJob } from '../api'
 import { useRoute, useRouter } from 'vue-router'
 import GuestTerminal from '../components/domain/GuestTerminal.vue'
+import ApplicationAccessPanel from '../components/domain/ApplicationAccessPanel.vue'
+import { Camera, Play, RotateCcw, Square, Trash2 } from '@lucide/vue'
 
 const props = defineProps({ projectId: Number, sandboxId: Number, user: Object, projectRole: String })
 const route = useRoute()
@@ -274,11 +276,12 @@ onBeforeUnmount(() => {
 })
 
 
-const previewPort = ref(18080)
+const previewPort = ref(8080)
 const previewTtl = ref(3600)
 const previewPending = ref(false)
-// 预览令牌仅在创建时返回一次，列表接口不含明文令牌，因此只缓存本次创建得到的链接。
-const previewUrls = ref({})
+const previewsLoading = ref(false)
+const endpoints = ref([])
+let previewPortInitialized = false
 
 const nodeName = computed(() => {
   if (!sandbox.value) return ''
@@ -290,16 +293,50 @@ const cpu = computed(() => (sandbox.value && sandbox.value.cpu_config) || {})
 const res = computed(() => (sandbox.value && sandbox.value.resources) || {})
 const repro = computed(() => (sandbox.value && sandbox.value.detail && sandbox.value.detail.reproduction) || null)
 const ttlLeft = computed(() => remainingTime(sandbox.value?.expires_at))
-const sandboxPreviews = computed(() => previews.value.filter((p) => p.sandbox_id === props.sandboxId))
+const diagnosticPreviews = computed(() => {
+  const legacy = previews.value.filter(p => !p.endpoint_id && p.sandbox_id === props.sandboxId)
+  const active = legacy.filter(p => p.state === 'ACTIVE' && p.url).slice(0, 1)
+  const history = legacy.filter(p => !active.some(item => item.id === p.id)).slice(0, 5)
+  return [...active, ...history]
+})
+
+async function loadPreviews() {
+  if (!props.projectId || !props.sandboxId) return
+  previewsLoading.value = true
+  try {
+    previews.value = await api.previews(props.projectId, props.sandboxId)
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    previewsLoading.value = false
+  }
+}
+
+async function loadEndpoints() {
+  try {
+    endpoints.value = await api.endpoints(props.projectId, { sandbox_id: props.sandboxId })
+    if (!previewPortInitialized && endpoints.value.length) {
+      previewPort.value = endpoints.value[0].port
+      previewPortInitialized = true
+    }
+  } catch {
+    endpoints.value = []
+  }
+}
+
+async function refreshAccessData() {
+  await Promise.all([loadEndpoints(), panel.value === 'preview' ? loadPreviews() : Promise.resolve()])
+}
 
 async function load() {
   if (!props.projectId || !props.sandboxId) return
   loading.value = true
   error.value = ''
   try {
-    sandbox.value = await api.sandbox(props.projectId, props.sandboxId)
-    resources.value = await api.resources(props.projectId)
-    if (panel.value === 'preview') previews.value = await api.previews(props.projectId, props.sandboxId)
+    const [sb, res] = await Promise.all([api.sandbox(props.projectId, props.sandboxId), api.resources(props.projectId)])
+    sandbox.value = sb
+    resources.value = res
+    await Promise.all([loadEndpoints(), panel.value === 'preview' ? loadPreviews() : Promise.resolve()])
   } catch (e) {
     error.value = e.status === 403 ? `无权限访问该沙箱：${e.message}` : e.message
   } finally {
@@ -309,7 +346,7 @@ async function load() {
 
 async function refreshSandbox() {
   sandbox.value = await api.sandbox(props.projectId, props.sandboxId)
-  if (panel.value === 'preview') previews.value = await api.previews(props.projectId, props.sandboxId)
+  await refreshAccessData()
 }
 
 async function runOperation(label, action, options = {}) {
@@ -471,13 +508,12 @@ async function createPreview() {
   error.value = ''
   notice.value = ''
   try {
-    const data = await api.createPreview(props.projectId, props.sandboxId, {
+    await api.createPreview(props.projectId, props.sandboxId, {
       port: Number(previewPort.value),
       ttl_seconds: Number(previewTtl.value)
     })
-    notice.value = '预览已创建，可在新标签页打开或复制链接。'
-    previewUrls.value = { ...previewUrls.value, [data.id]: data.url }
-    previews.value = await api.previews(props.projectId, props.sandboxId)
+    await loadPreviews()
+    notice.value = '临时诊断预览已就绪；切换端口会自动替换旧诊断预览。'
   } catch (e) {
     error.value = e.message
   } finally {
@@ -490,20 +526,17 @@ async function revokePreview(preview) {
   error.value = ''
   try {
     await api.revokePreview(props.projectId, preview.id)
-    const next = { ...previewUrls.value }
-    delete next[preview.id]
-    previewUrls.value = next
-    previews.value = await api.previews(props.projectId, props.sandboxId)
-    notice.value = previews.value.find(item => item.id === preview.id)?.state === 'REVOKING'
-      ? '预览链接已停用，节点中继等待清理。' : '预览已撤销'
+    await loadPreviews()
+    notice.value = '预览已撤销。'
   } catch (e) {
     error.value = e.message
   }
 }
 
 function previewLink(preview) {
-  return sandbox.value?.state === 'RUNNING' && preview.state === 'ACTIVE' && Date.parse(preview.expires_at) > Date.now()
-    ? previewUrls.value[preview.id] || '' : ''
+  return sandbox.value?.state === 'RUNNING' && preview.state === 'ACTIVE' && preview.url
+    && (!preview.expires_at || Date.parse(preview.expires_at) > Date.now())
+    ? preview.url : ''
 }
 
 async function copyPreview(preview) {
@@ -512,7 +545,7 @@ async function copyPreview(preview) {
   if (!url) return
   try {
     await navigator.clipboard.writeText(url)
-    notice.value = '已复制短时预览链接。'
+    notice.value = '已复制诊断预览链接。'
   } catch {
     error.value = '无法访问剪贴板。请右键使用“复制链接地址”。'
   }
@@ -522,7 +555,8 @@ watch(() => [props.projectId, props.sandboxId], () => {
   listingRevision++
   readingRevision++
   editing.value = { path: '', content: '' }
-  previewUrls.value = {}
+  previewPortInitialized = false
+  endpoints.value = []
   files.value = []
   filePath.value = '/home/vvp'
   pathDraft.value = filePath.value
@@ -535,9 +569,7 @@ watch(() => [props.projectId, props.sandboxId], () => {
 
 watch(() => [panel.value, sandbox.value?.id, sandbox.value?.state], ([current, , state]) => {
   if (current === 'files' && state === 'RUNNING') loadFiles(filePath.value)
-  if (current === 'preview' && sandbox.value) {
-    api.previews(props.projectId, props.sandboxId).then(result => { previews.value = result }).catch(failure => { error.value = failure.message })
-  }
+  if (current === 'preview' && sandbox.value) refreshAccessData()
 })
 
 onMounted(async () => {
@@ -555,8 +587,8 @@ onMounted(async () => {
       <button v-for="item in panels" :key="item.id" :aria-pressed="panel === item.id" @click="selectPanel(item.id)">{{ item.label }}</button>
     </nav>
     <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="muted" role="status">{{ notice }}</p>
-    <p v-if="busy" class="muted" role="status">{{ busy }}…</p>
+    <p v-if="notice" class="notice-bar" role="status">{{ notice }}</p>
+    <p v-if="busy" class="busy-bar" role="status">{{ busy }}…</p>
 
     <div v-if="job" class="card" style="padding: 10px 16px">
       <div class="row">
@@ -569,25 +601,33 @@ onMounted(async () => {
 
     <div v-if="loading && !sandbox" class="card"><p class="muted">加载中…</p></div>
 
-    <section v-if="sandbox" class="card" aria-label="沙箱生命周期">
-      <div class="row" style="justify-content: space-between">
-        <h3>{{ sandbox.name }}</h3>
-        <div v-if="canManage" class="row">
-          <button :disabled="!!busy || sandbox.state !== 'STOPPED'" @click="startSandbox">启动</button>
-          <button :disabled="!!busy || sandbox.state !== 'RUNNING'" @click="stopSandbox">停止</button>
-          <button v-if="canUseTerminal" :disabled="!!busy || !['RUNNING', 'STOPPED'].includes(sandbox.state)" @click="resetSandbox">重置</button>
-          <button :disabled="!!busy || sandbox.state !== 'RUNNING'" @click="openSnapshot">快照</button>
-          <button v-if="canUseTerminal" style="color: var(--fail)" :disabled="!!busy || ['CREATING', 'DELETING', 'DELETED'].includes(sandbox.state)" @click="deleteSandbox">删除</button>
+    <div v-if="panel === 'overview' && sandbox" class="overview-app-access">
+      <ApplicationAccessPanel :project-id="projectId" :sandbox-id="sandbox.id" :sandbox-state="sandbox.state"
+        :can-manage="canManage" compact @show-all="selectPanel('preview')" />
+    </div>
+
+    <section v-if="sandbox" class="card sandbox-summary" :class="{ 'is-compact': panel !== 'overview' }" aria-label="沙箱生命周期">
+      <div class="sandbox-head">
+        <div class="sandbox-title">
+          <h3>{{ sandbox.name }}</h3>
+          <StatusBadge v-if="panel !== 'overview'" :status="sandbox.state" />
+        </div>
+        <div v-if="canManage" class="action-group">
+          <button type="button" :disabled="!!busy || sandbox.state !== 'STOPPED'" @click="startSandbox"><Play :size="14" />启动</button>
+          <button type="button" :disabled="!!busy || sandbox.state !== 'RUNNING'" @click="stopSandbox"><Square :size="14" />停止</button>
+          <button v-if="canUseTerminal" type="button" :disabled="!!busy || !['RUNNING', 'STOPPED'].includes(sandbox.state)" @click="resetSandbox"><RotateCcw :size="14" />重置</button>
+          <button type="button" :disabled="!!busy || sandbox.state !== 'RUNNING'" @click="openSnapshot"><Camera :size="14" />快照</button>
+          <button v-if="canUseTerminal" type="button" class="danger-outline" :disabled="!!busy || ['CREATING', 'DELETING', 'DELETED'].includes(sandbox.state)" @click="deleteSandbox"><Trash2 :size="14" />删除</button>
         </div>
       </div>
       <p v-if="sandbox.state === 'ERROR' && sandbox.detail?.creation_recovery_job_id" class="inline-error" role="alert">
         沙箱创建已中断，资源暂时保留。核对节点状态后可删除沙箱。
         <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: sandbox.detail.creation_recovery_job_id } }">查看创建任务</RouterLink>
       </p>
-      <div class="grid">
+      <div v-if="panel === 'overview'" class="grid kpi-grid">
         <div class="kpi"><span class="muted">生命周期状态</span><StatusBadge :status="sandbox.state" /></div>
         <div class="kpi"><span class="muted">复现门禁</span><StatusBadge :status="sandbox.repro_status" /></div>
-        <div class="kpi"><span class="muted">虚拟化后端</span><b>{{ sandbox.backend }}</b></div>
+        <div class="kpi"><span class="muted">虚拟化后端</span><b class="mono">{{ sandbox.backend }}</b></div>
         <div class="kpi"><span class="muted">TTL 剩余</span><b>{{ ttlLeft }}</b></div>
       </div>
       <div v-if="panel === 'overview'" class="data-table" role="region" aria-label="沙箱运行参数" tabindex="0">
@@ -761,7 +801,7 @@ onMounted(async () => {
     </section>
 
     <div v-if="panel === 'files' && sandbox" class="card">
-      <div class="row"><h3>文件浏览</h3>
+      <div class="row files-head"><h3>文件浏览</h3>
         <button v-if="canTransfer" type="button" class="primary" :disabled="filesLoading || !fileCrumbs.length" @click="openTransfer">传输文件</button>
         <span v-if="downloadName" class="muted" role="status">{{ downloadPaused ? '下载已暂停' : '正在下载' }} · {{ downloadName }}</span>
         <button v-if="downloading && !downloadPaused" type="button" @click="pauseDownload">暂停下载</button>
@@ -827,7 +867,7 @@ onMounted(async () => {
       </form>
       <p v-if="filesLoading" class="muted" role="status">正在读取 Guest 目录…</p>
       <p v-if="fileListError" class="inline-error" role="alert">{{ fileListError }}</p>
-      <div style="overflow-x: auto; margin-top: 8px">
+      <div class="data-table" style="margin-top: 12px">
         <table>
           <tr><th>名称</th><th>类型</th><th>大小</th><th>修改时间</th><th>权限</th><th>操作</th></tr>
           <tr v-for="entry in files" :key="entry.path">
@@ -856,43 +896,88 @@ onMounted(async () => {
     <GuestTerminal v-if="sandbox && panel === 'terminal'" :project-id="projectId" :sandbox-id="sandboxId"
       :enabled="sandbox.state === 'RUNNING' && canUseTerminal" />
 
-    <div v-if="panel === 'preview' && sandbox" class="card">
-      <h3>端口预览</h3>
-      <form v-if="canManage" class="row" @submit.prevent="createPreview">
-        <input v-model.number="previewPort" aria-label="Guest 端口" type="number" min="1" max="65535" style="width: 110px" />
-        <span class="muted">Guest 端口</span>
-        <input v-model.number="previewTtl" aria-label="有效期（秒）" type="number" min="60" max="86400" style="width: 120px" />
-        <span class="muted">有效期（秒）</span>
-        <button :disabled="previewPending || sandbox.state !== 'RUNNING'">创建预览</button>
-      </form>
-      <p class="muted">只有运行中的沙箱可创建预览；停止/删除沙箱或撤销预览会立即失效。</p>
-      <p class="muted">支持相对资源路径、HTTP 上传和 WebSocket。依赖 Cookie 会话或站点根路径的应用需使用独立授权的访问地址。</p>
-      <div style="overflow-x: auto; margin-top: 8px">
-        <table>
-          <tr><th>ID</th><th>Guest 端口</th><th>协议</th><th>状态</th><th>过期时间</th><th>操作</th></tr>
-          <tr v-for="p in sandboxPreviews" :key="p.id">
-            <td class="muted">{{ p.id }}</td>
-            <td>{{ p.port }}</td>
-            <td>HTTP</td>
-            <td><StatusBadge :status="p.state" :label="{ ACTIVE: '可访问', REVOKING: '中继待清理', REVOKED: '已撤销', EXPIRED: '已过期' }[p.state]" /></td>
-            <td class="muted">{{ formatTime(p.expires_at) }}</td>
-            <td>
-              <template v-if="previewLink(p)">
-                <a :href="previewLink(p)" target="_blank" rel="noopener noreferrer">打开预览</a>
-                <button type="button" class="text-button" @click="copyPreview(p)">复制链接</button>
-              </template>
-              <span v-else-if="p.state === 'ACTIVE'" class="muted">打开链接需在创建时获取</span>
-              <button v-if="canManage && p.state === 'ACTIVE'" type="button" class="text-button" @click="revokePreview(p)">撤销</button>
-            </td>
-          </tr>
-        </table>
-        <p v-if="!sandboxPreviews.length" class="muted">该沙箱暂无预览会话</p>
-      </div>
+    <div v-if="panel === 'preview' && sandbox" class="preview-stack">
+      <ApplicationAccessPanel :project-id="projectId" :sandbox-id="sandbox.id" :sandbox-state="sandbox.state"
+        :can-manage="canManage" title="应用访问（推荐）"
+        description="使用部署后探测到的真实应用端口生成固定地址，支持独立站点域、登录 Cookie 与根路径静态资源。"
+        @updated="refreshAccessData" />
+
+      <section class="surface diagnostic-preview" aria-label="临时端口诊断预览">
+        <header class="section-heading">
+          <div>
+            <h2>高级：临时端口诊断预览</h2>
+            <p>仅用于临时排查单个端口连通性。同一时刻只保留一个临时诊断链接，切换端口会自动替换旧预览。</p>
+          </div>
+        </header>
+        <form v-if="canManage" class="diag-form" @submit.prevent="createPreview">
+          <div class="field diag-port-field">
+            <label for="diag-port">Guest 端口</label>
+            <input id="diag-port" v-model.number="previewPort" type="number" min="1" max="65535" required />
+          </div>
+          <div class="field diag-ttl-field">
+            <label for="diag-ttl">有效期（秒）</label>
+            <input id="diag-ttl" v-model.number="previewTtl" type="number" min="60" max="86400" required />
+          </div>
+          <button type="submit" class="primary diag-submit" :disabled="previewPending || sandbox.state !== 'RUNNING'">
+            {{ previewPending ? '正在创建…' : '创建预览' }}
+          </button>
+        </form>
+        <p class="muted diag-hint">路径预览仅支持相对资源路径的轻量应用；依赖 Cookie 登录或 `/assets` 根路径资源的应用请使用上方固定应用地址。停止沙箱或撤销后链接立即失效。</p>
+        <div class="data-table diag-table-wrap">
+          <table class="diag-table">
+            <thead>
+              <tr><th scope="col">会话</th><th scope="col">端口</th><th scope="col">协议</th><th scope="col">状态</th><th scope="col">过期时间</th><th scope="col">操作</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="p in diagnosticPreviews" :key="p.id">
+                <td class="mono muted nowrap" :title="p.id">#{{ p.id.slice(0, 8) }}</td>
+                <td class="nowrap">{{ p.port }}</td>
+                <td class="nowrap">HTTP</td>
+                <td><StatusBadge :status="p.state" :label="{ ACTIVE: '可访问', REVOKING: '清理中', REVOKED: '已撤销', EXPIRED: '已过期' }[p.state] || p.state" /></td>
+                <td class="muted nowrap">{{ formatTime(p.expires_at) }}</td>
+                <td>
+                  <div class="cell-actions">
+                    <template v-if="previewLink(p)">
+                      <a :href="previewLink(p)" target="_blank" rel="noopener noreferrer">打开预览</a>
+                      <button type="button" class="text-button" @click="copyPreview(p)">复制链接</button>
+                    </template>
+                    <span v-else-if="p.state === 'ACTIVE'" class="muted">旧会话需重建</span>
+                    <span v-else class="muted">已失效</span>
+                    <button v-if="canManage && p.state === 'ACTIVE'" type="button" class="text-button danger-text" @click="revokePreview(p)">撤销</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="!diagnosticPreviews.length && !previewsLoading" class="muted diag-empty">暂无临时诊断预览。</p>
+        </div>
+      </section>
     </div>
   </div>
 </template>
 
 <style scoped>
+.overview-app-access { margin-bottom: var(--space-4); }
+.sandbox-summary.is-compact { padding-block: var(--space-4); }
+.sandbox-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3) var(--space-4); flex-wrap: wrap; margin-bottom: var(--space-4); }
+.sandbox-summary.is-compact .sandbox-head { margin-bottom: 0; }
+.sandbox-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.sandbox-title h3 { margin: 0; overflow-wrap: break-word; }
+.kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.preview-stack { display: grid; gap: var(--space-5); }
+.preview-stack > .app-access { margin-bottom: 0; }
+.diagnostic-preview { margin-bottom: 0; }
+.diag-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3); padding: var(--space-4) var(--space-5) 0; }
+.diag-port-field { width: 180px; }
+.diag-ttl-field { width: 180px; }
+.diag-submit { min-width: 112px; }
+.diag-hint { padding: 0 var(--space-5); margin-top: var(--space-3); font-size: 12px; }
+.diag-table-wrap { margin-top: var(--space-3); }
+.diag-table { min-width: 760px; }
+.diag-empty { padding: 0 var(--space-5) var(--space-4); }
+.files-head { margin-bottom: var(--space-3); justify-content: flex-start; }
+.files-head h3 { margin-right: auto; }
 .guest-path { margin-block: var(--space-3); }
 .guest-path ol { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
 .guest-path li { min-width: 0; overflow-wrap: anywhere; }

@@ -734,17 +734,23 @@ onMounted(loadAll)
         <thead><tr><th scope="col">产品编号</th><th scope="col">产品</th><th scope="col">版本数</th><th scope="col">最近版本</th><th scope="col">架构</th><th scope="col">部署方式</th><th scope="col">验证状态</th><th scope="col">操作</th></tr></thead>
         <tbody>
           <tr v-for="p in inventoryRows" :key="p.id">
-            <td><button type="button" class="text-button" :aria-label="`复制产品编号 ${p.id}`" @click="copyInventoryId(p.id)">#{{ p.id }}</button></td>
-            <th scope="row">{{ p.name }}<div v-if="p.description" class="muted product-description">{{ p.description }}</div></th>
+            <td class="id-col"><button type="button" class="text-button" :aria-label="`复制产品编号 ${p.id}`" @click="copyInventoryId(p.id)">#{{ p.id }}</button></td>
+            <td class="row-title">{{ p.name }}<div v-if="p.description" class="muted product-description">{{ p.description }}</div></td>
             <td>{{ p.version_count }}</td>
-            <td>{{ p.latest_version?.version || '暂无版本' }}
-              <div v-if="p.latest_version" class="muted inventory-date">
-                <time :datetime="p.latest_version.created_at">{{ relativeTime(p.latest_version.created_at) }}</time><div>{{ formatTime(p.latest_version.created_at) }}</div>
+            <td>
+              <div class="version-cell">
+                <strong>{{ p.latest_version?.version || '暂无版本' }}</strong>
+                <time v-if="p.latest_version" class="muted inventory-date" :datetime="p.latest_version.created_at">{{ formatTime(p.latest_version.created_at) }}</time>
               </div>
             </td>
-            <td>{{ p.architectures?.join('、') || '未识别' }}</td>
+            <td class="nowrap">{{ p.architectures?.join('、') || '未识别' }}</td>
             <td>{{ p.deployment_modes?.map(mode => ({ docker: 'Docker', native: '原生' })[mode] || mode).join('、') || '—' }}</td>
-            <td><StatusBadge :status="p.validation_status || 'UNVERIFIED'" /><div v-if="p.validation_phase" class="muted">{{ validationPhaseLabel[p.validation_phase] }}</div></td>
+            <td>
+              <div class="status-with-phase">
+                <StatusBadge :status="p.validation_status || 'UNVERIFIED'" />
+                <span v-if="p.validation_phase" class="muted">阶段：{{ validationPhaseLabel[p.validation_phase] || p.validation_phase }}</span>
+              </div>
+            </td>
             <td><RouterLink :data-product-link="p.id" :to="{ name: 'product-detail', params: { projectId, productId: p.id }, query: { ...route.query, version: p.latest_version?.id } }">管理产品</RouterLink></td>
           </tr>
         </tbody>
@@ -756,8 +762,8 @@ onMounted(loadAll)
         </tr></thead>
         <tbody>
           <tr v-for="a in inventoryRows" :key="a.id">
-            <td><button type="button" class="text-button" :aria-label="`复制制品编号 ${a.id}`" @click="copyInventoryId(a.id)">#{{ a.id }}</button></td>
-            <th scope="row">{{ a.name }}</th>
+            <td class="id-col"><button type="button" class="text-button" :aria-label="`复制制品编号 ${a.id}`" @click="copyInventoryId(a.id)">#{{ a.id }}</button></td>
+            <td class="row-title">{{ a.name }}</td>
             <td>{{ a.kind }}</td>
             <td>{{ artifactArchitectures(a).join('、') || '未识别' }}</td>
             <td>{{ { docker: 'Docker', native: '原生' }[a.deployment_mode] || '—' }}</td>
@@ -873,7 +879,12 @@ onMounted(loadAll)
 </template>
 
 <style scoped>
-.product-description { margin-block-start: var(--space-1); font-weight: normal; max-width: 28ch; overflow-wrap: anywhere; }
+.row-title { font-weight: 600; color: var(--text); overflow-wrap: break-word; }
+.id-col :deep(.text-button), .id-col .text-button { padding-inline: 0; min-height: 28px; }
+.version-cell { display: flex; flex-direction: column; gap: 3px; white-space: nowrap; }
+.version-cell strong { font-weight: 620; }
+.status-with-phase { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; font-size: 12px; }
+.product-description { margin-block-start: var(--space-1); font-weight: normal; max-width: 32ch; overflow-wrap: break-word; }
 .product-table :deep(table) { min-width: 50rem; }
 .artifact-table :deep(table) { min-width: 72rem; }
 :is(.product-table, .artifact-table) :deep(thead th),
@@ -888,7 +899,7 @@ onMounted(loadAll)
 .artifact-upload { display: grid; gap: var(--space-3); }
 .artifact-upload > :is(h3, p) { margin: 0; }
 .upload-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: var(--space-3); align-items: end; }
-.upload-options > :not(.row) { display: grid; gap: var(--space-1); }
+.upload-options > :not(.row) { display: grid; gap: var(--space-2); }
 .upload-options :is(label, select) { min-width: 0; width: 100%; }
 .upload-digest { overflow-wrap: anywhere; }
 </style>

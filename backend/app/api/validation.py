@@ -99,7 +99,12 @@ def _attempt_extras(session: DbSession, attempt: ValidationAttempt | None) -> di
     if attempt is None:
         return {"stages": [], "endpoints": [], "manual_session": None}
     stages = session.scalars(select(StageOperation).where(StageOperation.attempt_id == attempt.id).order_by(StageOperation.id)).all()
-    endpoints = session.scalars(select(ApplicationEndpoint).where(ApplicationEndpoint.attempt_id == attempt.id).order_by(ApplicationEndpoint.id)).all()
+    from app.workbench.endpoints import endpoint_with_access
+
+    condition = ApplicationEndpoint.attempt_id == attempt.id
+    if attempt.sandbox_id:
+        condition = or_(condition, ApplicationEndpoint.sandbox_id == attempt.sandbox_id)
+    endpoints = session.scalars(select(ApplicationEndpoint).where(condition).order_by(ApplicationEndpoint.id)).all()
     manual = session.scalar(select(ManualInstallationSession).where(
         ManualInstallationSession.attempt_id == attempt.id).order_by(ManualInstallationSession.id.desc()).limit(1))
     return {
@@ -107,10 +112,7 @@ def _attempt_extras(session: DbSession, attempt: ValidationAttempt | None) -> di
                     "counters": row.counters or {}, "error": row.error or {}, "recovery_hint": row.recovery_hint,
                     "started_at": row.started_at.isoformat() if row.started_at else None,
                     "finished_at": row.finished_at.isoformat() if row.finished_at else None} for row in stages],
-        "endpoints": [{"id": e.id, "name": e.name, "protocol": e.protocol, "port": e.port, "path": e.path,
-                       "source": e.source, "probe_status": e.probe_status, "probe_detail": e.probe_detail or {},
-                       "access_state": e.access_state, "sandbox_id": e.sandbox_id, "deployment_run_id": e.deployment_run_id}
-                      for e in endpoints],
+        "endpoints": [endpoint_with_access(session, e) for e in endpoints],
         "manual_session": ({"id": manual.id, "state": manual.state, "steps": manual.steps or [], "notes": manual.notes,
                             "conclusion": manual.conclusion or {}, "environment_fingerprint": manual.environment_fingerprint,
                             "operator": manual.operator_name or str(manual.operator_id)} if manual else None),

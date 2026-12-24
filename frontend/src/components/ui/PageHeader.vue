@@ -40,7 +40,7 @@ watch(() => props.title, async () => {
 
 <style scoped>
 .page-header-copy { min-width: 0; min-inline-size: min(220px, 100%); flex: 1 1 400px; }
-h1 { overflow-wrap: anywhere; }
+h1 { overflow-wrap: break-word; }
 .header-title-clipped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .header-title-toggle { padding: 0; min-height: 30px; }
 </style>

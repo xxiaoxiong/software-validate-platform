@@ -60,7 +60,7 @@ from app.sandbox.service import (
     sandbox_to_dict,
     snapshot_sandbox,
 )
-from app.security import decode_access_token, new_token, token_hash
+from app.security import decode_access_token, new_token, open_secret, seal_secret, token_hash
 from app.storage.local import storage
 from app.validation import lock_attempt
 
@@ -1131,6 +1131,26 @@ async def terminal_ws(websocket: WebSocket, session_id: str) -> None:
 
 
 # --- 预览 ------------------------------------------------------------------
+def _legacy_preview_token(preview: PreviewSession, now=None) -> str:
+    now = now or utcnow()
+    if preview.state != "ACTIVE" or (preview.access_mode and preview.access_mode != "path"):
+        return ""
+    if preview.expires_at and preview.expires_at <= now:
+        return ""
+    if not preview.token_sealed:
+        return ""
+    try:
+        token = open_secret(preview.token_sealed)
+    except Exception:
+        return ""
+    return token if token_hash(token) == preview.token_hash else ""
+
+
+def _legacy_preview_url(preview: PreviewSession, now=None) -> str | None:
+    token = _legacy_preview_token(preview, now)
+    return f"{get_settings().preview_public_base.rstrip('/')}/p/{token}/" if token else None
+
+
 @router.post("/projects/{project_id}/sandboxes/{sandbox_id}/preview-sessions", status_code=201)
 def create_preview(project_id: int, sandbox_id: int, payload: PreviewCreate, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "delivery")
@@ -1139,34 +1159,69 @@ def create_preview(project_id: int, sandbox_id: int, payload: PreviewCreate, use
         raise ApiError("INVALID_STATE", "只有运行中的沙箱可创建预览", status_code=409)
     if payload.port < 80 or payload.port in {111, 135, 139, 445, 2375, 2376, 5432, 6379, 16509, 22200}:
         raise ApiError("PREVIEW_PORT_DENIED", "预览只接受业务 HTTP 端口", status_code=403)
-    relay_port = allocate_preview_relay_port(session)
     node = session.get(ExecutionNode, sandbox.node_id) if sandbox.node_id else None
     if node is None:
         raise ApiError("NO_NODE", "沙箱未绑定执行节点", status_code=409)
     from app.sandbox.agent_client import HostAgentClient
 
-    HostAgentClient(node).add_relays(sandbox.domain_name, [{"guest_port": payload.port, "host_port": relay_port}])
-    token = new_token(24)
-    preview = PreviewSession(
+    now = utcnow()
+    expires_at = now + __import__("datetime").timedelta(seconds=payload.ttl_seconds)
+    legacy_active = list(session.scalars(select(PreviewSession).where(
+        PreviewSession.sandbox_id == sandbox_id,
+        PreviewSession.endpoint_id.is_(None),
+        PreviewSession.state == "ACTIVE",
+    ).order_by(PreviewSession.created_at.desc()).with_for_update()).all())
+    reusable = next((p for p in legacy_active if p.port == payload.port and _legacy_preview_token(p, now)), None)
+    preview = reusable or PreviewSession(
         project_id=project_id,
         sandbox_id=sandbox_id,
         port=payload.port,
-        relay_port=relay_port,
-        token_hash=token_hash(token),
+        relay_port=0,
         state="ACTIVE",
+        access_mode="path",
         created_by=user.id,
-        expires_at=utcnow() + __import__("datetime").timedelta(seconds=payload.ttl_seconds),
     )
-    session.add(preview)
-    session.flush()
-    record_audit(session, action="preview.create", user=user, project_id=project_id, object_type="preview_session", object_id=preview.id, detail={"port": payload.port})
+    if reusable is None:
+        relay_port = allocate_preview_relay_port(session)
+        token = new_token(24)
+        preview.relay_port = relay_port
+        preview.token_hash = token_hash(token)
+        preview.token_sealed = seal_secret(token)
+        preview.access_mode = "path"
+        session.add(preview)
+        session.flush()
+    else:
+        token = _legacy_preview_token(reusable, now)
+
+    HostAgentClient(node).add_relays(sandbox.domain_name, [{"guest_port": payload.port, "host_port": preview.relay_port}])
+    preview.state = "ACTIVE"
+    preview.revoked_at = None
+    preview.expires_at = expires_at
+    preview.created_by = user.id
+
+    # 临时端口诊断一次只保留一个活跃入口，切换端口时自动停用旧的诊断预览，避免堆积多个链接。
+    for stale in legacy_active:
+        if stale.id == preview.id:
+            continue
+        stale.state = "REVOKING"
+        stale.revoked_at = now
+        try:
+            finish_preview_relay(session, stale)
+        except ApiError:
+            pass
+
+    record_audit(session, action="preview.create", user=user, project_id=project_id, object_type="preview_session", object_id=preview.id,
+                 detail={"port": payload.port, "reused": reusable is not None})
     session.commit()
-    base = get_settings().preview_public_base.rstrip("/")
+    url = f"{get_settings().preview_public_base.rstrip('/')}/p/{token}/"
     return {
         "id": preview.id,
-        "url": f"{base}/p/{token}/",
+        "url": url,
         "port": payload.port,
-        "relay_port": relay_port,
+        "relay_port": preview.relay_port,
+        "state": "ACTIVE",
+        "access_mode": "path",
+        "reused": reusable is not None,
         "expires_at": preview.expires_at.isoformat() if preview.expires_at else None,
     }
 
@@ -1186,6 +1241,9 @@ def list_previews(project_id: int, user: CurrentUser, session: DbSession, sandbo
             "port": p.port,
             "relay_port": p.relay_port,
             "state": "EXPIRED" if p.state == "ACTIVE" and p.expires_at and p.expires_at <= now else p.state,
+            "url": _legacy_preview_url(p, now),
+            "access_mode": p.access_mode or "path",
+            "endpoint_id": p.endpoint_id,
             "expires_at": p.expires_at.isoformat() if p.expires_at else None,
             "created_at": p.created_at.isoformat() if p.created_at else None,
         }
@@ -1200,9 +1258,12 @@ def revoke_preview(project_id: int, preview_id: str, user: CurrentUser, session:
     if preview is None or preview.project_id != project_id:
         raise ApiError("NOT_FOUND", "预览会话不存在", status_code=404)
     if preview.state in {"REVOKED", "EXPIRED"}:
+        preview.token_sealed = ""
+        session.commit()
         return Response(status_code=204)
     preview.state = "REVOKING"
     preview.revoked_at = utcnow()
+    preview.token_sealed = ""
     record_audit(session, action="preview.revoke", user=user, project_id=project_id, object_type="preview_session", object_id=preview.id)
     session.commit()
     preview = session.get(PreviewSession, preview_id, with_for_update=True, populate_existing=True)

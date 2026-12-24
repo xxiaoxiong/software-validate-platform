@@ -728,6 +728,8 @@ class PreviewSession(Base, TimestampMixin):
     relay_port: Mapped[int] = mapped_column(Integer, default=0)
     scheme: Mapped[str] = mapped_column(String(8), default="http")
     token_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    # 加密保存令牌明文，用于列表/详情接口展示固定访问地址；显式撤销或过期后清空。
+    token_sealed: Mapped[str] = mapped_column(String(512), default="", nullable=False)
     state: Mapped[str] = mapped_column(String(16), default="ACTIVE")
     allow_websocket: Mapped[bool] = mapped_column(Boolean, default=True)
     # path: /p/<token>/ 轻量诊断预览；origin: 独立站点域 Host 路由应用访问

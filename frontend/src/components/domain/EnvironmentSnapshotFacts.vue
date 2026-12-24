@@ -89,7 +89,7 @@ const selected = computed(() => {
       <button v-for="group in groups" :key="group.key" type="button" :aria-pressed="currentDomain === group.key"
         @click="currentDomain = group.key">{{ group.label }} <span class="muted">{{ group.count }}</span></button>
     </nav>
-    <div class="toolbar"><label>搜索事实 <input v-model="query" placeholder="事实键、主体或可见值" /></label></div>
+    <div class="toolbar"><div class="filter-field"><label for="snapshot-fact-query">搜索事实</label><input id="snapshot-fact-query" v-model="query" placeholder="事实键、主体或可见值" /></div></div>
     <DataTable v-if="selected.length" class="fact-table" label="环境事实">
       <thead><tr><th scope="col">事实键</th><th scope="col">实测值</th><th scope="col">采集状态</th><th scope="col">采集证据</th></tr></thead>
       <tbody><tr v-for="fact in selected" :key="fact.id">
@@ -115,14 +115,14 @@ const selected = computed(() => {
 
 <style scoped>
 .snapshot-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); padding: var(--space-3); }
-.snapshot-summary-item { min-width: 0; display: grid; align-content: start; justify-items: start; gap: var(--space-1); padding: var(--space-3); overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 8px; }
+.snapshot-summary-item { min-width: 0; display: grid; align-content: start; justify-items: start; gap: 8px; padding: var(--space-3); overflow-wrap: break-word; border: 1px solid var(--line); border-radius: 8px; }
 .snapshot-summary-item:last-child { grid-column: span 2; }
 .snapshot-summary-item button { min-height: 24px; padding: 0; }
 .snapshot-summary-item strong { font-size: 1rem; }
 .snapshot-facts { padding: var(--space-4); min-width: 0; }
 .snapshot-facts .section-nav { margin-bottom: var(--space-3); }
 .fact-table { max-height: 34rem; }
-.fact-table :is(td, th) { overflow-wrap: anywhere; }
+.fact-table :is(td, th) { overflow-wrap: break-word; }
 .fact-table th:nth-child(1) { min-width: 10rem; }
 .fact-table th:nth-child(3), .fact-table th:nth-child(4) { min-width: 7rem; }
 .fact-table :is(small, dd) { display: block; }

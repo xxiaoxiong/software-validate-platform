@@ -689,7 +689,7 @@ def handle_validation_orchestrate(payload: dict[str, Any], job: Job) -> dict[str
              progress=50, counters={"repro_status": repro_status, "backend": backend})
 
     # 4. 应用入口登记（候选声明）
-    from app.workbench.endpoints import create_endpoint, probe_endpoint
+    from app.workbench.endpoints import create_endpoint, issue_access, probe_endpoint
 
     with SessionLocal() as session:
         attempt = session.get(ValidationAttempt, attempt_id)
@@ -904,13 +904,22 @@ def handle_validation_orchestrate(payload: dict[str, Any], job: Job) -> dict[str
     ctx.mark("endpoints", "RUNNING", "正在探测应用入口（Guest 监听 → Guest HTTP → 中继）", progress=92)
     summaries = []
     with SessionLocal() as session:
+        actor = ctx.actor(session)
         endpoints = list(session.scalars(select(ApplicationEndpoint).where(
             ApplicationEndpoint.attempt_id == attempt_id).order_by(ApplicationEndpoint.id)))
         for endpoint in endpoints:
             detail = probe_endpoint(session, endpoint)
             endpoint.deployment_run_id = run_id
+            access_ready = False
+            if endpoint.probe_status == "REACHABLE" and actor is not None:
+                try:
+                    issue_access(session, endpoint, actor)
+                    access_ready = True
+                except Exception as exc:
+                    endpoint.probe_detail = {**detail, "access_error": str(getattr(exc, "message", exc))[:300]}
             summaries.append({"endpoint_id": endpoint.id, "name": endpoint.name, "port": endpoint.port,
-                              "probe_status": endpoint.probe_status, "next_step": detail.get("next_step", "")})
+                              "probe_status": endpoint.probe_status, "access_ready": access_ready,
+                              "next_step": detail.get("next_step", "")})
         session.commit()
     problems = [row for row in summaries if row["probe_status"] not in {"REACHABLE"}]
     ctx.mark("endpoints", "SUCCEEDED",

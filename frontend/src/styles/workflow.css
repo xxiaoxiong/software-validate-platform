@@ -45,22 +45,26 @@ a.readiness-item:hover { background: var(--panel-muted); }
   position: sticky; bottom: calc(-1 * var(--space-6)); z-index: 1;
   padding-block: var(--space-3); background: var(--panel); border-top: 1px solid var(--line);
 }
-.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 10px 14px; }
-.recipe-dialog label:has(input:not([type=checkbox]), select, textarea) { display: grid; gap: 5px; }
-.editor-fieldset { display: grid; min-width: 0; gap: 8px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 12px; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 14px 16px; }
+.recipe-dialog label:has(input:not([type=checkbox]), select, textarea) { display: grid; gap: 6px; }
+.editor-fieldset { display: grid; min-width: 0; gap: 10px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 14px; }
 .editor-fieldset legend { color: var(--muted); font-weight: 630; padding-inline: 6px; }
 .acceptance-form { margin-block: 12px; padding: 12px; border-top: 1px solid var(--line); }
-.acceptance-form label { display: grid; gap: 5px; }
-.acceptance-form .form-grid > div { display: grid; gap: 5px; }
+.acceptance-form label { display: grid; gap: 8px; }
+.acceptance-form .form-grid > div { display: grid; gap: 8px; }
 .section-nav, .validation-phases, .validation-steps {
-  display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: var(--space-4);
-  border-bottom: 1px solid var(--line); padding-bottom: 8px;
+  display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: var(--space-5);
+  border-bottom: 1px solid var(--line); padding-bottom: 0;
 }
 .section-nav button, .validation-phases button, .validation-steps button {
-  border-color: transparent; background: transparent; color: var(--muted);
+  border: 0; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; background: transparent; color: var(--muted);
+  min-height: 40px; padding: 8px 14px; margin-bottom: -1px; font-weight: 560; box-shadow: none;
+}
+.section-nav button:hover:not(:disabled), .validation-phases button:hover:not(:disabled), .validation-steps button:hover:not(:disabled) {
+  background: var(--brand-soft); color: var(--brand-text); border-bottom-color: transparent;
 }
 .section-nav button[aria-pressed=true], .validation-phases button[aria-current=step],
-.validation-steps button[aria-current=step] { background: var(--brand-soft); color: var(--brand-text); }
+.validation-steps button[aria-current=step] { background: transparent; color: var(--brand-text); border-bottom-color: var(--brand); font-weight: 650; }
 .validation-phases { gap: var(--space-2); margin-bottom: 0; padding-bottom: var(--space-2); }
 .validation-steps { padding-top: var(--space-2); font-size: 12px; }
 .step-index {

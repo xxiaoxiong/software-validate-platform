@@ -802,7 +802,7 @@ onBeforeUnmount(() => { profileListRequest?.abort(); profileDetailRequest?.abort
 .diff-field :is(input, select) { min-width: 0; width: 100%; }
 .diff-filter-grid { grid-template-columns: repeat(auto-fit, minmax(min(156px, 100%), 1fr)); }
 .diff-table { max-height: 31rem; }
-.diff-table td, .diff-table th { overflow-wrap: anywhere; }
+.diff-table td, .diff-table th { overflow-wrap: break-word; }
 .diff-table td:nth-child(-n+3) { min-width: 100px; }
 .diff-table summary { white-space: nowrap; cursor: pointer; }
 @media (max-width: 600px) { .comparison-selection { grid-template-columns: minmax(0, 1fr); } }

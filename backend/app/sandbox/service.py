@@ -1431,6 +1431,7 @@ def finish_preview_relay(session: Session, preview: PreviewSession) -> None:
             raise ApiError("PREVIEW_CLEANUP_PENDING", "暂时无法确认预览端口释放", status_code=502)
         HostAgentClient(node).remove_relays(sandbox.domain_name, [preview.relay_port], timeout=5)
     preview.state = "REVOKED" if preview.revoked_at else "EXPIRED"
+    preview.token_sealed = ""
     if preview.endpoint_id and preview.state == "EXPIRED":
         endpoint = session.get(ApplicationEndpoint, preview.endpoint_id)
         if endpoint is not None and endpoint.access_state == "active":

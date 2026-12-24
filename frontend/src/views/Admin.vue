@@ -819,7 +819,7 @@ watch(section, value => {
 .template-heading { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); margin-block: var(--space-4) var(--space-3); }
 .template-heading h4 { margin: 0; }
 .template-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: var(--space-3); }
-.template-fields label { display: grid; gap: var(--space-1); min-width: 0; }
+.template-fields label { display: grid; gap: var(--space-2); min-width: 0; }
 .template-fields :is(input, select) { width: 100%; min-width: 0; }
 .template-fields .selinux-option { display: flex; align-items: center; gap: var(--space-2); align-self: end; min-height: 36px; }
 .template-fields .selinux-option input { flex: 0 0 auto; width: auto; }

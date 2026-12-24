@@ -1,6 +1,7 @@
 """V3 交付工作台回归：草稿、交付包清单、归档安全、预检、一次确认编排、独立源访问。"""
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import io
 import tarfile
@@ -10,6 +11,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 
 from app.audit import record_audit  # noqa: F401 - 确认模块可导入
 from app.config import get_settings
@@ -456,6 +458,104 @@ def test_origin_access_authorization_and_revocation(client, auth, project_id, mo
     finally:
         monkeypatch.delenv("VVP_APP_ACCESS_DOMAIN", raising=False)
         monkeypatch.delenv("VVP_APP_ACCESS_PUBLIC_BASE", raising=False)
+        get_settings.cache_clear()
+
+
+def test_stable_application_access_url_reused_and_rotated_only_on_revoke(client, auth, project_id, monkeypatch):
+    platform = _seed_platform(project_id)
+    with SessionLocal() as session:
+        sandbox = Sandbox(
+            project_id=project_id, name="v3-stable-access", template_id=platform["template_id"], node_id=platform["node_id"],
+            backend="kvm", state="RUNNING", repro_status="VERIFIED", domain_name="vvp-v3-stable-access", ssh_port=23011,
+            expires_at=utcnow() + dt.timedelta(hours=8), detail={}, network_config={"mode": "isolated"},
+        )
+        session.add(sandbox)
+        session.commit()
+        sandbox_id = sandbox.id
+    from app.sandbox.agent_client import HostAgentClient
+
+    added = []
+    monkeypatch.setattr(HostAgentClient, "add_relays", lambda self, name, relays: added.append(relays) or {"ok": True})
+    monkeypatch.setattr(HostAgentClient, "remove_relays", lambda self, name, ports, **kw: {"ok": True})
+    monkeypatch.setenv("VVP_APP_ACCESS_DOMAIN", "verify-apps.localhost")
+    monkeypatch.setenv("VVP_APP_ACCESS_PUBLIC_BASE", "http://verify-apps.localhost:8090")
+    get_settings.cache_clear()
+    try:
+        ep1 = client.post(f"/api/v1/projects/{project_id}/application-endpoints", headers=auth, json={
+            "sandbox_id": sandbox_id, "name": "前端", "port": 9999, "path": "/", "protocol": "http"}).json()
+        ep2 = client.post(f"/api/v1/projects/{project_id}/application-endpoints", headers=auth, json={
+            "sandbox_id": sandbox_id, "name": "重复声明", "port": 9999, "path": "/", "protocol": "http"}).json()
+        assert ep1["id"] == ep2["id"]
+
+        first = client.post(f"/api/v1/projects/{project_id}/application-endpoints/{ep1['id']}/access", headers=auth, json={}).json()
+        second = client.post(f"/api/v1/projects/{project_id}/application-endpoints/{ep1['id']}/access", headers=auth, json={}).json()
+        assert first["url"] == second["url"] and first["preview_id"] == second["preview_id"]
+        assert second["reused"] is True
+
+        listed = client.get(f"/api/v1/projects/{project_id}/application-endpoints", headers=auth,
+                            params={"sandbox_id": sandbox_id}).json()
+        assert len(listed) == 1 and listed[0]["access"]["url"] == first["url"] and listed[0]["access_state"] == "active"
+        host = first["app_host"]
+        assert client.get("/api/v1/preview/authorize", headers={"Host": host}).status_code == 200
+
+        with SessionLocal() as session:
+            active_rows = session.scalars(select(PreviewSession).where(
+                PreviewSession.endpoint_id == ep1["id"], PreviewSession.state == "ACTIVE")).all()
+            assert len(active_rows) == 1
+            assert len({row["host_port"] for batch in added for row in batch}) == 1
+
+        client.delete(f"/api/v1/projects/{project_id}/application-endpoints/{ep1['id']}/access", headers=auth)
+        assert client.get("/api/v1/preview/authorize", headers={"Host": host}).status_code == 403
+        listed_after = client.get(f"/api/v1/projects/{project_id}/application-endpoints", headers=auth,
+                                  params={"sandbox_id": sandbox_id}).json()
+        assert listed_after[0]["access"]["url"] is None
+
+        fresh = client.post(f"/api/v1/projects/{project_id}/application-endpoints/{ep1['id']}/access", headers=auth, json={}).json()
+        assert fresh["url"] != first["url"]
+        assert client.get("/api/v1/preview/authorize", headers={"Host": host}).status_code == 403
+        assert client.get("/api/v1/preview/authorize", headers={"Host": fresh["app_host"]}).status_code == 200
+    finally:
+        monkeypatch.delenv("VVP_APP_ACCESS_DOMAIN", raising=False)
+        monkeypatch.delenv("VVP_APP_ACCESS_PUBLIC_BASE", raising=False)
+        get_settings.cache_clear()
+
+
+def test_legacy_preview_create_reuses_url_and_keeps_single_active(client, auth, project_id, monkeypatch):
+    platform = _seed_platform(project_id)
+    with SessionLocal() as session:
+        sandbox = Sandbox(
+            project_id=project_id, name="v3-legacy-preview", template_id=platform["template_id"], node_id=platform["node_id"],
+            backend="kvm", state="RUNNING", repro_status="VERIFIED", domain_name="vvp-v3-legacy-preview", ssh_port=23012,
+            detail={}, network_config={"mode": "isolated"},
+        )
+        session.add(sandbox)
+        session.commit()
+        sandbox_id = sandbox.id
+    from app.sandbox.agent_client import HostAgentClient
+
+    monkeypatch.setattr(HostAgentClient, "add_relays", lambda self, name, relays: {"ok": True})
+    monkeypatch.setattr(HostAgentClient, "remove_relays", lambda self, name, ports, **kw: {"ok": True})
+    monkeypatch.setenv("VVP_PREVIEW_PUBLIC_BASE", "http://127.0.0.1:8089")
+    get_settings.cache_clear()
+    try:
+        url = f"/api/v1/projects/{project_id}"
+        first = client.post(f"{url}/sandboxes/{sandbox_id}/preview-sessions", headers=auth,
+                            json={"port": 8080, "ttl_seconds": 600}).json()
+        again = client.post(f"{url}/sandboxes/{sandbox_id}/preview-sessions", headers=auth,
+                            json={"port": 8080, "ttl_seconds": 600}).json()
+        assert first["id"] == again["id"] and first["url"] == again["url"]
+        listed = client.get(f"{url}/preview-sessions", headers=auth, params={"sandbox_id": sandbox_id}).json()
+        row = next(item for item in listed if item["id"] == first["id"])
+        assert row["url"] == first["url"]
+
+        other = client.post(f"{url}/sandboxes/{sandbox_id}/preview-sessions", headers=auth,
+                            json={"port": 8081, "ttl_seconds": 600}).json()
+        assert other["id"] != first["id"] and other["url"] != first["url"]
+        active_legacy = [item for item in client.get(f"{url}/preview-sessions", headers=auth, params={"sandbox_id": sandbox_id}).json()
+                         if item["state"] == "ACTIVE" and item["endpoint_id"] is None]
+        assert len(active_legacy) == 1 and active_legacy[0]["url"] == other["url"]
+    finally:
+        monkeypatch.delenv("VVP_PREVIEW_PUBLIC_BASE", raising=False)
         get_settings.cache_clear()
 
 

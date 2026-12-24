@@ -5,7 +5,7 @@
   --panel-muted: #f8fafc;
   --panel-hover: #f1f5fa;
   --line: #dde4ee;
-  --control-line: #9baac0;
+  --control-line: #b8c5d8;
   --text: #182335;
   --muted: #4b5d75;
   --subtle: #5c6c83;
@@ -29,8 +29,9 @@
   --hero-accent: #a6c8ff;
   --density-row: 44px;
   --control-size: 36px;
-  --r-sm: 6px;
-  --r: 8px;
+  --r-sm: 7px;
+  --r: 10px;
+  --shadow-card: 0 1px 2px #18233508, 0 2px 8px #18233506;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;

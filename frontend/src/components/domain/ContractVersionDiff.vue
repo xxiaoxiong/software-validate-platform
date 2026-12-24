@@ -107,7 +107,7 @@ defineExpose({ open })
 <style scoped>
 .contract-diff-select { gap: var(--space-3); }
 .contract-diff-table { max-height: 25rem; }
-.contract-diff-table :is(td, th) { overflow-wrap: anywhere; vertical-align: top; }
+.contract-diff-table :is(td, th) { overflow-wrap: break-word; vertical-align: middle; }
 .contract-diff-table summary { cursor: pointer; }
 .contract-diff-table pre { max-height: 13rem; overflow: auto; }
 </style>

@@ -304,7 +304,7 @@ defineExpose({ refresh: () => Promise.all([load(), loadMembers()]) })
 
 <style scoped>
 .project-quota { padding: var(--space-4); }
-.form-grid > label { display: grid; gap: 5px; }
+.form-grid > label { display: grid; gap: 8px; }
 .members-table :deep(table) { min-width: 40rem; }
 .members-table :deep(th[scope="col"]),
 .members-time { white-space: nowrap; }

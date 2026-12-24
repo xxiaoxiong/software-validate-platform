@@ -88,7 +88,7 @@ def update_manual_session(session: Session, row: ManualInstallationSession, *, s
 def verify_manual_session(session: Session, row: ManualInstallationSession, user: User) -> dict[str, Any]:
     """“安装完成，检查当前应用”：真实复采 + 端点探测 + 监听发现，结果仅作诊断/探索记录。"""
     from app.sandbox.service import collect_guest_facts
-    from app.workbench.endpoints import probe_endpoint, suggest_endpoints
+    from app.workbench.endpoints import issue_access, probe_endpoint, suggest_endpoints
 
     sandbox = session.get(Sandbox, row.sandbox_id)
     if sandbox is None or sandbox.project_id != row.project_id:
@@ -104,10 +104,18 @@ def verify_manual_session(session: Session, row: ManualInstallationSession, user
     endpoint_results = []
     for endpoint in endpoints:
         detail = probe_endpoint(session, endpoint)
+        access_ready = False
+        access_error = ""
+        if endpoint.probe_status == "REACHABLE":
+            try:
+                issue_access(session, endpoint, user)
+                access_ready = True
+            except Exception as exc:
+                access_error = str(getattr(exc, "message", exc))[:300]
         endpoint_results.append({
             "endpoint_id": endpoint.id, "name": endpoint.name, "port": endpoint.port,
             "probe_status": endpoint.probe_status, "layers": detail.get("layers", []),
-            "next_step": detail.get("next_step", ""),
+            "next_step": detail.get("next_step", ""), "access_ready": access_ready, "access_error": access_error,
         })
     try:
         listening = suggest_endpoints(session, sandbox)
