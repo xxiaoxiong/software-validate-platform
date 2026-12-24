@@ -87,7 +87,7 @@ def exercise(client, page, scope, image, snapshot, version, contract, evidence):
     raw = f"{scope}environment-snapshots/{snapshot}/raw"
     frozen = hashlib.sha256(client.get(raw).raise_for_status().content).hexdigest()
     template = configure_template(page, scope, image)
-    app = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+    app = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
     recipe = post(client, f"{scope}product-versions/{version}/recipes", name="启动前实测门禁验证", mode="native",
                   spec={"steps": [{"name": "启动样例", "command": LAUNCH}],
                         "checks": [{"name": "实际 HTTP", "type": "http", "url": "http://127.0.0.1:18080/"}]})["id"]

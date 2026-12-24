@@ -15,7 +15,7 @@ step "ruff 静态检查"
 step "pytest"
 (cd "$ROOT/backend" && PYTHONPATH=. "$PYTHON" -m pytest -q)
 
-for module in collector host-agent; do
+for module in agents/collector agents/host-agent; do
   step "$module vet/test"
   (cd "$module" && go vet ./... && go test ./...)
 done

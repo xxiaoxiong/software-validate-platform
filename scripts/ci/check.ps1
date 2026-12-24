@@ -32,12 +32,12 @@ try {
     if (-not $SkipGo) {
         $env:GOOS = "linux"
         $env:GOARCH = "amd64"
-        Push-Location (Join-Path $root "collector")
+        Push-Location (Join-Path $root "agents\collector")
         try {
             Invoke-Step "collector go vet" { go vet ./... }
             Invoke-Step "collector go build" { go build ./... }
         } finally { Pop-Location }
-        Push-Location (Join-Path $root "host-agent")
+        Push-Location (Join-Path $root "agents\host-agent")
         try {
             Invoke-Step "host-agent go vet" { go vet ./... }
             Invoke-Step "host-agent go build" { go build ./... }

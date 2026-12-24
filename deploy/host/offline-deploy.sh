@@ -132,12 +132,12 @@ fi
 
 cd "$INSTALL_DIR"
 log "校验并启动"
-docker compose --env-file backend/.env -f docker-compose.yml config --quiet
+docker compose --env-file backend/.env -f docker/docker-compose.yml config --quiet
 # --no-build：只使用上面 docker load 的镜像，避免离线机因缺少构建上下文/网络而失败
-docker compose --env-file backend/.env -f docker-compose.yml up -d --no-build --wait --wait-timeout 180
+docker compose --env-file backend/.env -f docker/docker-compose.yml up -d --no-build --wait --wait-timeout 180
 
-API_PORT=$(docker compose --env-file backend/.env -f docker-compose.yml port backend 8000 | awk -F: 'NR==1 {print $NF}')
-GATEWAY_PORT=$(docker compose --env-file backend/.env -f docker-compose.yml port gateway 80 | awk -F: 'NR==1 {print $NF}')
+API_PORT=$(docker compose --env-file backend/.env -f docker/docker-compose.yml port backend 8000 | awk -F: 'NR==1 {print $NF}')
+GATEWAY_PORT=$(docker compose --env-file backend/.env -f docker/docker-compose.yml port gateway 80 | awk -F: 'NR==1 {print $NF}')
 log "等待后端健康"
 for _ in $(seq 1 60); do
   if probe http://127.0.0.1:${API_PORT}/healthz >/dev/null 2>&1; then break; fi
@@ -150,7 +150,7 @@ if [ -z "$ADMIN_PASSWORD" ]; then
   ADMIN_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(18))')"
   GENERATED=1
 fi
-if output=$(printf '%s\n' "$ADMIN_PASSWORD" | docker compose --env-file backend/.env -f docker-compose.yml exec -T backend \
+if output=$(printf '%s\n' "$ADMIN_PASSWORD" | docker compose --env-file backend/.env -f docker/docker-compose.yml exec -T backend \
      python -m app.cli create-admin --username admin --password-stdin); then
   log "管理员已创建"
 elif [[ "$output" == "用户 admin 已存在" ]]; then
@@ -160,7 +160,7 @@ else
   fail "创建管理员失败"
 fi
 
-docker compose --env-file backend/.env -f docker-compose.yml ps
+docker compose --env-file backend/.env -f docker/docker-compose.yml ps
 log "部署完成"
 echo "工作台: http://<host>:${GATEWAY_PORT}/"
 echo "API:    http://127.0.0.1:${API_PORT}/healthz（监听 ${API_BIND}:${API_PORT}，请用防火墙限制来源）"

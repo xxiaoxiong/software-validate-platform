@@ -52,7 +52,7 @@ def main():
     result = {"tests": {}, "cleanup_jobs": []}
     service = docker("run", "-d", "--rm", "--name", SERVICE, "--label", "vvp.owner=vvp-v2-recovery",
                      "--network", NETWORK, "--read-only", "--cap-drop=ALL", "--mount",
-                     f"type=bind,source={ROOT / 'fixtures/smoke'},target=/sample,readonly",
+                     f"type=bind,source={ROOT / 'testdata/smoke'},target=/sample,readonly",
                      "vvp/platform-backend:v2-recovery-candidate", "sh", "-ec",
                      "python /sample/app.py 18081 & exec python /sample/app.py 18080")
     try:

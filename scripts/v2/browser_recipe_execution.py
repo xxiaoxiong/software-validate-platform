@@ -39,7 +39,7 @@ def setup(client):
     release = post(client, f"{scope}product-versions/{version['id']}/contracts",
                    rules=[{"id": "architecture", "fact_key": "cpu.arch", "operator": "eq", "expected": "x86_64", "severity": "blocker"}])
     post(client, f"{scope}contracts/{release['id']}/publish")
-    app = artifact(client, scope, version["id"], "script", "native", ROOT / "fixtures/smoke/app.py")
+    app = artifact(client, scope, version["id"], "script", "native", ROOT / "testdata/smoke/app.py")
     precheck = post(client, scope + "compatibility-runs", snapshot_id=target["id"], product_version_id=version["id"],
                     contract_version_id=release["id"], artifact_id=app)
     plan = post(client, scope + "reproduction-plans", run_id=precheck["id"])

@@ -11,7 +11,7 @@ $env:PYTHONUTF8='1'
 $env:PYTHONPATH=Join-Path $root 'backend'
 $env:npm_config_cache=Join-Path $work 'npm'
 $env:Ruff_cache_dir=Join-Path $work 'ruff'
-$dc=@('compose','--env-file',"$work/local.env",'-f','docker-compose.yml','-f','infra/lab-node/compose.override.yml')
+$dc=@('compose','--env-file',"$work/local.env",'-f','docker/docker-compose.yml','-f','docker/lab-node/compose.override.yml')
 function Assert-LabCommand {
     if($LASTEXITCODE -ne 0){throw "Lab command failed ($LASTEXITCODE)"}
 }
@@ -40,7 +40,7 @@ if($Action -eq 'Check'){
     Assert-LabCommand
     & $py -m pytest backend/tests -q -rs
     Assert-LabCommand
-    foreach($module in @('collector','host-agent')){
+    foreach($module in @('agents/collector','agents/host-agent')){
         docker run --rm --network none -e CGO_ENABLED=0 -v "$root/${module}:/src:ro" -w /src golang:1.24-bookworm bash -ec 'go vet ./...; go test ./...'
         Assert-LabCommand
     }

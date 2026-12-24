@@ -1,6 +1,6 @@
 """兼容性组合规则知识库（P3-08）。
 
-规则以版本化 JSON 存放（`schemas/compatibility-rules.json`），引擎只负责求值，
+规则以版本化 JSON 存放（`shared/schemas/compatibility-rules.json`），引擎只负责求值，
 新增规则/升级知识库版本无需改代码；缺失事实按 `missing_policy` 处理，绝不默认通过。
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_PATH = ROOT / "schemas/compatibility-rules.json"
+DEFAULT_PATH = ROOT / "shared/schemas/compatibility-rules.json"
 # 规则 schema 版本：规则字段变化时必须递增，并保留旧版本文件以便历史运行可复现
 RULES_SCHEMA_VERSION = "1.0"
 ALLOWED_KINDS = {

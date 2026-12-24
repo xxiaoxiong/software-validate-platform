@@ -69,13 +69,13 @@ try:
     guest.upload(folder, assets / "work/lab.tar")
     guest.upload(folder, image)
     guest.upload(folder, ROOT / "scripts/p4/tcg_api_inner.py")
-    guest.upload(folder, ROOT / "fixtures/smoke/app.py", "arm-app.py")
+    guest.upload(folder, ROOT / "testdata/smoke/app.py", "arm-app.py")
     guest.upload(folder, assets / "test-evidence/p0-04-arm64-tcg/guest-environment-report.json", "arm-report.json")
     setup = guest.run(f"""set -euo pipefail
 cd {folder}
 echo '{arm_hash}  {image.name}' | sha256sum -c -
 echo '{lab_hash}  lab.tar' | sha256sum -c -
-VVP_TCG_TRUSTED_SHA256={hashlib.sha256((ROOT / "fixtures/smoke/app.py").read_bytes()).hexdigest()} VVP_ADMIN_PASSWORD={admin} bash offline-deploy.sh . >installer.log 2>&1 || {{ tail -15 installer.log; exit 1; }}
+VVP_TCG_TRUSTED_SHA256={hashlib.sha256((ROOT / "testdata/smoke/app.py").read_bytes()).hexdigest()} VVP_ADMIN_PASSWORD={admin} bash offline-deploy.sh . >installer.log 2>&1 || {{ tail -15 installer.log; exit 1; }}
 docker load -i lab.tar
 docker network create --internal tcg-lab
 docker run -d --name arm-lab --network tcg-lab --privileged --cgroupns private --memory=3g --cpus=3 --tmpfs /run --tmpfs /run/lock vvp/lab-node:local

@@ -229,7 +229,7 @@ def main():
                 second, template, other_probe, oversize = prepare_other_node(client, scope, name)
                 nodes = client.get("execution-nodes").raise_for_status().json()
                 first = next(node["id"] for node in nodes if node["name"] == NODE)
-                native = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+                native = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
                 recipe = post(client, f"{scope}product-versions/{version}/recipes", name="验证受控差异与预期漂移", mode="native",
                               spec={"steps": [{"name": "启动原生样例并设置配方已声明的时区",
                                                "command": LAUNCH + "; sudo timedatectl set-timezone Etc/GMT+3"}],

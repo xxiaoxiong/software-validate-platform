@@ -100,7 +100,7 @@ def main():
         client.headers["Authorization"] = "Bearer " + auth["access_token"]
         try:
             scope, template, snapshot, version, contract, image_probe = create_assets(client, credentials)
-            software = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+            software = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
             recipe = post(client, f"{scope}product-versions/{version}/recipes", name="managed-worker-loss", mode="native", spec={
                 "steps": [{"name": "track-long-lived-shell",
                            "command": "echo $$ > /home/vvp/managed-cancel.pid; sleep 125 & wait",

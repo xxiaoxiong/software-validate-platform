@@ -6,8 +6,8 @@ from pathlib import Path
 from app.config import get_settings
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE = ROOT / "fixtures" / "environment" / "customer-a-ubuntu2204.json"
-FIXTURE_ARM = ROOT / "fixtures" / "environment" / "customer-b-kylin-arm64.json"
+FIXTURE = ROOT / "testdata" / "environment" / "customer-a-ubuntu2204.json"
+FIXTURE_ARM = ROOT / "testdata" / "environment" / "customer-b-kylin-arm64.json"
 
 
 def _import(client, auth, project_id, path: Path, host_alias: str | None = None):

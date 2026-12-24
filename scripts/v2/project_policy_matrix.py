@@ -54,7 +54,7 @@ def main():
         suffix = str(time.time_ns() // 1_000_000)
         foreign_project = post(admin, "projects", key=f"policy-foreign-{suffix}", name="隔离权限边界实测")
         foreign = f"projects/{foreign_project['id']}/"
-        protected = artifact(admin, foreign, None, "script", "native", ROOT / "fixtures/smoke/app.py")
+        protected = artifact(admin, foreign, None, "script", "native", ROOT / "testdata/smoke/app.py")
         creation = post(admin, scope + "sandboxes", name=f"policy-{suffix}", template_id=template, ttl_hours=1)
         guest = creation["sandbox"]["id"]
         job = creation["job_id"]

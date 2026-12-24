@@ -61,7 +61,7 @@
 - ⛔ 仅剩 E25（3 位非研发真人试用 + 系统多尺寸/125% 走查，会话内无真人资源）与 E27–E29（公司真实包/授权客户画像/国产化 ARM 环境）外部输入阻塞。
 
 ## T8 输入材料与文档（交付）
-- ✅ 样例与构建：`fixtures/v3/docker`（web/api/db + 登录/记录/资料库 SHA/附件/SSE/WS，nginx 256m+Upgrade）、`fixtures/v3/native`（install.sh+systemd+SQLite+资料库校验）、`fixtures/v3/docker-script`（自管 Docker）、`fixtures/v3/native-fail`（exit42/timeout/port-conflict/missing-config/slow-start）、客户样例报告、`scripts/v3/build_fixtures.py --with-large/--native-large`、`scripts/v3/browser_*.py`、`scripts/v3/acceptance_index.py`。
+- ✅ 样例与构建：`testdata/v3/docker`（web/api/db + 登录/记录/资料库 SHA/附件/SSE/WS，nginx 256m+Upgrade）、`testdata/v3/native`（install.sh+systemd+SQLite+资料库校验）、`testdata/v3/docker-script`（自管 Docker）、`testdata/v3/native-fail`（exit42/timeout/port-conflict/missing-config/slow-start）、客户样例报告、`scripts/v3/build_fixtures.py --with-large/--native-large`、`scripts/v3/browser_*.py`、`scripts/v3/acceptance_index.py`。
 - ✅ `docs/v3/` 全套文档已按第二轮证据更新：BASELINE、PRODUCT_FLOW、ARCHITECTURE、ADR(001–016)、USER_GUIDE、DEPLOY、TEST_EVIDENCE、SUPPORT_MATRIX、PROGRESS、ACCEPTANCE.json、FINAL_DELIVERY；README 链接修复。
 - ⛔ 公司真实交付包、真实客户画像、国产化镜像/物理 ARM 未提供（E27–E29 BLOCKED）；3 位非研发真人试用无法在会话内组织（E25 BLOCKED）。
 

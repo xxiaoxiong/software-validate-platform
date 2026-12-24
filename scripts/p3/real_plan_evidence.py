@@ -156,7 +156,7 @@ def main() -> int:
     log(f"制品 id={artifact['id']} kind={artifact['kind']} sha256={artifact['sha256'][:16]}…")
 
     # 4) 客户环境快照（真实 fixture）
-    fixture = ROOT / "fixtures" / "environment" / "customer-a-ubuntu2204.json"
+    fixture = ROOT / "testdata" / "environment" / "customer-a-ubuntu2204.json"
     snapshot = import_report(client, pid, fixture.name, fixture.read_bytes(), f"p3-customer-{stamp}")
     save("snapshot-customer.json", {"id": snapshot["id"], "host_alias": snapshot.get("host_alias")})
     log(f"客户快照 id={snapshot['id']}（x86-64-v3 目标）")

@@ -77,7 +77,7 @@ def main():
         token = post(client, "auth/login", username="admin", password=credentials["admin"])
         client.headers["Authorization"] = "Bearer " + token["access_token"]
         scope, template, snapshot, version, contract, probe = create_assets(client, credentials, report)
-        artifact_id = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+        artifact_id = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
         recipe = post(client, f"{scope}product-versions/{version}/recipes", name="real profile deployment", mode="native",
                       spec={"steps": [{"name": "native-service", "command": LAUNCH}],
                             "checks": [{"name": "native-http", "type": "http", "url": "http://127.0.0.1:18080/"}]})

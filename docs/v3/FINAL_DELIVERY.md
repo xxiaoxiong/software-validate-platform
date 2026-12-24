@@ -35,7 +35,7 @@
 - 后端：`app/workbench/*`（bundles/planning/endpoints/manual/orchestrator/drafts）、`api/workbench.py`/`api/validation.py`/`api/sandbox.py`/`api/admin.py`/`api/deployment.py`、`execution/adapters.py`+`runner.py`+`checks.py`（健康等待/观察窗口、超时 exit124、自管 Docker）、`product/analysis.py` 归档安全、`reports/render.py` 布包/端点/访问范围、迁移 `c3d4e5f6a7b8`、`sandbox/service.py` TTL 保护/显式续期、独立源实时角色校验。
 - 前端：`Workbench.vue`、`NewValidation.vue`（目录导入推断修复、配方复用下拉、草稿自动保存）、`TaskWorkspace.vue`（应用入口卡/分层探测/续期按钮）、导航/路由分组、`api.js`；旧 `/wizard` 等保留。
 - 测试：`backend/tests/test_workbench_v3.py` 20 项；全量 **124 passed**；ruff 通过；前端 typecheck/build 通过；迁移升降级验证；依赖扫描 npm/pip-audit 无已知漏洞。
-- 样例与脚本：`fixtures/v3/{docker,native,docker-script,native-fail,environment}`（5GiB 数据由构建脚本生成不入库）；`scripts/v3/build_fixtures.py`（`--with-large`/`--native-large`）、`scripts/v3/browser_*.py`（含 directory_import/large_native/health_wait）、`scripts/v3/acceptance_index.py`。
+- 样例与脚本：`testdata/v3/{docker,native,docker-script,native-fail,environment}`（5GiB 数据由构建脚本生成不入库）；`scripts/v3/build_fixtures.py`（`--with-large`/`--native-large`）、`scripts/v3/browser_*.py`（含 directory_import/large_native/health_wait）、`scripts/v3/acceptance_index.py`。
 - 文档：`docs/v3/{BASELINE,PRODUCT_FLOW,ARCHITECTURE,ADR(001–018),USER_GUIDE,DEPLOY,TEST_EVIDENCE,SUPPORT_MATRIX,PROGRESS,ACCEPTANCE.json,FINAL_DELIVERY,TASKBOOK}.md`；README 链接已修复。
 
 ## 4. 如何自查

@@ -43,7 +43,7 @@ RULES = [
     }
 ]
 
-APP_PY = (ROOT / "fixtures/smoke/app.py").read_bytes()
+APP_PY = (ROOT / "testdata/smoke/app.py").read_bytes()
 
 UNIT_TEMPLATE = (
     "[Unit]\\nDescription=VVP demo http\\nAfter=network.target\\n"

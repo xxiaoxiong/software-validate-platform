@@ -99,7 +99,7 @@ def exercise(client, secret, settings, evidence):
     evidence.update(project=scope, image_probe_job=probe, old={}, recovered={}, cleanup=[])
     old = evidence["old"]
     try:
-        software = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+        software = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
         recipe_path = f"{scope}product-versions/{version}/recipes"
         initial = post(client, recipe_path, name="中断的安装", mode="native", spec={
             "steps": [{"name": "track-long-lived-shell", "command": "echo $$ > /home/vvp/managed-cancel.pid; sleep 65 & wait",

@@ -72,7 +72,7 @@ def prepare_delivery(client, scope, target):
         {"id": "selinux", "fact_key": "security.selinux_mode", "operator": "eq", "expected": "enforcing", "severity": "blocker"},
     ])
     post(client, f"{scope}contracts/{contract['id']}/publish")
-    app = artifact(client, scope, version["id"], "script", "native", ROOT / "fixtures/smoke/app.py")
+    app = artifact(client, scope, version["id"], "script", "native", ROOT / "testdata/smoke/app.py")
     recipe = post(client, f"{scope}product-versions/{version['id']}/recipes", name="使用固定 RPM 的实际 HTTP 服务", mode="native",
                   spec={"steps": [{"name": "measured-rpm-and-enforcing", "command":
                                    "set -e; tree --version | grep -F 'tree v1.8.0'; test \"$(getenforce)\" = Enforcing; " + LAUNCH}],

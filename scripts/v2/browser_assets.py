@@ -183,7 +183,7 @@ def main(project=None, native_delivery=False):
 
         page.get_by_role("button", name="制品", exact=True).click()
         upload = page.locator(".card").filter(has=page.get_by_role("heading", name="上传制品", exact=True))
-        sample_asset = ROOT / ("fixtures/smoke/app.py" if native_delivery else "artifacts/bin/nginx-1.27-alpine.tar")
+        sample_asset = ROOT / ("testdata/smoke/app.py" if native_delivery else "artifacts/bin/nginx-1.27-alpine.tar")
         upload.get_by_label("选择制品文件").set_input_files(sample_asset)
         upload.locator("select").nth(0).select_option("script" if native_delivery else "docker-archive")
         upload.locator("select").nth(1).select_option("native" if native_delivery else "docker")

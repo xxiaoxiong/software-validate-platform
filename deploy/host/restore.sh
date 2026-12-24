@@ -8,8 +8,8 @@
 #   4. 覆盖制品存储前把旧目录改名为 storage.bak-<时间戳>，不直接删除。
 #
 # 用法（root）：
-#   sudo bash infra/host/restore.sh /var/lib/vvp/backups/vvp-backup-20261214T101500 --stop-services
-#   sudo bash infra/host/restore.sh <备份目录>            # 交互输入 RESTORE 确认
+#   sudo bash deploy/host/restore.sh /var/lib/vvp/backups/vvp-backup-20261214T101500 --stop-services
+#   sudo bash deploy/host/restore.sh <备份目录>            # 交互输入 RESTORE 确认
 #
 # 参数：
 #   --stop-services   已人工停机的确认（等价于 VVP_RESTORE_CONFIRM=1）
@@ -44,7 +44,7 @@ if [ -z "$STORAGE_DIR" ] && command -v docker >/dev/null 2>&1; then
 fi
 STORAGE_DIR="${STORAGE_DIR:-/var/lib/vvp/storage}"
 BACKUP_ROOT="${VVP_BACKUP_DIR:-/var/lib/vvp/backups}"
-COMPOSE_FILE="${VVP_COMPOSE_FILE:-$REPO_DIR/docker-compose.yml}"
+COMPOSE_FILE="${VVP_COMPOSE_FILE:-$REPO_DIR/docker/docker-compose.yml}"
 TS="$(date +%Y%m%dT%H%M%S)"
 
 CONFIRM="${VVP_RESTORE_CONFIRM:-0}"

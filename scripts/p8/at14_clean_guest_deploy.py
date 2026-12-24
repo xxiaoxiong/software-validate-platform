@@ -496,12 +496,12 @@ def main() -> int:
             f"lines={env_line_count} mode={env_mode}",
         )
         config = guest.run(
-            "cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker-compose.yml config --quiet && echo CONFIG_OK"
+            "cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker/docker-compose.yml config --quiet && echo CONFIG_OK"
         )
         check("compose_config_ok", "CONFIG_OK" in config, config[-120:])
 
         up = guest.run(
-            "cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker-compose.yml up -d --no-build --remove-orphans",
+            "cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker/docker-compose.yml up -d --no-build --remove-orphans",
             timeout=900,
         )
         save("compose-up.txt", up[-3000:])
@@ -525,7 +525,7 @@ def main() -> int:
         )
 
         admin = guest.run(
-            "cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker-compose.yml exec -T backend "
+            "cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker/docker-compose.yml exec -T backend "
             f"python -m app.cli create-admin --username admin --password-stdin <<< {shlex.quote(ADMIN_PASSWORD)}"
         )
         save("admin-create.txt", admin)
@@ -580,7 +580,7 @@ def main() -> int:
             metrics.splitlines()[0] if metrics else "",
         )
 
-        ps = guest.run("cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker-compose.yml ps --format json")
+        ps = guest.run("cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker/docker-compose.yml ps --format json")
         save("compose-ps.json", ps)
         ps_rows = [json.loads(line) for line in ps.splitlines() if line.strip()]
         states = {row.get("Service"): row.get("State") for row in ps_rows}
@@ -597,20 +597,20 @@ def main() -> int:
         check("no_restart_loops", all(part.endswith("=0") for part in restarts.splitlines() if part), restarts.replace("\n", ", "))
 
         head = guest.run(
-            "cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker-compose.yml exec -T backend alembic current 2>/dev/null | tail -1"
+            "cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker/docker-compose.yml exec -T backend alembic current 2>/dev/null | tail -1"
         )
         save("alembic-current.txt", head)
         check("migration_head", EXPECTED_HEAD in head, head[-100:])
 
         # 部署镜像必须含全部运行时依赖（历史缺陷：手写 pip 清单漏掉 jsonschema/PyYAML）
         deps = guest.run(
-            "cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker-compose.yml exec -T backend "
+            "cd /opt/vvp-deploy && docker compose --env-file backend/.env -f docker/docker-compose.yml exec -T backend "
             "python -c \"import jsonschema, yaml; print('DEPS_OK')\""
         )
         save("runtime-deps.txt", deps)
         check("image_runtime_deps", "DEPS_OK" in deps, deps[-120:])
 
-        # 附加：用交付给运维的 infra/host/offline-deploy.sh 在同一 Guest 上重跑（幂等性 + 脚本自身可用）
+        # 附加：用交付给运维的 deploy/host/offline-deploy.sh 在同一 Guest 上重跑（幂等性 + 脚本自身可用）
         try:
             script_out = guest.run(
                 f"VVP_ADMIN_PASSWORD={ADMIN_PASSWORD} bash {run_dir}/offline-deploy.sh {run_dir}",
@@ -642,8 +642,8 @@ def main() -> int:
         if os.environ.get("AT14_AGENT") == "1":
             agent_token = secrets.token_urlsafe(32)
             # run_dir 归 vvp 用户，勿用 sudo 建子目录；单元文件用 --unit 显式传入
-            guest.run("cp /opt/vvp-deploy/infra/host/install-agent.sh "
-                      "/opt/vvp-deploy/infra/host-agent/vvp-host-agent.service "
+            guest.run("cp /opt/vvp-deploy/deploy/host/install-agent.sh "
+                      "/opt/vvp-deploy/deploy/systemd/vvp-host-agent.service "
                       f"/opt/vvp-deploy/artifacts/bin/vvp-host-agent-linux-amd64 {run_dir}/")
             guest.run(f"chmod 0755 {run_dir}/install-agent.sh {run_dir}/vvp-host-agent-linux-amd64")
             probe_local = Path(tempfile.gettempdir()) / f"at14-agent-probe-{STAMP}.py"
@@ -731,12 +731,12 @@ def main() -> int:
                 )
 
         # 备份与恢复（AT-14 证据要求）：真实 pg_dump + 制品存储 tar + SHA256SUMS + pg_restore
-        compose = "docker compose --env-file backend/.env -f docker-compose.yml"
+        compose = "docker compose --env-file backend/.env -f docker/docker-compose.yml"
         guest.run(
             f"cd /opt/vvp-deploy && {compose} exec -T backend "
             "python -m app.cli create-project --key at14-before-backup --name '备份前项目'"
         )
-        backup_out = guest.run("cd /opt/vvp-deploy && bash infra/host/backup.sh", timeout=600)
+        backup_out = guest.run("cd /opt/vvp-deploy && bash deploy/host/backup.sh", timeout=600)
         save("backup.txt", backup_out[-6000:])
         backup_dir = ""
         for line in backup_out.splitlines():
@@ -748,7 +748,7 @@ def main() -> int:
         )
         guest.run(f"cd /opt/vvp-deploy && {compose} stop backend worker", timeout=180)
         restore_out = guest.run(
-            f"cd /opt/vvp-deploy && bash infra/host/restore.sh {backup_dir} --stop-services",
+            f"cd /opt/vvp-deploy && bash deploy/host/restore.sh {backup_dir} --stop-services",
             timeout=900,
         )
         save("restore.txt", restore_out[-8000:])

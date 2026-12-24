@@ -40,7 +40,7 @@ class ContractRuleError(ValueError):
 
 @lru_cache
 def _contract_schema() -> dict | None:
-    """部署契约 JSON Schema（P3-03）：与 schemas/deployment-contract.schema.json 同源。"""
+    """部署契约 JSON Schema（P3-03）：与 shared/schemas/deployment-contract.schema.json 同源。"""
     try:
         from app.environment.normalize import schemas_dir
 

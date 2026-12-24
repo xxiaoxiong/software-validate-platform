@@ -18,7 +18,7 @@ def main():
         auth = post(client, "auth/login", username="admin", password=credentials["admin"])
         client.headers["Authorization"] = "Bearer " + auth["access_token"]
         project, template, snapshot, version, contract, _ = create_assets(client, credentials)
-        software = artifact(client, project, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+        software = artifact(client, project, version, "script", "native", ROOT / "testdata/smoke/app.py")
         recipe = post(client, f"{project}product-versions/{version}/recipes", name="preview-expiry-smoke", mode="native",
                       spec={"steps": [{"name": "launch-sample", "command": LAUNCH}],
                             "checks": [{"name": "http", "type": "http", "url": "http://127.0.0.1:18080/"}]})

@@ -16,7 +16,7 @@ os.environ["VVP_DATABASE_URL"] = os.environ.get(
 )
 os.environ["VVP_JWT_SECRET"] = "test-secret-for-pytest-only-not-production"
 os.environ["VVP_STORAGE_ROOT"] = str(TMP_STORAGE)
-os.environ["VVP_SCHEMAS_DIR"] = str(ROOT / "schemas")
+os.environ["VVP_SCHEMAS_DIR"] = str(ROOT / "shared" / "schemas")
 os.environ["VVP_COLLECTOR_BIN"] = str(ROOT / "artifacts" / "bin" / "vvp-collector-linux-amd64")
 
 from fastapi.testclient import TestClient  # noqa: E402

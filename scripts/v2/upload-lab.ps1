@@ -7,7 +7,7 @@ $evidence = 'artifacts/v2/test-evidence'
 $project = 'vvpuploadreliability'
 $envFile = "$lab/compose.env"
 $override = "$lab/limited-volume.yml"
-$compose = @('compose', '-p', $project, '--env-file', $envFile, '-f', 'docker-compose.yml', '-f', $override)
+$compose = @('compose', '-p', $project, '--env-file', $envFile, '-f', 'docker/docker-compose.yml', '-f', $override)
 New-Item -ItemType Directory -Path $lab, $evidence -Force | Out-Null
 
 if (docker ps -a --filter "label=com.docker.compose.project=$project" -q) {

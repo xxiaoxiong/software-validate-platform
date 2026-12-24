@@ -10,7 +10,7 @@ $owner = 'vvp-v2-recovery'
 $composeEnv = Join-Path $state 'compose.env'
 $override = Join-Path $state 'lab.yml'
 $credentials = Join-Path $state 'credentials.json'
-$compose = @('compose','-p',$project,'--env-file',$composeEnv,'-f','docker-compose.yml','-f',$override)
+$compose = @('compose','-p',$project,'--env-file',$composeEnv,'-f','docker/docker-compose.yml','-f',$override)
 
 function Invoke-Docker {
     $output = docker @args

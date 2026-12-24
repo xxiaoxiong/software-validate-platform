@@ -7,8 +7,8 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE_X86 = ROOT / "fixtures" / "environment" / "customer-a-ubuntu2204.json"
-FIXTURE_ARM = ROOT / "fixtures" / "environment" / "customer-b-kylin-arm64.json"
+FIXTURE_X86 = ROOT / "testdata" / "environment" / "customer-a-ubuntu2204.json"
+FIXTURE_ARM = ROOT / "testdata" / "environment" / "customer-b-kylin-arm64.json"
 
 
 def _docker_archive() -> bytes:

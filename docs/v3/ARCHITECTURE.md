@@ -67,7 +67,7 @@ flowchart LR
 - `execution/checks.py`：自动检查支持 `ready_timeout_seconds` / `check_interval_seconds` 健康等待（仅存活类检查 FAIL 时按间隔退避重试，总时限内就绪），随后执行 `observe_seconds` 观察窗口复查；每项证据记录 `readiness` 与 `observed_seconds`（ADR-014）。`api/deployment.py` 在检查项输出中暴露 `evidence` 与 `check_run.finished_at`。
 - 归档安全（`product/analysis.py`）：流式枚举执行条目上限（100k）、展开体积上限（256 GiB 或归档 200 倍取小且下限 2 GiB）、压缩比上限（>256 MiB 且 >500 倍拒绝）、嵌套压缩包数量上限；绝对路径/`..`/越界符号或硬链接/特殊设备/管道文件一律 `safe_to_deploy=false` 并阻止进入交付包与发布。
 
-## 6. 应用访问网关（`infra/nginx/workbench.conf` 8090）
+## 6. 应用访问网关（`docker/nginx/workbench.conf` 8090）
 
 - 监听 8090：`/_app_auth` 子请求将 `Host` 传给后端 `/preview/authorize`；授权成功后 `proxy_pass` 到 `X-Preview-Upstream`（relay）。
 - 转发保留应用 `Cookie`、`Authorization`、`Set-Cookie`、`/api` 根路径、WebSocket Upgrade、大文件（`client_max_body_size 1024m`、关闭请求/响应缓冲）；仅剥离平台内部头 `X-VVP-Read-Ticket`/`X-Preview-Token`；`proxy_redirect` 将上游绝对重定向改写为应用 Host。

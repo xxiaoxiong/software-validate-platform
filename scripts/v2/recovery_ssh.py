@@ -17,7 +17,7 @@ def main():
         auth = post(client, "auth/login", username="admin", password=credentials["admin"])
         client.headers["Authorization"] = "Bearer " + auth["access_token"]
         project, template, snapshot, version, contract, _ = create_assets(client, credentials)
-        payload = artifact(client, project, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+        payload = artifact(client, project, version, "script", "native", ROOT / "testdata/smoke/app.py")
         recipe = post(client, f"{project}product-versions/{version}/recipes", name="managed-ssh-interruption", mode="native", spec={
             "steps": [{"name": "tracked-stream", "command": "echo $$ > /home/vvp/managed-cancel.pid; "
                        "for i in $(seq 1 45); do echo \"sample $i\"; sleep 1; done", "timeout_seconds": 70}],

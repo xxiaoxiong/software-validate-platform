@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = os.environ.get("VVP_V3_BASE_URL", "http://127.0.0.1:18288")
 PASSWORD = os.environ.get("VVP_V3_ADMIN_PASSWORD", "")
 DELIVERY = Path(os.environ.get("VVP_V3_NATIVE_DELIVERY", str(ROOT / "artifacts" / "v3" / "fixtures" / "delivery-native-v1.0")))
-ENV_REPORT = ROOT / "fixtures" / "v3" / "environment" / "customer-a-ubuntu2204-docker.json"
+ENV_REPORT = ROOT / "testdata" / "v3" / "environment" / "customer-a-ubuntu2204-docker.json"
 EVIDENCE = Path(os.environ.get("VVP_V3_EVIDENCE_DIR", str(ROOT / "artifacts" / "v3" / "evidence")))
 
 KIND = {"install.sh": "script", "start.sh": "script", "app/app.py": "config", "config/app.yaml": "config", "README.md": "config"}

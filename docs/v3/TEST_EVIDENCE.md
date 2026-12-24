@@ -20,7 +20,7 @@
 - 执行节点 `lab-node-v3` → `tcp://vvp-lab:22200`（真实 `libvirtd`/KVM，`kvm=true`，`relay_host=vvp-lab`，`max_memory_mb=8192`、`max_vcpu=8`、`max_domains=6`）。
 - 系统镜像 `ubuntu-22.04-amd64-v3`：真实经 `image.validate` 启动验证（sha256 `3b788f8261b332ecda073aae2d3eed458b54a824479c045a4902bc4861932143`）。
 - 模板：`ubuntu-22.04-kvm-2c4g`（id=2，2 vCPU/4096 MiB/30 GiB/isolated）；`ubuntu-22.04-kvm-1c2g`（id=7，1 vCPU/2048 MiB/20 GiB，E24）。
-- 客户环境样例：平台采集器从上述模板干净 Guest 收集的真实报告建模（`fixtures/v3/environment/customer-a-ubuntu2204-docker.json`，期望 Ubuntu 22.04 + Docker 24.0.7）。真实 Guest 无预装 Docker，由 Worker 离线资产安装 27.5.1，复现结论如实为 `DEGRADED`。
+- 客户环境样例：平台采集器从上述模板干净 Guest 收集的真实报告建模（`testdata/v3/environment/customer-a-ubuntu2204-docker.json`，期望 Ubuntu 22.04 + Docker 24.0.7）。真实 Guest 无预装 Docker，由 Worker 离线资产安装 27.5.1，复现结论如实为 `DEGRADED`。
 
 ## 3. 第一轮真实 KVM 垂直切片（保留）
 

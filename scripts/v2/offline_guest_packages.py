@@ -167,7 +167,7 @@ def main():
         contract = post(client, f"{scope}product-versions/{version['id']}/contracts", rules=[
             {"id": "amd64", "fact_key": "cpu.arch", "operator": "eq", "expected": "x86_64", "severity": "blocker"}])
         post(client, f"{scope}contracts/{contract['id']}/publish")
-        app = artifact(client, scope, version["id"], "script", "native", ROOT / "fixtures/smoke/app.py")
+        app = artifact(client, scope, version["id"], "script", "native", ROOT / "testdata/smoke/app.py")
         recipe = post(client, f"{scope}product-versions/{version['id']}/recipes", name="tree version with actual service", mode="native",
                       spec={"steps": [{"name": "verify-bind-and-start", "command": "set -e; tree --version | grep -F 'tree v2.0.2'; " + LAUNCH}],
                             "checks": [{"name": "http", "type": "http", "url": "http://127.0.0.1:18080/"}]})

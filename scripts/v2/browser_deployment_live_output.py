@@ -184,7 +184,7 @@ def main():
             evidence.update(project=scope, image_probe_job=probe)
             guest_id = None
             try:
-                sample = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+                sample = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
                 delivery = confirmed_plan(client, scope, snapshot, version, contract, sample)
                 box = post(client, scope + "sandboxes", name="real-time-output-guest", template_id=template,
                            plan_id=delivery["plan_id"], ttl_hours=1)

@@ -1,8 +1,8 @@
 <script setup>
 import { nextTick, ref } from 'vue'
 import { Plus, Trash2 } from '@lucide/vue'
-import schema from '../../../../schemas/deployment-contract.schema.json'
-import dictionary from '../../../../schemas/fact-dictionary.json'
+import schema from '../../../../shared/schemas/deployment-contract.schema.json'
+import dictionary from '../../../../shared/schemas/fact-dictionary.json'
 import { api } from '../../api'
 
 const props = defineProps({ projectId: Number, versionId: Number })

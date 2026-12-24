@@ -23,14 +23,14 @@ def main(out, frontend):
         if arch.strip() != "linux/amd64":
             raise RuntimeError(f"{name} {arch}")
     subprocess.run(["docker", "image", "save", "-o", str(images), *IMAGES], check=True)
-    names = ["docker-compose.yml", "backend/.env.example", "backend/requirements.txt", "backend/requirements-build.txt",
-             "backend/requirements-container.lock", "frontend/package-lock.json", "infra/nginx/workbench.conf", "README.md",
+    names = ["docker/docker-compose.yml", "backend/.env.example", "backend/requirements.txt", "backend/requirements-build.txt",
+             "backend/requirements-container.lock", "frontend/package-lock.json", "docker/nginx/workbench.conf", "README.md",
              *("artifacts/bin/" + name for name in ASSETS)]
     files = {name: ROOT / name for name in names}
     for name in ("DEPLOY.md", "USER_GUIDE.md"):
         current = ROOT / "docs" / name
         files[f"docs/{name}"] = current if current.is_file() else ROOT / "docs/history" / name
-    for pattern in ("docs/v2/*.md", "infra/host/*.sh", "infra/host-agent/*.service", "schemas/*.json"):
+    for pattern in ("docs/v2/*.md", "deploy/host/*.sh", "deploy/systemd/*.service", "shared/schemas/*.json"):
         files.update((path.relative_to(ROOT).as_posix(), path) for path in sorted(ROOT.glob(pattern)))
     files["frontend/dist/index.html"] = frontend / "index.html"
     files.update((f"frontend/dist/assets/{path.name}", path) for path in sorted((frontend / "assets").glob("*")))
@@ -43,7 +43,7 @@ def main(out, frontend):
             data.mode = 0o755 if executable else 0o644
             with path.open("rb") as source:
                 tar.addfile(data, source)
-    shutil.copyfile(ROOT / "infra/host/offline-deploy.sh", installer)
+    shutil.copyfile(ROOT / "deploy/host/offline-deploy.sh", installer)
     with (out / "SHA256SUMS").open("w", encoding="ascii", newline="\n") as manifest:
         for path in (images, bundle, installer):
             with path.open("rb") as source:

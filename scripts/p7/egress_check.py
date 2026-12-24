@@ -25,7 +25,7 @@ def main():
     client.headers["Authorization"] = "Bearer "+token
     base = "projects/"+str(int(os.environ["VVP_PROJECT_ID"]))+"/"
     service = docker("run", "-d", "--rm", "--network", network, "--read-only", "--cap-drop=ALL",
-                     "--tmpfs", "/opt/vvp-app:uid=10001,mode=0700", "-v", f"{ROOT}/fixtures/smoke:/sample:ro",
+                     "--tmpfs", "/opt/vvp-app:uid=10001,mode=0700", "-v", f"{ROOT}/testdata/smoke:/sample:ro",
                      "vvp/platform-backend:1.0.0", "python", "/sample/app.py", "18080")
     results = {}
     try:

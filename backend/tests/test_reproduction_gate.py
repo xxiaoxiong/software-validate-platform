@@ -15,7 +15,7 @@ from app.models import EnvironmentSnapshot
 from app.sandbox.service import evaluate_reproduction
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE = ROOT / "fixtures" / "environment" / "customer-a-ubuntu2204.json"
+FIXTURE = ROOT / "testdata" / "environment" / "customer-a-ubuntu2204.json"
 
 RULES = [
     {

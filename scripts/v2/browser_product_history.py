@@ -180,7 +180,7 @@ def verify(client, settings, evidence):
     evidence.update(project=project, image_probe=probe)
     try:
         product = next(row for row in client.get(scope + "products").raise_for_status().json() if row["name"] == "受控运行真实样例")
-        first_asset = artifact(client, scope, original, "script", "native", ROOT / "fixtures/smoke/app.py")
+        first_asset = artifact(client, scope, original, "script", "native", ROOT / "testdata/smoke/app.py")
         first_recipe = post(client, f"{scope}product-versions/{original}/recipes", name="实际 HTTP 部署", mode="native", spec={
             "offline_only": True, "steps": [{"name": "launch-actual-http", "command": LAUNCH}],
             "checks": [{"name": "native-http", "type": "http", "url": "http://127.0.0.1:18080/"}],

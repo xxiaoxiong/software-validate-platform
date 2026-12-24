@@ -59,8 +59,8 @@ def schemas_dir() -> Path:
     configured = get_settings().schemas_dir
     if configured:
         return Path(configured).resolve()
-    # backend/app/environment/normalize.py -> 仓库根 schemas/
-    return Path(__file__).resolve().parents[3] / "schemas"
+    # backend/app/environment/normalize.py -> 仓库根 shared/schemas/
+    return Path(__file__).resolve().parents[3] / "shared/schemas"
 
 
 @lru_cache

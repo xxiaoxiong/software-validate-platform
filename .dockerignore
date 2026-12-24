@@ -3,9 +3,11 @@
 var
 artifacts
 docs
-fixtures
-collector
-host-agent
+testdata
+agents
+deploy
+docker
+log
 scripts
 tests
 .screenshots

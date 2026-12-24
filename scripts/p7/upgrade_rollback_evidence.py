@@ -78,7 +78,7 @@ def compose(*args: str, input_bytes: bytes | None = None, timeout: int = 900,
     if extra_env:
         env.update(extra_env)
     cmd = [
-        "docker", "compose", "-p", PROJECT, "--env-file", ENV_FILE, "-f", str(ROOT / "docker-compose.yml"), *args,
+        "docker", "compose", "-p", PROJECT, "--env-file", ENV_FILE, "-f", str(ROOT / "docker/docker-compose.yml"), *args,
     ]
     started = time.time()
     result = subprocess.run(
@@ -174,7 +174,7 @@ def create_project(token: str, key: str, name: str) -> int:
 
 
 def upload_marker(token: str, project_id: int) -> tuple[int, str]:
-    fixture = ROOT / "fixtures/smoke/app.py"
+    fixture = ROOT / "testdata/smoke/app.py"
     data = fixture.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     headers = auth_headers(token)

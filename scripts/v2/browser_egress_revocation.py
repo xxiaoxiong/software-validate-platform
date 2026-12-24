@@ -40,7 +40,7 @@ app.ThreadingHTTPServer(('0.0.0.0', 18080), Handler).serve_forever()
 def start_fixture(name):
     container = docker(
         "run", "-d", "--rm", "--name", name, "--label", f"vvp.owner={OWNER}", "--network", NETWORK,
-        "--read-only", "--cap-drop=ALL", "--mount", f"type=bind,source={ROOT / 'fixtures/smoke'},target=/sample,readonly",
+        "--read-only", "--cap-drop=ALL", "--mount", f"type=bind,source={ROOT / 'testdata/smoke'},target=/sample,readonly",
         "-w", "/sample", "vvp/platform-backend:knowledge-report-verified", "python", "-B", "-c", SERVER,
     )
     try:

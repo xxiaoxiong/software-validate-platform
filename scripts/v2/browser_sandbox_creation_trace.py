@@ -148,7 +148,7 @@ def main():
                 active = [item for item in all_nodes if item["enabled"] and item["capabilities"].get("kvm")]
                 node, = active
                 assert node["name"] == NODE
-                asset = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+                asset = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
                 recipe = post(client, f"{scope}product-versions/{version}/recipes", name="创建阶段验证", mode="native",
                               spec={"steps": [{"name": "核对制品文件", "command": "test -s /opt/vvp-artifacts/app.py"}]})
                 binding = {"snapshot_id": snapshot, "product_version_id": version, "contract_version_id": contract,

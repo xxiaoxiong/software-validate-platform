@@ -18,10 +18,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "artifacts" / "v3" / "fixtures"
-DOCKER_SRC = ROOT / "fixtures" / "v3" / "docker"
-DOCKER_SCRIPT_SRC = ROOT / "fixtures" / "v3" / "docker-script"
-NATIVE_SRC = ROOT / "fixtures" / "v3" / "native"
-NATIVE_FAIL_SRC = ROOT / "fixtures" / "v3" / "native-fail"
+DOCKER_SRC = ROOT / "testdata" / "v3" / "docker"
+DOCKER_SCRIPT_SRC = ROOT / "testdata" / "v3" / "docker-script"
+NATIVE_SRC = ROOT / "testdata" / "v3" / "native"
+NATIVE_FAIL_SRC = ROOT / "testdata" / "v3" / "native-fail"
 MIB = 1024 * 1024
 GIB = 1024 * MIB
 

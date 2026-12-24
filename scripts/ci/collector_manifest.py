@@ -11,7 +11,7 @@ ARCHITECTURES = {"amd64": 62, "arm64": 183}
 
 def main():
     directory = ROOT / "artifacts/bin"
-    version = (ROOT / "collector/VERSION").read_text(encoding="ascii").strip()
+    version = (ROOT / "agents/collector/VERSION").read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("Collector VERSION must identify the build")
     entries = {}

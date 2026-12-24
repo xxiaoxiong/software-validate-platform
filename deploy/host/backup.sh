@@ -11,8 +11,8 @@
 #         需要时请单独备份 $VVP_IMAGES_DIR。
 #
 # 用法：
-#   sudo bash infra/host/backup.sh
-#   sudo VVP_BACKUP_DIR=/backup/vvp VVP_BACKUP_KEEP=14 bash infra/host/backup.sh
+#   sudo bash deploy/host/backup.sh
+#   sudo VVP_BACKUP_DIR=/backup/vvp VVP_BACKUP_KEEP=14 bash deploy/host/backup.sh
 #
 # 退出码：0 成功；1 失败（任一必需步骤失败）。
 set -uo pipefail

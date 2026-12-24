@@ -129,7 +129,7 @@ def main():
             scope, template, snapshot, version, contract, probe = create_assets(client, credentials)
             evidence.update(project=scope, image_probe=probe)
             try:
-                asset = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+                asset = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
                 recipe = post(client, f"{scope}product-versions/{version}/recipes", name="中断启动验证", mode="native",
                               spec={"steps": [{"name": "核对制品", "command": "test -s /opt/vvp-artifacts/app.py"}]})
                 binding = {"snapshot_id": snapshot, "product_version_id": version, "contract_version_id": contract,

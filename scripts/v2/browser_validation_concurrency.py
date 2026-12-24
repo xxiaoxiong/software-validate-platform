@@ -87,7 +87,7 @@ def exercise(client, credentials, evidence):
     foreign = None
     guest = None
     try:
-        installed = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+        installed = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
         recipe = post(client, f"{scope}product-versions/{version}/recipes", name="隔离沙箱 HTTP 样例", mode="native",
                       spec={"steps": [{"name": "启动实际 HTTP 服务", "command": LAUNCH}],
                             "checks": [{"name": "HTTP 探测", "type": "http", "url": "http://127.0.0.1:18080/"}]})

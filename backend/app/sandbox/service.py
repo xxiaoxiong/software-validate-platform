@@ -1139,7 +1139,7 @@ def _collector_binary(arch: str) -> Path:
                 Path("../artifacts/bin") / name,
                 Path(settings.storage_root).parent / "bin" / name,
                 Path("artifacts/bin") / name,
-                Path("collector") / name,
+                Path("agents/collector") / name,
             ]
         )
     # 配置项（含 .env 文件）优先；pydantic-settings 只把 .env 读进 Settings，不会注入进程环境变量，

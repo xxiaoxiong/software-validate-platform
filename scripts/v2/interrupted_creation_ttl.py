@@ -78,7 +78,7 @@ def run(client, settings, evidence):
         sibling_resources = owned_resources(sibling_id, before["domain_name"], before["ssh_port"])
         assert sibling_resources["domains"] and sibling_resources["reservations"] == ["RESERVED"]
         base_before = docker("exec", NODE, "sha256sum", base_image).split()[0]
-        asset = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+        asset = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
         recipe = post(client, f"{scope}product-versions/{version}/recipes", name="TTL 启动恢复", mode="native",
                       spec={"steps": [{"name": "核对制品", "command": "test -s /opt/vvp-artifacts/app.py"}]})
         binding = {"snapshot_id": snapshot, "product_version_id": version, "contract_version_id": contract,

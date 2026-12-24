@@ -9,7 +9,7 @@ import jsonschema
 from app.compatibility.engine import validate_rules
 
 ROOT = Path(__file__).resolve().parents[2]
-SAMPLES = ROOT / "fixtures/schema"
+SAMPLES = ROOT / "testdata/schema"
 
 
 def _load(path: Path) -> dict:
@@ -18,13 +18,13 @@ def _load(path: Path) -> dict:
 
 def test_contract_schema_accepts_real_published_contract() -> None:
     contract = _load(SAMPLES / "contract-published.json")
-    schema = _load(ROOT / "schemas/deployment-contract.schema.json")
+    schema = _load(ROOT / "shared/schemas/deployment-contract.schema.json")
     jsonschema.Draft7Validator(schema).validate({"rules": contract["rules"]})
 
 
 def test_plan_schema_accepts_real_generated_plan() -> None:
     plan = _load(SAMPLES / "native-plan.json")
-    schema = _load(ROOT / "schemas/reproduction-plan.schema.json")
+    schema = _load(ROOT / "shared/schemas/reproduction-plan.schema.json")
     jsonschema.Draft7Validator(schema).validate(plan["plan"])
 
 

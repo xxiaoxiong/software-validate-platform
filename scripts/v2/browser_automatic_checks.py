@@ -184,7 +184,7 @@ def main():
             evidence.update(project=scope, probe=probe)
             guest_id = None
             try:
-                delivery = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+                delivery = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
                 compatibility = post(client, scope + "compatibility-runs", snapshot_id=snapshot, product_version_id=version,
                                      contract_version_id=contract, artifact_id=delivery)
                 plan = post(client, scope + "reproduction-plans", run_id=compatibility["id"])

@@ -9,10 +9,10 @@
 ```bash
 bash scripts/ci/build.sh                     # 构建前端 dist、采集器与 Host Agent
 cp -n backend/.env.example backend/.env      # 设置 VVP_JWT_SECRET、POSTGRES_PASSWORD 等
-docker compose --env-file backend/.env up -d --build --wait
+docker compose --env-file backend/.env -f docker/docker-compose.yml up -d --build --wait
 ```
 构建后端镜像会执行 Alembic `upgrade head`（一次性 `migrate` 服务）。
-Windows 开发机可使用 WSL2 构建；仓库已有隔离实验室栈参考（见 `scripts/ci/local.ps1` 与 `infra/lab-node/compose.override.yml`）。
+Windows 开发机可使用 WSL2 构建；仓库已有隔离实验室栈参考（见 `scripts/ci/local.ps1` 与 `docker/lab-node/compose.override.yml`）。
 
 ## 3. V3 新增环境变量
 | 变量 | 默认 | 说明 |
@@ -46,7 +46,7 @@ Windows 开发机可使用 WSL2 构建；仓库已有隔离实验室栈参考（
 ## 6. 隔离实验室栈（本次验证）
 本次工程验证使用独立栈（项目名 `vvpv3`，端口 18288/18289/18290，PostgreSQL 55442，网络 172.30.89.0/24，挂接既有真实 KVM 节点网络 `vvp-local-lab`）：
 ```bash
-docker compose --env-file artifacts/v3/stack.env -f docker-compose.yml -f infra/lab-node/compose.override.yml up -d --build --wait
+docker compose --env-file artifacts/v3/stack.env -f docker/docker-compose.yml -f docker/lab-node/compose.override.yml up -d --build --wait
 ```
 `artifacts/v3/stack.env` 含本地随机密钥且被 `.gitignore` 忽略，不提交。该栈绑定既有 `vvp-lab` 节点（`tcp://vvp-lab:22200`，`relay_host=vvp-lab`）与本地已下载的 jammy 镜像。用户工作台：`http://127.0.0.1:18288/`，应用访问题 8090（`*.verify-apps.localhost`）。
 

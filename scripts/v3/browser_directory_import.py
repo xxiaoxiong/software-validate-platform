@@ -14,7 +14,7 @@ BASE = os.environ.get("VVP_V3_BASE_URL", "http://127.0.0.1:18288")
 API = BASE + "/api/v1"
 PASSWORD = os.environ.get("VVP_V3_ADMIN_PASSWORD", "")
 DELIVERY = Path(os.environ.get("VVP_V3_DOCKER_DELIVERY", str(ROOT / "artifacts" / "v3" / "fixtures" / "delivery-v2.1")))
-ENV_REPORT = Path(os.environ.get("VVP_V3_ENV_REPORT", str(ROOT / "fixtures" / "v3" / "environment" / "customer-a-ubuntu2204-docker.json")))
+ENV_REPORT = Path(os.environ.get("VVP_V3_ENV_REPORT", str(ROOT / "testdata" / "v3" / "environment" / "customer-a-ubuntu2204-docker.json")))
 EVIDENCE = Path(os.environ.get("VVP_V3_EVIDENCE_DIR", str(ROOT / "artifacts" / "v3" / "evidence")))
 EVIDENCE.mkdir(parents=True, exist_ok=True)
 

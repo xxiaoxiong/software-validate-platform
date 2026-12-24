@@ -1,7 +1,7 @@
 """Host Agent 客户端（P4-02）。
 
 后端不持有 libvirt 权限，只通过受限 Agent 的 HTTP-over-UnixSocket/TCP 接口执行类型化操作。
-协议与 `host-agent/` 实现严格对齐：只传登记值（镜像名、CPU 基线名、端口池内端口），
+协议与 `agents/host-agent/` 实现严格对齐：只传登记值（镜像名、CPU 基线名、端口池内端口），
 不传绝对路径、不传 libvirt XML、不传任意命令。
 """
 from __future__ import annotations

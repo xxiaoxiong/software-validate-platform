@@ -10,8 +10,10 @@ __pycache__/
 .ruff_cache/
 node_modules/
 dist/
-/collector/collector
-/host-agent/hostagent
+/agents/collector/collector
+/agents/host-agent/hostagent
+/log/*
+!/log/.gitkeep
 .envrc
 *.pem
 *.key

@@ -91,7 +91,7 @@ def wait_for_process_marker(client, guest, seconds=120):
 
 
 def cases(client, scope, template, snapshot, version, contract, evidence):
-    native = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+    native = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
     docker = artifact(client, scope, version, "docker-archive", "docker", ROOT / "artifacts/bin/nginx-1.27-alpine.tar")
     scenarios = [
         ("native", "native", native, {"steps": [{"name": "launch-real-native", "command": LAUNCH}],

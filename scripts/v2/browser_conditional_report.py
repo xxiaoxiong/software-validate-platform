@@ -14,7 +14,7 @@ from managed_deployment import LAUNCH, STAGE, artifact, create_assets, post
 
 
 def provision(client, scope, template, snapshot, version, contract):
-    package = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+    package = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
     recipe = post(client, f"{scope}product-versions/{version}/recipes", name="工程样例报告漂移复测", mode="native", spec={
         "steps": [{"name": "启动真实服务并更改 Guest 时区", "command": LAUNCH + "; sudo timedatectl set-timezone Etc/GMT+3"}],
         "checks": [{"name": "真实原生 HTTP", "type": "http", "url": "http://127.0.0.1:18080/"}],

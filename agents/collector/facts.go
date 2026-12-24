@@ -1,6 +1,6 @@
 package main
 
-// 环境事实与报告结构，字段与 schemas/environment-report.schema.json 严格对应。
+// 环境事实与报告结构，字段与 shared/schemas/environment-report.schema.json 严格对应。
 // 注意：不要向 JSON 增加 Schema 未声明的字段。
 
 type Tool struct {

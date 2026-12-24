@@ -132,7 +132,7 @@ def main():
             client.headers["Authorization"] = "Bearer " + account["access_token"]
             scope, template, snapshot, version, _, probe = create_assets(client, credentials)
             try:
-                installed = artifact(client, scope, version, "script", "native", ROOT / "fixtures/smoke/app.py")
+                installed = artifact(client, scope, version, "script", "native", ROOT / "testdata/smoke/app.py")
                 recipe = post(client, f"{scope}product-versions/{version}/recipes", name="预检制品准备", mode="native",
                               spec={"steps": [{"name": "启动样例服务", "command": LAUNCH}],
                                     "checks": [{"name": "实际 HTTP", "type": "http", "url": "http://127.0.0.1:18080/"}]})

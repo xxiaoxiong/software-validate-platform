@@ -5,16 +5,16 @@
 #       可选安装 TCP drop-in（跨机调用平台时才需要），最后做一次真实自检。
 #
 # 用法（在目标 Linux 主机上以 root 执行）：
-#   sudo VVP_AGENT_TOKEN='<从密钥管理系统取>  bash infra/host/install-agent.sh
-#   sudo bash infra/host/install-agent.sh --binary /path/vvp-host-agent-linux-amd64 --tcp 0.0.0.0:22200
-#   sudo bash infra/host/install-agent.sh --no-tcp          # 仅 Unix Socket（平台与 Agent 同机）
+#   sudo VVP_AGENT_TOKEN='<从密钥管理系统取>  bash deploy/host/install-agent.sh
+#   sudo bash deploy/host/install-agent.sh --binary /path/vvp-host-agent-linux-amd64 --tcp 0.0.0.0:22200
+#   sudo bash deploy/host/install-agent.sh --no-tcp          # 仅 Unix Socket（平台与 Agent 同机）
 #
 # 环境变量：
 #   VVP_AGENT_BINARY     待安装二进制路径（默认 <repo>/artifacts/bin/vvp-host-agent-linux-amd64）
 #   VVP_AGENT_TOKEN      Bearer token 明文；不提供且 token 文件不存在时随机生成并只显示一次
 #   VVP_AGENT_TOKEN_FILE token 文件路径（默认 /etc/vvp/agent.token）
 #   VVP_AGENT_TCP        TCP 监听地址（默认空 = 不启用 TCP）
-#   VVP_AGENT_UNIT_SRC   systemd 单元源文件（默认 <repo>/infra/host-agent/vvp-host-agent.service）
+#   VVP_AGENT_UNIT_SRC   systemd 单元源文件（默认 <repo>/deploy/systemd/vvp-host-agent.service）
 #
 # 安全约束：token 只从环境变量/参数或已有文件读取，脚本内不写死任何密钥；token 文件 0600、目录 0700。
 set -uo pipefail
@@ -25,7 +25,7 @@ REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BINARY="${VVP_AGENT_BINARY:-$REPO_DIR/artifacts/bin/vvp-host-agent-linux-amd64}"
 TOKEN_FILE="${VVP_AGENT_TOKEN_FILE:-/etc/vvp/agent.token}"
 TCP_ADDR="${VVP_AGENT_TCP:-}"
-UNIT_SRC="${VVP_AGENT_UNIT_SRC:-$REPO_DIR/infra/host-agent/vvp-host-agent.service}"
+UNIT_SRC="${VVP_AGENT_UNIT_SRC:-$REPO_DIR/deploy/systemd/vvp-host-agent.service}"
 
 INSTALL_BIN=/usr/local/bin/vvp-host-agent
 UNIT_DST=/etc/systemd/system/vvp-host-agent.service
@@ -58,7 +58,7 @@ done
 step "0. 环境检查"
 [ "$(id -u)" -eq 0 ] || die "必须以 root 执行（需要写 /usr/local/bin、/etc/systemd/system、/etc/vvp）"
 command -v systemctl >/dev/null 2>&1 || die "本机无 systemd（systemctl 不存在），无法安装为服务"
-[ -f "$BINARY" ] || die "二进制不存在: $BINARY（先构建 collector/host-agent 或指定 --binary）"
+[ -f "$BINARY" ] || die "二进制不存在: $BINARY（先构建 agents/collector、agents/host-agent 或指定 --binary）"
 [ -f "$UNIT_SRC" ] || die "systemd 单元源文件不存在: $UNIT_SRC"
 ok "root + systemd + 源文件齐备"
 

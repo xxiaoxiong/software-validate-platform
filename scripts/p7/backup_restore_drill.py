@@ -225,7 +225,7 @@ def main() -> int:
         "artifacts": sorted(p.name for p in EVID.iterdir() if p.is_file()),
     }
     FINDINGS.append("恢复演练在同一 PostgreSQL 实例的临时库进行，未模拟整机故障；dump 文件保留了 SHA-256，可用于离线归档比对。")
-    FINDINGS.append("真实备份/恢复脚本 infra/host/backup.sh、restore.sh 面向 Linux+docker 环境；Windows 开发机用本脚本的等价 docker exec 链路实测。")
+    FINDINGS.append("真实备份/恢复脚本 deploy/host/backup.sh、restore.sh 面向 Linux+docker 环境；Windows 开发机用本脚本的等价 docker exec 链路实测。")
     save("result.json", result)
     log(f"P7-07 完成：{passed}/{total} 通过，状态 {result['status']}")
     return 0 if passed == total else 1

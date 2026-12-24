@@ -185,7 +185,7 @@ def browser_transfer(client, password, scope, guest_id, digest, evidence):
                         resumed_chunks=len(remaining), completed_commit_repeat=True,
                         completed=screenshot(page, "1440x900", "guest-direct-upload-completed"))
 
-        small = ROOT / "fixtures/smoke/app.py"
+        small = ROOT / "testdata/smoke/app.py"
         dialog = transfer_dialog(page, small)
         blocked = re.compile(r"/upload-sessions/[^/]+/chunks/0$")
         page.route(blocked, lambda request: request.abort("connectionfailed"))

@@ -2,8 +2,8 @@
 # P7-06 交付部署：Linux 执行主机前置检查（只读，不修改系统）
 #
 # 用法：
-#   sudo bash infra/host/preflight.sh
-#   sudo VVP_MIN_MEM_GIB=16 VVP_MIN_IMAGES_DISK_GIB=200 bash infra/host/preflight.sh
+#   sudo bash deploy/host/preflight.sh
+#   sudo VVP_MIN_MEM_GIB=16 VVP_MIN_IMAGES_DISK_GIB=200 bash deploy/host/preflight.sh
 #
 # 退出码：
 #   0 = 所有必需项通过（允许存在 WARN）
@@ -367,7 +367,7 @@ if [ -x "$VVP_AGENT_BIN" ]; then
 elif [ -f "$VVP_AGENT_BIN" ]; then
     fail agent_bin "$VVP_AGENT_BIN 存在但不可执行"
 else
-    warn agent_bin "$VVP_AGENT_BIN 不存在（尚未安装 Agent，可用 infra/host/install-agent.sh 安装）"
+    warn agent_bin "$VVP_AGENT_BIN 不存在（尚未安装 Agent，可用 deploy/host/install-agent.sh 安装）"
 fi
 
 # ------------------------------------------------------------------ 8. 汇总

@@ -84,7 +84,7 @@ def main():
         scope = f"{sandbox_list}/{evidence['sandbox_id']}"
         try:
             assert wait_job(client, guest["job_id"])["status"] == "SUCCEEDED"
-            fixture = (ROOT / "fixtures/smoke/preview.py").read_bytes()
+            fixture = (ROOT / "testdata/smoke/preview.py").read_bytes()
             upload = client.post(scope + "/files/upload", files={"file": ("preview.py", fixture)},
                                  data={"path": "/home/vvp/preview.py"}).raise_for_status().json()
             assert upload["sha256"] == hashlib.sha256(fixture).hexdigest()
