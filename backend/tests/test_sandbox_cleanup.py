@@ -14,9 +14,22 @@ from sqlalchemy import func, select
 
 from app.db import SessionLocal
 from app.errors import ApiError
-from app.models import ExecutionNode, Reservation, Sandbox, utcnow
+from app.models import (
+    ApplicationEndpoint,
+    Artifact,
+    DeploymentRecipe,
+    DeploymentRun,
+    ExecutionNode,
+    Product,
+    ProductVersion,
+    Reservation,
+    Sandbox,
+    utcnow,
+)
 from app.sandbox.service import (
+    _compose_restore_command,
     _fail_sandbox,
+    _restore_runtime_after_start,
     create_sandbox,
     delete_sandbox,
     reap_expired,
@@ -25,6 +38,7 @@ from app.sandbox.service import (
     start_sandbox,
     stop_sandbox,
 )
+from app.workbench.endpoints import probe_endpoint
 from app.worker import run_reaper_once
 
 
@@ -158,3 +172,112 @@ def test_deleted_guest_rejects_delayed_lifecycle_operations(project_id: int) -> 
     assert delete_sandbox(sandbox_id) == {"state": "DELETED"}
     _assert_released(sandbox_id)
     assert _reserved_vcpu(node_id) == 0
+
+
+class _FakeConnector:
+    def __init__(self, results: list[int]) -> None:
+        self.commands: list[str] = []
+        self.results = list(results)
+        self.closed = False
+
+    def exec(self, command: str, *, timeout: int = 300, **_kwargs):
+        from types import SimpleNamespace
+
+        self.commands.append(command)
+        code = self.results.pop(0) if self.results else 0
+        return SimpleNamespace(exit_code=code, stdout="", stderr="restore stderr" if code else "")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _seed_deployed_sandbox(project_id: int, spec: dict) -> int:
+    with SessionLocal() as session:
+        product = Product(project_id=project_id, name=f"restore-{uuid.uuid4().hex[:8]}")
+        session.add(product)
+        session.flush()
+        version = ProductVersion(product_id=product.id, version="1.0")
+        session.add(version)
+        session.flush()
+        artifact = Artifact(
+            project_id=project_id, product_version_id=version.id, name="compose.yaml", kind="compose",
+            sha256="0" * 64, storage_path="artifacts/demo", state="READY",
+        )
+        session.add(artifact)
+        session.flush()
+        recipe = DeploymentRecipe(
+            project_id=project_id, product_version_id=version.id, name="restore-recipe",
+            mode="docker", state="published", spec=spec,
+        )
+        session.add(recipe)
+        session.flush()
+        sandbox = Sandbox(project_id=project_id, name=f"restore-sbx-{uuid.uuid4().hex[:8]}", state="STOPPED", backend="kvm")
+        session.add(sandbox)
+        session.flush()
+        session.add(DeploymentRun(
+            project_id=project_id, sandbox_id=sandbox.id, product_version_id=version.id,
+            artifact_id=artifact.id, recipe_id=recipe.id, mode="docker", state="SUCCEEDED",
+        ))
+        session.commit()
+        return sandbox.id
+
+
+def test_compose_restore_command_contains_dockerd_and_compose_up() -> None:
+    ensure, up = _compose_restore_command({
+        "remote_dir": "/opt/vvp-app", "work_dir": "demo", "compose_file": "compose.yaml",
+        "env_file": ".env", "project_name": "demoapp", "offline_only": True, "variables": {"A": "b"},
+    })
+    assert "dockerd" in ensure and "docker info" in ensure and "systemctl start docker" in ensure
+    assert "cd /opt/vvp-app/demo" in up
+    assert "export A=b" in up
+    assert "compose -p demoapp -f compose.yaml --env-file .env up -d --remove-orphans --pull never --no-build" in up
+
+
+def test_restart_restores_compose_runtime(project_id: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    sandbox_id = _seed_deployed_sandbox(project_id, {
+        "install_strategy": "compose", "remote_dir": "/opt/vvp-app", "work_dir": "demo",
+        "compose_file": "compose.yaml", "env_file": ".env", "project_name": "demoapp", "offline_only": True,
+    })
+    connector = _FakeConnector([0, 0])
+    monkeypatch.setattr("app.sandbox.service._ssh_connector", lambda session, sandbox: connector)
+
+    result = _restore_runtime_after_start(sandbox_id)
+
+    assert result["status"] == "RESTORED" and result["compose_up_exit"] == 0
+    assert len(connector.commands) == 2 and "dockerd" in connector.commands[0]
+    assert "compose -p demoapp" in connector.commands[1] and "--pull never --no-build" in connector.commands[1]
+    assert connector.closed
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        assert (sandbox.detail or {}).get("app_restore", {}).get("status") == "RESTORED"
+
+
+def test_restart_reports_failed_app_restore_without_raising(project_id: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    sandbox_id = _seed_deployed_sandbox(project_id, {
+        "install_strategy": "compose", "remote_dir": "/opt/vvp-app", "work_dir": "demo", "compose_file": "compose.yaml",
+    })
+    connector = _FakeConnector([0, 1])
+    monkeypatch.setattr("app.sandbox.service._ssh_connector", lambda session, sandbox: connector)
+
+    result = _restore_runtime_after_start(sandbox_id)
+
+    assert result["status"] == "FAILED" and "Compose 应用恢复失败" in result["error"]
+    with SessionLocal() as session:
+        sandbox = session.get(Sandbox, sandbox_id)
+        assert (sandbox.detail or {}).get("app_restore", {}).get("status") == "FAILED"
+
+
+def test_probe_stopped_sandbox_reports_environment_not_running(project_id: int) -> None:
+    with SessionLocal() as session:
+        sandbox = Sandbox(project_id=project_id, name=f"stopped-{uuid.uuid4().hex[:8]}", state="STOPPED", backend="kvm")
+        session.add(sandbox)
+        session.flush()
+        endpoint = ApplicationEndpoint(
+            project_id=project_id, sandbox_id=sandbox.id, name="app", port=9999, probe_status="REACHABLE",
+        )
+        session.add(endpoint)
+        session.commit()
+        detail = probe_endpoint(session, endpoint)
+        assert endpoint.probe_status == "SANDBOX_NOT_RUNNING"
+        assert detail["layers"][0]["layer"] == "sandbox" and "STOPPED" in detail["layers"][0]["detail"]
+        session.commit()

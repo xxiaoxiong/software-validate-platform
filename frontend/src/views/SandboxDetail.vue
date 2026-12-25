@@ -359,7 +359,12 @@ async function runOperation(label, action, options = {}) {
     if (data && data.job_id) {
       job.value = await waitJob(data.job_id, { timeoutMs: options.timeoutMs || 900000, intervalMs: 2000 })
       if (job.value.status === 'SUCCEEDED') {
-        notice.value = `${label}完成（任务 #${job.value.id}）`
+        const restore = job.value.result?.app_restore
+        if (restore?.status === 'FAILED') {
+          error.value = `${label}完成，但已部署应用未自动恢复：${restore.error || '请在终端核对应用服务状态'}`
+        } else {
+          notice.value = `${label}完成（任务 #${job.value.id}）`
+        }
       } else {
         error.value = `${label}未完成 · ${errorMessage(job.value.error) || job.value.status}`
       }

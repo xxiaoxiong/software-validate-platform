@@ -24,6 +24,7 @@ from app.db import SessionLocal
 from app.errors import ApiError
 from app.models import (
     ApplicationEndpoint,
+    DeploymentRecipe,
     DeploymentRun,
     EnvironmentFact,
     EnvironmentProfile,
@@ -1360,6 +1361,136 @@ def require_sandbox_open(sandbox: Sandbox) -> None:
         raise ApiError("SANDBOX_RECOVERY_REQUIRED", "沙箱创建已中断，请核对节点状态后清理", status_code=409)
 
 
+def _compose_restore_command(spec: dict[str, Any]) -> tuple[str, str]:
+    """根据部署配方生成 Guest 重启后的恢复命令：确保 Docker 守护进程运行并幂等拉起 Compose 服务。"""
+    docker = str(spec.get("docker_cmd") or "sudo docker")
+    ensure_docker = (
+        f"set -e; if ! {docker} info >/dev/null 2>&1; then "
+        "if sudo systemctl cat docker.service >/dev/null 2>&1; then sudo systemctl start docker >/dev/null 2>&1 || true; fi; "
+        f"if ! {docker} info >/dev/null 2>&1; then "
+        "sudo sh -c 'nohup dockerd --host=unix:///var/run/docker.sock >/var/log/dockerd.log 2>&1 &'; fi; "
+        f"for i in $(seq 1 40); do {docker} info >/dev/null 2>&1 && break; sleep 2; done; fi; {docker} info >/dev/null 2>&1"
+    )
+    remote_dir = str(spec.get("remote_dir", "/opt/vvp-app"))
+    work_dir = str(spec.get("work_dir") or "").strip("/")
+    workdir = f"{remote_dir}/{work_dir}" if work_dir else remote_dir
+    compose_file = str(spec.get("compose_file", "docker-compose.yml"))
+    env_file = str(spec.get("env_file") or "")
+    project_name = str(spec.get("project_name") or "")
+    exports = "".join(
+        f"export {shlex.quote(name + '=' + value)}\n"
+        for name, value in (spec.get("variables") or {}).items()
+    )
+    parts = [docker, "compose"]
+    if project_name:
+        parts += ["-p", shlex.quote(project_name)]
+    parts += ["-f", shlex.quote(compose_file)]
+    if env_file:
+        parts += ["--env-file", shlex.quote(env_file)]
+    offline_flags = " --pull never --no-build" if spec.get("offline_only") else ""
+    compose_up = f"cd {shlex.quote(workdir)} && {exports}{' '.join(parts)} up -d --remove-orphans{offline_flags}"
+    return ensure_docker, compose_up
+
+
+def _restore_runtime_after_start(sandbox_id: int, op_id: int | None = None) -> dict[str, Any]:
+    """Guest 重启后恢复已部署应用运行时：Compose 启动 dockerd 并幂等拉起服务，原生模式确保 systemd 服务运行。"""
+    with SessionLocal() as session:
+        run = session.scalar(select(DeploymentRun).where(
+            DeploymentRun.sandbox_id == sandbox_id,
+            DeploymentRun.state.in_(("SUCCEEDED", "CHECKS_FAILED")),
+        ).order_by(DeploymentRun.id.desc()).limit(1))
+        if run is None:
+            return {"status": "SKIPPED", "reason": "NO_DEPLOYMENT"}
+        recipe = session.get(DeploymentRecipe, run.recipe_id)
+        if recipe is None:
+            return {"status": "SKIPPED", "reason": "RECIPE_MISSING"}
+        sandbox = session.get(Sandbox, sandbox_id)
+        if sandbox is None:
+            return {"status": "SKIPPED", "reason": "SANDBOX_MISSING"}
+        mode = run.mode
+        run_id = run.id
+        spec = dict(recipe.spec or {})
+        connector = _ssh_connector(session, sandbox)
+        if op_id is None:
+            op = _record_operation(session, sandbox_id, "app_restore", {"run_id": run_id, "mode": mode})
+            session.commit()
+            op_id = op.id
+    result: dict[str, Any] = {"run_id": run_id, "mode": mode}
+    error = ""
+    try:
+        strategy = str(spec.get("install_strategy") or "compose")
+        if mode == "docker" and strategy == "compose":
+            ensure_docker, compose_up = _compose_restore_command(spec)
+            prepare = connector.exec(ensure_docker, timeout=180)
+            result["dockerd_exit"] = prepare.exit_code
+            if prepare.exit_code != 0:
+                raise ApiError("APP_RESTORE_FAILED",
+                               f"Docker 守护进程未能恢复：{(prepare.stderr or prepare.stdout)[-500:]}", status_code=502)
+            up = connector.exec(compose_up, timeout=600)
+            result["compose_up_exit"] = up.exit_code
+            if up.exit_code != 0:
+                raise ApiError("APP_RESTORE_FAILED",
+                               f"Compose 应用恢复失败：{(up.stderr or up.stdout)[-800:]}", status_code=502)
+            result["status"] = "RESTORED"
+            result["strategy"] = strategy
+        elif mode == "native" and spec.get("service"):
+            service = str(spec["service"])
+            active = connector.exec(f"systemctl is-active {shlex.quote(service)}", timeout=30)
+            result["service_active_before"] = active.exit_code == 0
+            if active.exit_code != 0:
+                started = connector.exec(f"sudo systemctl start {shlex.quote(service)}", timeout=180)
+                result["service_start_exit"] = started.exit_code
+                if started.exit_code != 0:
+                    raise ApiError("APP_RESTORE_FAILED",
+                                   f"系统服务 {service} 恢复失败：{(started.stderr or started.stdout)[-500:]}", status_code=502)
+            result["status"] = "RESTORED"
+            result["strategy"] = "systemd"
+            result["service"] = service
+        else:
+            result["status"] = "SKIPPED"
+            result["strategy"] = strategy or "none"
+            result["reason"] = "UNSUPPORTED_RECIPE"
+    except Exception as exc:
+        error = str(getattr(exc, "message", None) or exc)[:1000]
+        result["status"] = "FAILED"
+        result["error"] = error
+        logger.warning("sandbox.app_restore_failed", extra={"sandbox_id": sandbox_id, "run_id": run_id, "error": error})
+    finally:
+        connector.close()
+        with SessionLocal() as session:
+            op = session.get(SandboxOperation, op_id) if op_id else None
+            if op is not None:
+                _finish_operation(session, op, result=result, error=error)
+            row = session.get(Sandbox, sandbox_id, with_for_update=True)
+            if row is not None and not sandbox_is_closed(row):
+                row.detail = {**(row.detail or {}), "app_restore": {**result, "at": utcnow().isoformat()}}
+            session.commit()
+    return result
+
+
+def _probe_sandbox_endpoints(sandbox_id: int, *, attempts: int = 3, interval_seconds: float = 4.0) -> list[dict[str, Any]]:
+    """恢复应用后刷新该沙箱所有应用入口的探测结论，等待服务就绪（有限重试）。"""
+    from app.workbench.endpoints import probe_endpoint
+
+    summary: list[dict[str, Any]] = []
+    for attempt in range(max(1, attempts)):
+        with SessionLocal() as session:
+            endpoints = list(session.scalars(select(ApplicationEndpoint).where(
+                ApplicationEndpoint.sandbox_id == sandbox_id).order_by(ApplicationEndpoint.id)))
+            if not endpoints:
+                return []
+            summary = []
+            for endpoint in endpoints:
+                if attempt == 0 or endpoint.probe_status != "REACHABLE":
+                    probe_endpoint(session, endpoint)
+                summary.append({"endpoint_id": endpoint.id, "probe_status": endpoint.probe_status})
+            session.commit()
+        if all(item["probe_status"] == "REACHABLE" for item in summary) or attempt == attempts - 1:
+            break
+        time.sleep(interval_seconds)
+    return summary
+
+
 def start_sandbox(sandbox_id: int) -> dict[str, Any]:
     with SessionLocal() as session:
         sandbox = session.get(Sandbox, sandbox_id, with_for_update=True)
@@ -1403,7 +1534,13 @@ def start_sandbox(sandbox_id: int) -> dict[str, Any]:
     if profile_configured:
         _repair_system_profile_on_start(sandbox_id, profile)
         _refresh_environment_evidence(sandbox_id)
-    return {"state": "RUNNING"}
+    try:
+        app_restore = _restore_runtime_after_start(sandbox_id)
+    except Exception as exc:
+        logger.error("sandbox.app_restore_error", extra={"sandbox_id": sandbox_id}, exc_info=True)
+        app_restore = {"status": "FAILED", "error": str(exc)[:1000]}
+    endpoints = _probe_sandbox_endpoints(sandbox_id)
+    return {"state": "RUNNING", "app_restore": app_restore, "endpoints": endpoints}
 
 
 def _revoke_sessions(session: Session, sandbox_id: int) -> None:

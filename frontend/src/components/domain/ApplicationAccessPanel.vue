@@ -68,6 +68,7 @@ function probeBadge(ep) {
     LISTEN_LOCAL_ONLY: { status: 'DEGRADED', label: '仅监听本地' },
     UNREACHABLE: { status: 'FAIL', label: 'HTTP 无响应' },
     GATEWAY_ERROR: { status: 'FAIL', label: '中继异常' },
+    SANDBOX_NOT_RUNNING: { status: 'STOPPED', label: '环境未运行' },
     UNKNOWN: { status: 'UNKNOWN', label: '未探测' },
   }
   return map[ep?.probe_status] || map.UNKNOWN
@@ -78,6 +79,7 @@ function sourceLabel(source) {
 }
 
 function accessHint(ep) {
+  if (!sandboxReady.value) return '验证环境已停止，启动后可重新开启访问'
   if (endpointUrl(ep)) return `固定地址有效至 ${formatTime(ep.access.expires_at)}（随环境生命周期）`
   if (ep.access_state === 'revoked') return '访问已停用，开启后会重新生成地址'
   if (ep.access_state === 'expired') return '访问已过期，点击开启可恢复'
@@ -91,6 +93,7 @@ function probeAdvice(ep) {
     LISTEN_LOCAL_ONLY: `服务只监听 127.0.0.1:${ep.port}，外部中继无法连接`,
     UNREACHABLE: `端口 ${ep.port} 已监听，但 HTTP 请求未返回有效响应`,
     GATEWAY_ERROR: `无法通过 SSH 或中继连接端口 ${ep.port}`,
+    SANDBOX_NOT_RUNNING: '验证环境已停止',
   }
   const head = labels[ep?.probe_status] || `端口 ${ep?.port} 尚未通过可达性探测`
   const next = ep?.probe_detail?.next_step || ''
@@ -148,6 +151,10 @@ function openWindow(url, win) {
 
 async function openEndpoint(ep) {
   if (!props.canManage || busy.value) return
+  if (!sandboxReady.value) {
+    error.value = '验证环境已停止，请先点击页面顶部「启动」，待状态变为运行中后再开启应用。'
+    return
+  }
   busy.value = 'open-' + ep.id
   error.value = ''
   let win = null

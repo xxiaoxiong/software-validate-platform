@@ -93,7 +93,8 @@ const DEPLOY_STATES = {
 }
 const PROBE_LABELS = {
   REACHABLE: ['good', '可访问'], LISTEN_LOCAL_ONLY: ['warn', '仅监听本地'], NOT_LISTENING: ['bad', '未监听端口'],
-  UNREACHABLE: ['bad', '无法访问'], GATEWAY_ERROR: ['bad', '网关/中继异常'], UNKNOWN: ['neutral', '未探测'],
+  UNREACHABLE: ['bad', '无法访问'], GATEWAY_ERROR: ['bad', '网关/中继异常'],
+  SANDBOX_NOT_RUNNING: ['neutral', '环境未运行'], UNKNOWN: ['neutral', '未探测'],
 }
 const tabDefs = computed(() => [
   { key: 'overview', label: '概览' },

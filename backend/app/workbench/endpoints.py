@@ -345,10 +345,11 @@ def probe_endpoint(session: Session, endpoint: ApplicationEndpoint) -> dict[str,
     layers: list[dict[str, Any]] = []
     sandbox = session.get(Sandbox, endpoint.sandbox_id) if endpoint.sandbox_id else None
     if sandbox is None or sandbox.project_id != endpoint.project_id or sandbox.state != "RUNNING":
+        state = sandbox.state if sandbox is not None else "MISSING"
         detail = {"checked_at": utcnow().isoformat(), "layers": [
-            {"layer": "sandbox", "status": "FAIL", "detail": "验证环境未运行或不存在"}],
-            "next_step": "启动或重新创建验证环境后再探测"}
-        endpoint.probe_status = "UNREACHABLE"
+            {"layer": "sandbox", "status": "FAIL", "detail": f"验证环境未运行（当前状态：{state}）"}],
+            "next_step": "先启动验证环境，待状态变为运行中后再探测或开启应用"}
+        endpoint.probe_status = "SANDBOX_NOT_RUNNING"
         endpoint.probe_detail = detail
         return detail
     from app.sandbox.service import _ssh_connector

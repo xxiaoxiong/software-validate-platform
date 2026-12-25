@@ -784,7 +784,7 @@ class ApplicationEndpoint(Base, TimestampMixin):
     path: Mapped[str] = mapped_column(String(256), default="/", nullable=False)
     # declared（用户声明）/ compose（Compose 端口解析）/ discovered（Guest 监听发现）
     source: Mapped[str] = mapped_column(String(16), default="declared", nullable=False)
-    # UNKNOWN / REACHABLE / UNREACHABLE / LISTEN_LOCAL_ONLY / NOT_LISTENING / GATEWAY_ERROR
+    # UNKNOWN / REACHABLE / UNREACHABLE / LISTEN_LOCAL_ONLY / NOT_LISTENING / GATEWAY_ERROR / SANDBOX_NOT_RUNNING
     probe_status: Mapped[str] = mapped_column(String(24), default="UNKNOWN", nullable=False)
     probe_detail: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
     # pending（未授权暴露）/ active / revoked
