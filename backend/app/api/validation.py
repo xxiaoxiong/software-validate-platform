@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.acceptance import latest_checklist
 from app.audit import record_audit
+from app.db import SessionLocal
 from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
 from app.models import (
@@ -126,6 +127,7 @@ def list_tasks(
     customer: str = Query("", max_length=128), product: str = Query("", max_length=160),
     phase: TaskPhase | None = None, status: str = Query("", max_length=32),
     created_from: AwareDatetime | None = None, created_before: AwareDatetime | None = None, pending_acceptance: bool = False,
+    page_size: int = Query(20, ge=1, le=100),
 ) -> dict:
     ensure_project_access(session, user, project_id)
     if created_from is not None and created_before is not None and created_from >= created_before:
@@ -158,7 +160,7 @@ def list_tasks(
     if created_before is not None:
         query = query.where(ValidationTask.created_at < created_before)
     total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
-    rows = session.execute(query.order_by(ValidationTask.id.desc()).offset((page - 1) * 20).limit(20)).all()
+    rows = session.execute(query.order_by(ValidationTask.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
     attempts = session.scalars(select(ValidationAttempt).join(ValidationTask).where(
         ValidationAttempt.task_id.in_([task.id for task, *_ in rows]), ValidationAttempt.revision == ValidationTask.revision,
     )).all()
@@ -166,7 +168,7 @@ def list_tasks(
     return {"items": [{**_task_out(task), "current_attempt": current.get(task.id), "phase": stage,
                        "status": state, "pending_acceptance": pending, "customer_name": name}
                       for task, stage, state, pending, name in rows],
-            "total": total, "page": page, "page_size": 20}
+            "total": total, "page": page, "page_size": page_size}
 
 
 @router.post("/projects/{project_id}/validation-tasks", status_code=201)
@@ -272,3 +274,39 @@ def create_attempt(project_id: int, task_id: int, payload: AttemptCreate, user: 
                  object_type="validation_attempt", object_id=attempt.id, detail={"revision": attempt.revision})
     session.commit()
     return _attempt_out(session, attempt)
+
+
+@router.delete("/projects/{project_id}/validation-tasks/{task_id}")
+def delete_task(project_id: int, task_id: int, user: CurrentUser, session: DbSession) -> dict:
+    """删除任务及其关联验证环境；存在活动后台任务时拒绝，历史部署运行/报告保留。"""
+    ensure_project_access(session, user, project_id, "delivery")
+    task = _task(session, project_id, task_id, lock=True)
+    attempts = list(session.scalars(select(ValidationAttempt).where(ValidationAttempt.task_id == task.id)))
+    job_ids = {jid for attempt in attempts for jid in (attempt.sandbox_job_id, attempt.deployment_job_id) if jid}
+    if attempts:
+        job_ids.update(session.scalars(select(StageOperation.job_id).where(
+            StageOperation.attempt_id.in_([a.id for a in attempts]), StageOperation.job_id.is_not(None))))
+    if job_ids:
+        active = session.scalar(select(func.count()).select_from(Job).where(Job.id.in_(job_ids), Job.status.in_(ACTIVE))) or 0
+        if active:
+            raise ApiError("TASK_RUNNING", "任务仍有后台操作在执行，请等待完成或取消后再删除", status_code=409)
+    sandbox_ids = [attempt.sandbox_id for attempt in attempts if attempt.sandbox_id]
+    record_audit(session, action="validation.delete", user=user, project_id=project_id,
+                 object_type="validation_task", object_id=task.id,
+                 detail={"title": task.title, "attempts": len(attempts), "sandboxes": sandbox_ids})
+    session.commit()
+
+    from app.sandbox.service import delete_sandbox
+
+    for sandbox_id in dict.fromkeys(sandbox_ids):
+        try:
+            delete_sandbox(sandbox_id)
+        except ApiError as exc:
+            raise ApiError("TASK_CLEANUP_FAILED", f"关联验证环境 #{sandbox_id} 清理失败：{exc.message}", status_code=502) from exc
+
+    with SessionLocal() as cleanup:
+        row = cleanup.get(ValidationTask, task_id)
+        if row is not None:
+            cleanup.delete(row)
+            cleanup.commit()
+    return {"deleted": task_id}

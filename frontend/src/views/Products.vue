@@ -3,7 +3,8 @@ import PageHeader from "../components/ui/PageHeader.vue"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, downloadArtifact, downloadContractRules } from '../api'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Plus, RefreshCw } from '@lucide/vue'
+import { Plus } from '@lucide/vue'
+import { useAutoRefresh } from '../app/useAutoRefresh'
 import ContractEditor from '../components/domain/ContractEditor.vue'
 import ContractVersionDiff from '../components/domain/ContractVersionDiff.vue'
 import { confirmAction } from '../app/confirm'
@@ -15,6 +16,7 @@ import ProductValidationHistory from '../components/domain/ProductValidationHist
 import DataTable from '../components/ui/DataTable.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
+import Pagination from '../components/ui/Pagination.vue'
 import { artifactArchitectures, formatTime, relativeTime, validationPhaseLabel } from '../app/presentation'
 
 const props = defineProps({ projectId: Number, projectRole: String, user: Object })
@@ -63,7 +65,7 @@ const inventory = computed(() => {
 })
 const inventoryLabel = computed(() => inventory.value === 'product' ? '产品' : '制品')
 const queryValue = key => route.query[`${inventory.value}_${key}`]
-const pageSizes = [5, 20, 50]
+const pageSizes = [10, 20, 50, 100]
 const page = computed(() => {
   const value = queryValue('page')
   return typeof value === 'string' && /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647 ? Number(value) : 1
@@ -75,6 +77,9 @@ const sort = computed(() => ['oldest', 'newest'].includes(queryValue('sort')) ? 
 const modeFilter = computed(() => inventory.value === 'artifact' && ['docker', 'native'].includes(queryValue('mode')) ? queryValue('mode') : '')
 const filter = ref(term.value)
 const inventoryRows = ref([])
+const deletingArtifactId = ref(null)
+const selectedArtifacts = ref([])
+const batchDeletingArtifacts = ref(false)
 const inventoryTotal = ref(0)
 const inventoryLoading = ref(false)
 const inventoryError = ref('')
@@ -232,6 +237,7 @@ async function loadInventory() {
       return
     }
     inventoryRows.value = data.items
+    selectedArtifacts.value = selectedArtifacts.value.filter(id => data.items.some(row => row.id === id))
     inventoryTotal.value = data.total
   } catch (e) {
     if (!request.signal.aborted) inventoryError.value = e.message
@@ -332,6 +338,8 @@ async function loadAll() {
   if (selectedProductId.value) await loadProductDetail()
   await loadInventory()
 }
+
+useAutoRefresh(() => { if (inventory.value) return loadInventory() }, { interval: 15000 })
 
 function openProductForm(product = null) {
   error.value = ''
@@ -512,6 +520,57 @@ async function analyze(artifact, trigger) {
   }
 }
 
+async function removeArtifact(artifact) {
+  if (deletingArtifactId.value) return
+  if (!await confirmAction(`删除制品「${artifact.name}」？将同时删除平台存储中的文件；被交付包、部署运行或验收引用的制品会被拒绝。`, {
+    title: '删除制品', confirmLabel: '确认删除',
+  })) return
+  deletingArtifactId.value = artifact.id
+  error.value = ''
+  message.value = ''
+  try {
+    await api.deleteArtifact(props.projectId, artifact.id)
+    message.value = `已删除制品 #${artifact.id} ${artifact.name}`
+    await loadInventory()
+    await loadProductDetail()
+  } catch (e) {
+    handleError(e)
+  } finally {
+    deletingArtifactId.value = null
+  }
+}
+
+function toggleArtifact(id) {
+  selectedArtifacts.value = selectedArtifacts.value.includes(id) ? selectedArtifacts.value.filter(value => value !== id) : [...selectedArtifacts.value, id]
+}
+
+function toggleAllArtifacts() {
+  const all = inventoryRows.value.length > 0 && inventoryRows.value.every(a => selectedArtifacts.value.includes(a.id))
+  selectedArtifacts.value = all ? [] : inventoryRows.value.map(a => a.id)
+}
+
+async function removeSelectedArtifacts() {
+  if (batchDeletingArtifacts.value || !selectedArtifacts.value.length) return
+  const ids = [...selectedArtifacts.value]
+  if (!await confirmAction(`删除所选的 ${ids.length} 个制品及平台存储文件？被交付包、部署运行或验收引用的制品会被跳过。`, {
+    title: '批量删除制品', confirmLabel: `确认删除 ${ids.length} 项`,
+  })) return
+  batchDeletingArtifacts.value = true
+  error.value = ''
+  message.value = ''
+  let deleted = 0
+  const failures = []
+  for (const id of ids) {
+    try { await api.deleteArtifact(props.projectId, id); deleted += 1 }
+    catch (e) { failures.push(`#${id}：${e.message}`) }
+  }
+  batchDeletingArtifacts.value = false
+  selectedArtifacts.value = []
+  message.value = `制品批量删除完成：成功 ${deleted} 个${failures.length ? `，失败 ${failures.length} 个（${failures.slice(0, 3).join('；')}）` : ''}`
+  await loadInventory()
+  await loadProductDetail()
+}
+
 async function download(artifact) {
   error.value = ''
   try {
@@ -567,19 +626,19 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <div>
+  <div :class="{ 'fit-page': !route.params.productId }">
     <PageHeader :title="route.params.productId ? (productDetail?.name || '产品详情') : '产品与制品'"
       :description="route.params.productId ? (productDetail?.description || '') : '为产品版本维护制品、部署契约、配方与验证记录。'">
       <template #actions>
         <RouterLink v-if="route.params.productId" class="button" :to="{ name: 'products', params: { projectId }, query: returnQuery() }">
           {{ route.query.from_artifacts === '1' ? '返回项目制品' : '返回产品列表' }}
         </RouterLink>
-        <button type="button" @click="loadAll"><RefreshCw :size="15" />刷新</button>
+        <span class="muted auto-refresh-hint">每 15 秒自动刷新</span>
         <button v-if="!route.params.productId && canEdit" class="primary" @click="openProductForm()"><Plus :size="16" />新建产品</button>
         <button v-if="route.params.productId && productDetail && canEdit" type="button" @click="openProductForm(productDetail)">编辑产品</button>
         <button v-if="route.params.productId && productDetail && canEdit" :class="{ primary: !activeVersionId }" @click="versionDialog.showModal()"><Plus :size="16" />新增版本</button>
         <RouterLink v-if="productDetail && activeVersionId && canValidate" class="button primary"
-          :to="{ name: 'wizard', params: { projectId }, query: { new: '1', source_product: selectedProductId, source_version: activeVersionId } }">用此版本发起验证</RouterLink>
+          :to="{ name: 'validation-new', params: { projectId }, query: { source_product: selectedProductId, source_version: activeVersionId } }">用此版本发起验证</RouterLink>
       </template>
     </PageHeader>
     <dialog v-if="canEdit" ref="productDialog" class="confirm-dialog" aria-labelledby="product-dialog-title" @cancel.prevent="!savingProduct && productDialog.close()">
@@ -699,8 +758,13 @@ onMounted(loadAll)
       <button v-if="analysisError" @click="showAnalysis({ id: requestedAnalysis }, analysisTrigger)">重试分析读取</button>
       <button @click="closeAnalysis">关闭分析</button>
     </StatePanel>
-    <section v-if="inventory" ref="inventorySection" class="surface" :aria-label="inventory === 'product' ? '产品清单' : '制品清单'" tabindex="-1">
-      <header class="section-heading"><h2>{{ inventoryLabel }}列表</h2></header>
+    <section v-if="inventory" ref="inventorySection" class="surface list-card" :aria-label="inventory === 'product' ? '产品清单' : '制品清单'" tabindex="-1">
+      <header class="section-heading">
+        <h2>{{ inventoryLabel }}列表</h2>
+        <button v-if="inventory === 'artifact' && canEdit && selectedArtifacts.length" type="button" class="danger-outline" :disabled="batchDeletingArtifacts" @click="removeSelectedArtifacts">
+          {{ batchDeletingArtifacts ? '批量删除中…' : `批量删除所选（${selectedArtifacts.length}）` }}
+        </button>
+      </header>
       <form class="toolbar" @submit.prevent="changeInventory({ q: filter.trim(), page: undefined })">
         <div class="row"><label for="inventory-filter">查找{{ inventoryLabel }}</label>
           <input id="inventory-filter" v-model="filter" maxlength="160" :placeholder="inventory === 'product' ? '名称、描述或 #产品编号' : '名称或 #制品编号'" />
@@ -720,15 +784,10 @@ onMounted(loadAll)
             <option value="oldest">最早优先</option><option value="newest">最新优先</option>
           </select>
         </div>
-        <div class="row"><label for="inventory-size">每页条数</label>
-          <select id="inventory-size" :value="size" @change="changeInventory({ size: $event.target.value, page: undefined })">
-            <option v-for="count in pageSizes" :key="count" :value="count">{{ count }}</option>
-          </select>
-        </div>
       </form>
       <div v-if="copied" class="toolbar" role="status">{{ copied }}</div>
-      <StatePanel v-if="inventoryError" kind="error" :title="`${inventoryLabel}列表加载失败`" :detail="inventoryError"><button @click="loadInventory">重试</button></StatePanel>
-      <StatePanel v-else-if="inventoryLoading" kind="loading" :title="`正在读取${inventoryLabel}`" />
+      <StatePanel v-if="inventoryError && !inventoryRows.length" kind="error" :title="`${inventoryLabel}列表加载失败`" :detail="inventoryError"><button type="button" @click="loadInventory">重试</button></StatePanel>
+      <StatePanel v-else-if="inventoryLoading && !inventoryRows.length" kind="loading" :title="`正在读取${inventoryLabel}`" />
       <StatePanel v-else-if="!inventoryRows.length" :title="term || modeFilter ? `没有匹配的${inventoryLabel}` : `暂无${inventoryLabel}`" />
       <DataTable v-else-if="inventory === 'product'" class="product-table" label="产品及最近版本">
         <thead><tr><th scope="col">产品编号</th><th scope="col">产品</th><th scope="col">版本数</th><th scope="col">最近版本</th><th scope="col">架构</th><th scope="col">部署方式</th><th scope="col">验证状态</th><th scope="col">操作</th></tr></thead>
@@ -757,18 +816,20 @@ onMounted(loadAll)
       </DataTable>
       <DataTable v-else class="artifact-table" label="制品列表">
         <thead><tr>
+            <th v-if="canEdit" scope="col" class="select-col"><input type="checkbox" aria-label="选择全部制品" :checked="inventoryRows.length > 0 && inventoryRows.every(a => selectedArtifacts.includes(a.id))" :indeterminate="selectedArtifacts.length > 0 && !inventoryRows.every(a => selectedArtifacts.includes(a.id))" @change="toggleAllArtifacts" /></th>
             <th scope="col">制品编号</th><th scope="col">名称</th><th scope="col">类型</th><th scope="col">架构</th><th scope="col">部署方式</th><th scope="col">大小</th>
             <th scope="col">SHA-256</th><th scope="col">状态</th><th scope="col">产品版本</th><th scope="col">创建时间</th><th scope="col">操作</th>
         </tr></thead>
         <tbody>
           <tr v-for="a in inventoryRows" :key="a.id">
+            <td v-if="canEdit" class="select-col"><input type="checkbox" :aria-label="`选择制品 #${a.id}`" :checked="selectedArtifacts.includes(a.id)" @change="toggleArtifact(a.id)" /></td>
             <td class="id-col"><button type="button" class="text-button" :aria-label="`复制制品编号 ${a.id}`" @click="copyInventoryId(a.id)">#{{ a.id }}</button></td>
-            <td class="row-title">{{ a.name }}</td>
+            <td class="row-title" :title="a.name">{{ a.name }}</td>
             <td>{{ a.kind }}</td>
             <td>{{ artifactArchitectures(a).join('、') || '未识别' }}</td>
             <td>{{ { docker: 'Docker', native: '原生' }[a.deployment_mode] || '—' }}</td>
             <td>{{ fmtSize(a.size_bytes) }}</td>
-            <td><code class="artifact-hash">{{ a.sha256 }}</code></td>
+            <td><code class="artifact-hash" :title="a.sha256">{{ a.sha256 }}</code></td>
             <td><StatusBadge :status="a.state" /></td>
             <td class="muted asset-version">
               <RouterLink v-if="!selectedProductId && a.product_id"
@@ -776,7 +837,7 @@ onMounted(loadAll)
                   query: { ...route.query, tab: 'versions', from_artifacts: '1', version: a.product_version_id } }">{{ a.product_name }} · {{ a.product_version }}</RouterLink>
               <template v-else>{{ a.product_version || versionName(a.product_version_id) }}</template>
             </td>
-            <td class="inventory-date"><time v-if="a.created_at" :datetime="a.created_at">{{ relativeTime(a.created_at) }}</time><div class="muted">{{ formatTime(a.created_at) }}</div></td>
+            <td class="inventory-date"><time v-if="a.created_at" :datetime="a.created_at" :title="formatTime(a.created_at)">{{ relativeTime(a.created_at) }}</time></td>
             <td>
               <div class="row inventory-actions">
               <button v-if="canEdit" :disabled="analyzingId !== null" @click="analyze(a, $event.currentTarget)">
@@ -784,16 +845,23 @@ onMounted(loadAll)
               </button>
               <button @click="showAnalysis(a, $event.currentTarget)">查看分析</button>
               <button @click="download(a)">下载</button>
+              <button v-if="canEdit" type="button" class="text-button danger-text" :disabled="deletingArtifactId === a.id" @click="removeArtifact(a)">{{ deletingArtifactId === a.id ? '删除中…' : '删除' }}</button>
               </div>
             </td>
           </tr>
         </tbody>
       </DataTable>
-      <nav v-if="inventoryTotal && !inventoryLoading && !inventoryError" class="pagination" :aria-label="`${inventoryLabel}分页`">
-        <span>共 {{ inventoryTotal }} 条 · 第 {{ page }} 页</span>
-        <button type="button" :disabled="page === 1" @click="changeInventory({ page: page > 2 ? page - 1 : undefined })">上一页</button>
-        <button type="button" :disabled="page * size >= inventoryTotal" @click="changeInventory({ page: page + 1 })">下一页</button>
-      </nav>
+      <Pagination
+        v-if="!inventoryError"
+        label="产品分页"
+        :total="inventoryTotal"
+        :page="page"
+        :page-size="size"
+        :page-sizes="pageSizes"
+        :disabled="inventoryLoading"
+        @update:page="next => changeInventory({ page: next > 1 ? next : undefined })"
+        @update:page-size="count => changeInventory({ size: count === 20 ? undefined : String(count), page: undefined })"
+      />
     </section>
 
     <section v-if="route.params.productId && tab === 'contracts'" class="surface">
@@ -886,15 +954,19 @@ onMounted(loadAll)
 .status-with-phase { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; font-size: 12px; }
 .product-description { margin-block-start: var(--space-1); font-weight: normal; max-width: 32ch; overflow-wrap: break-word; }
 .product-table :deep(table) { min-width: 50rem; }
-.artifact-table :deep(table) { min-width: 72rem; }
+.artifact-table :deep(table) { min-width: 78rem; }
 :is(.product-table, .artifact-table) :deep(thead th),
 :is(.product-table, .artifact-table) :deep(.status-badge),
 .inventory-date { white-space: nowrap; }
 .artifact-table :deep(th[scope="row"]) { min-width: 8rem; }
 .artifact-table :deep(.asset-version) { min-width: 8rem; }
 .artifact-table :deep(td:nth-child(-n+6)) { white-space: nowrap; }
-.inventory-actions { min-width: 11rem; }
-.artifact-hash { display: block; min-width: 9rem; max-width: 20rem; overflow-wrap: anywhere; }
+.artifact-table .row-title { max-width: 16rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.artifact-table .inventory-date { white-space: nowrap; }
+.select-col { width: 42px; padding-inline: 12px; }
+.select-col input { margin: 0; }
+.inventory-actions { flex-wrap: nowrap; min-width: auto; }
+.artifact-hash { display: block; max-width: 11rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #inventory-filter { width: min(16rem, 100%); }
 .artifact-upload { display: grid; gap: var(--space-3); }
 .artifact-upload > :is(h3, p) { margin: 0; }

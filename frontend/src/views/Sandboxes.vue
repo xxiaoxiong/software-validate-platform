@@ -1,10 +1,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Plus, RefreshCw } from '@lucide/vue'
+import { Plus } from '@lucide/vue'
+import { useAutoRefresh } from '../app/useAutoRefresh'
 import PageHeader from '../components/ui/PageHeader.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import DataTable from '../components/ui/DataTable.vue'
+import Pagination from '../components/ui/Pagination.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import { api, waitJob } from '../api'
 import { confirmAction } from '../app/confirm'
@@ -19,7 +21,8 @@ const canControl = computed(() => allow(['admin', 'engineer', 'delivery']))
 const query = computed(() => ({ q: String(route.query.q || ''), state: String(route.query.state || ''),
   backend: String(route.query.backend || ''), page: Math.max(1, Number.parseInt(route.query.page, 10) || 1) }))
 const states = { CREATING: '创建中', RUNNING: '运行中', STOPPED: '已停止', ERROR: '错误', DELETING: '清理中', DELETED: '已删除' }
-const pageSize = 20
+const pageSizes = [10, 20, 50, 100]
+const pageSize = computed(() => pageSizes.includes(Number(route.query.size)) ? Number(route.query.size) : 20)
 
 const list = ref([])
 const total = ref(0)
@@ -63,7 +66,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const result = await api.sandboxes(props.projectId, { ...query.value, page_size: pageSize, summary: true }, request.signal)
+    const result = await api.sandboxes(props.projectId, { ...query.value, page_size: pageSize.value, summary: true }, request.signal)
     if (listRequest === request) {
       list.value = result.items
       total.value = result.total
@@ -76,10 +79,10 @@ async function load() {
   }
 }
 
-function go(page = 1, values = filters.value) {
+function go(page = 1, values = filters.value, size = pageSize.value) {
   const q = (values.q || '').trim()
   return router.push({ query: { q: q || undefined, state: values.state || undefined, backend: values.backend || undefined,
-    page: page === 1 ? undefined : String(page) } })
+    size: size === 20 ? undefined : String(size), page: page === 1 ? undefined : String(page) } })
 }
 
 function clearFilters() {
@@ -175,25 +178,26 @@ async function operate(row, key, menu) {
   }
 }
 
-watch(query, value => { filters.value = { ...value }; load() })
+watch([query, pageSize], ([value]) => { filters.value = { ...value }; load() })
 onMounted(() => { load(); timer = setInterval(() => { clock.value = Date.now() }, 30000) })
+useAutoRefresh(() => { clock.value = Date.now(); return load() }, { interval: 15000 })
 onBeforeUnmount(() => { disposed = true; listRequest?.abort(); clearInterval(timer) })
 </script>
 
 <template>
-  <div>
+  <div class="fit-page">
     <PageHeader title="沙箱与终端" description="按项目查看验证沙箱、复现状态和任务。">
       <template #actions>
-        <button type="button" :disabled="loading" @click="load"><RefreshCw :size="15" />刷新</button>
+        <span class="muted auto-refresh-hint">每 15 秒自动刷新</span>
         <button v-if="canCreate" type="button" class="primary" @click="openCreate"><Plus :size="15" />创建沙箱</button>
       </template>
     </PageHeader>
     <StatePanel v-if="error" kind="error" title="沙箱请求未完成" :detail="error"><button type="button" @click="load">重试</button></StatePanel>
     <div v-if="task" class="operation-summary" role="status">
       <span>{{ task.label }}已提交 · 沙箱 #{{ task.sandbox }}</span>
-      <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: task.id } }">查看任务 #{{ task.id }}</RouterLink>
+      <span class="muted">任务 #{{ task.id }}</span>
     </div>
-    <section class="surface" aria-label="沙箱管理">
+    <section class="surface list-card" aria-label="沙箱管理">
       <form class="toolbar filter-toolbar" @submit.prevent="go()">
         <div class="filter-field filter-search">
           <label for="sandbox-search">查找沙箱</label>
@@ -247,11 +251,17 @@ onBeforeUnmount(() => { disposed = true; listRequest?.abort(); clearInterval(tim
         </tr></tbody>
       </DataTable>
       <StatePanel v-else-if="!error" :title="query.q || query.state || query.backend ? '暂无匹配沙箱' : '暂无沙箱'" />
-      <nav v-if="total || query.page > 1" class="pagination" aria-label="沙箱分页">
-        <span class="muted">共 {{ total }} 条 · 第 {{ query.page }} 页</span>
-        <button type="button" :disabled="loading || query.page <= 1" @click="go(query.page - 1, query)">上一页</button>
-        <button type="button" :disabled="loading || query.page * pageSize >= total" @click="go(query.page + 1, query)">下一页</button>
-      </nav>
+      <Pagination
+        v-if="!error"
+        label="沙箱分页"
+        :total="total"
+        :page="query.page"
+        :page-size="pageSize"
+        :page-sizes="pageSizes"
+        :disabled="loading"
+        @update:page="next => go(next, query, pageSize)"
+        @update:page-size="size => go(1, query, size)"
+      />
     </section>
     <dialog v-if="canCreate" ref="createForm" class="confirm-dialog" aria-labelledby="sandbox-create-title" @cancel.prevent="!creating && createForm.close()">
       <form class="dialog-form" @submit.prevent="create">

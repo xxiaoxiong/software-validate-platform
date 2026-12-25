@@ -577,6 +577,26 @@ def create_report(project_id: int, run_id: int, user: CurrentUser, session: DbSe
     return result
 
 
+@router.delete("/projects/{project_id}/reports/{report_id}")
+def delete_report(project_id: int, report_id: int, user: CurrentUser, session: DbSession) -> dict:
+    """删除归档报告及 HTML 文件（知识库引用由外键置空）。"""
+    ensure_project_capability(session, user, project_id, "report.publish")
+    report = session.get(Report, report_id)
+    if report is None or report.project_id != project_id:
+        raise ApiError("NOT_FOUND", "报告不存在", status_code=404)
+    path = report.path
+    record_audit(session, action="report.delete", user=user, project_id=project_id, object_type="report",
+                 object_id=report.id, detail={"title": report.title, "version": report.version, "verdict": report.verdict})
+    session.delete(report)
+    session.commit()
+    if path:
+        try:
+            storage.delete(path)
+        except OSError:
+            pass
+    return {"deleted": report_id}
+
+
 @router.get("/projects/{project_id}/reports")
 def list_reports(
     project_id: int, user: CurrentUser, session: DbSession, page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),

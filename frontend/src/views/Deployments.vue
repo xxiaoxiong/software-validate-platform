@@ -2,7 +2,8 @@
 import AcceptancePanel from '../components/domain/AcceptancePanel.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowLeft, Copy, RefreshCw, Search } from '@lucide/vue'
+import { ArrowLeft, Copy, Search } from '@lucide/vue'
+import { useAutoRefresh } from '../app/useAutoRefresh'
 import { api, waitJob } from '../api'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { delay } from '../app/request-scope'
@@ -12,6 +13,7 @@ import DeploymentSteps from '../components/domain/DeploymentSteps.vue'
 import DeploymentChecks from '../components/domain/DeploymentChecks.vue'
 import DeploymentDrift from '../components/domain/DeploymentDrift.vue'
 import DataTable from '../components/ui/DataTable.vue'
+import Pagination from '../components/ui/Pagination.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import ApplicationAccessPanel from '../components/domain/ApplicationAccessPanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
@@ -43,15 +45,17 @@ const requestedPage = computed(() => {
   const value = Number(route.query.page)
   return Number.isSafeInteger(value) && value > 1 ? value : 1
 })
+const pageSizes = [10, 20, 50, 100]
+const pageSize = computed(() => pageSizes.includes(Number(route.query.size)) ? Number(route.query.size) : 20)
 const listQuery = computed(() => ({ mode: mode.value || undefined, state: state.value || undefined,
   deployment_id: deploymentId.value || undefined, sort: sort.value === 'oldest' ? 'oldest' : undefined,
+  size: pageSize.value !== 20 ? String(pageSize.value) : undefined,
   page: requestedPage.value > 1 ? String(requestedPage.value) : undefined }))
 const runs = ref([])
 const currentPage = ref(1)
 const total = ref(0)
 const loading = ref(false)
 const loadingDetail = ref(false)
-const limit = 20
 let listRequest = null
 const operators = ['delivery', 'engineer', 'admin']
 const canOperate = computed(() => operators.includes(props.projectRole) && operators.includes(props.user?.role))
@@ -110,7 +114,7 @@ async function load() {
   try {
     const data = await api.deploymentRuns(props.projectId, {
       state: state.value, mode: mode.value, deployment_id: deploymentId.value, sort: sort.value,
-      page: requestedPage.value, page_size: limit,
+      page: requestedPage.value, page_size: pageSize.value,
     }, request.signal)
     if (request.signal.aborted) return
     runs.value = data.items
@@ -199,7 +203,7 @@ async function rerun() {
     if (signal?.aborted) return
     checkJob.value = { id: result.job_id }
     const job = await waitJob(result.job_id, { signal, onTick: row => { checkJob.value = row } })
-    if (job.status !== 'SUCCEEDED') error.value = job.error?.message || '检查未成功，请查看任务事件。'
+    if (job.status !== 'SUCCEEDED') error.value = job.error?.message || '检查未成功，请查看部署详情日志。'
     await reloadDetail()
   } catch (e) {
     if (!signal?.aborted) error.value = e.message
@@ -227,22 +231,23 @@ watch(runId, id => {
   if (!id) load()
 }, { immediate: true })
 watch(deploymentId, value => { lookup.value = value; lookupError.value = '' })
-watch([mode, state, requestedPage, deploymentId, sort], () => { if (!runId.value) load() })
+watch([mode, state, requestedPage, deploymentId, sort, pageSize], () => { if (!runId.value) load() })
+useAutoRefresh(() => runId.value ? reloadDetail() : load(), { interval: 15000 })
 onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
 </script>
 
 <template>
-  <div>
+  <div :class="{ 'fit-page': !runId }">
     <PageHeader :title="runId ? `部署 #${runId}` : '部署与检查'"
       :description="runId ? (modes[detail?.mode] || '') : '跟踪安装任务，复核自动检查与环境漂移。'">
       <template #actions>
         <template v-if="runId">
           <RouterLink class="button" :to="{ name: 'deployments', params: { projectId }, query: listQuery }"><ArrowLeft :size="16" />返回部署列表</RouterLink>
           <button v-if="detail" type="button" @click="copyRunId"><Copy :size="15" />复制部署编号</button>
-          <button type="button" :disabled="!!busy || loadingDetail" @click="select(runId)"><RefreshCw :size="15" />刷新</button>
           <button v-if="canOperate && detail" type="button" :disabled="!!busy || deploymentInProgress" @click="makeReport">生成报告</button>
+          <span class="muted auto-refresh-hint">每 15 秒自动刷新</span>
         </template>
-        <button v-else type="button" :disabled="loading" @click="load"><RefreshCw :size="15" />刷新</button>
+        <span v-else class="muted auto-refresh-hint">每 15 秒自动刷新</span>
       </template>
     </PageHeader>
     <StatePanel v-if="error" kind="error" :title="runId ? '操作未完成' : '部署列表加载失败'" :detail="error">
@@ -255,7 +260,7 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
       <RouterLink :to="{ name: 'reports', params: { projectId }, query: { report: reportInfo.report_id } }">打开报告 #{{ reportInfo.report_id }}</RouterLink>
     </div>
 
-    <section v-if="!runId" class="surface" aria-labelledby="deployment-list-title">
+    <section v-if="!runId" class="surface list-card" aria-labelledby="deployment-list-title">
       <header class="section-heading"><h2 id="deployment-list-title">部署运行</h2><span class="muted">{{ total }} 条</span></header>
       <div class="toolbar">
         <div class="row"><label for="deployment-mode">执行模式</label><select id="deployment-mode" :value="mode"
@@ -277,7 +282,7 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
         <button v-if="hasFilters || sort === 'oldest' || lookup" type="button" @click="resetList">清除筛选</button>
       </div>
       <p v-if="lookupError" id="deployment-number-error" class="inline-error" role="alert">{{ lookupError }}</p>
-      <StatePanel v-if="loading" kind="loading" title="正在读取部署运行" />
+      <StatePanel v-if="loading && !runs.length" kind="loading" title="正在读取部署运行" />
       <StatePanel v-else-if="!error && !runs.length" :title="hasFilters ? '暂无匹配的部署运行' : '暂无部署运行'" />
       <DataTable v-else-if="!error" class="deployment-list" label="部署运行列表">
         <thead><tr><th scope="col">运行</th><th scope="col">模式</th><th scope="col">状态</th><th scope="col">漂移</th><th scope="col">沙箱</th><th scope="col">创建时间</th></tr></thead>
@@ -288,16 +293,21 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
           <td><StatusBadge :status="r.state" /></td>
           <td><StatusBadge v-if="r.drift?.status" :status="r.drift.status" /><span v-else class="muted">—</span></td>
           <td><RouterLink :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: r.sandbox_id } }">沙箱 #{{ r.sandbox_id }}</RouterLink></td>
-          <td><time :datetime="r.created_at" :title="formatTime(r.created_at, { includeSeconds: true })">{{ relativeTime(r.created_at) }}</time>
-            <div class="muted">{{ formatTime(r.created_at) }}</div></td>
+          <td class="nowrap"><time :datetime="r.created_at" :title="formatTime(r.created_at, { includeSeconds: true })">{{ formatTime(r.created_at) }}</time></td>
         </tr>
         </tbody>
       </DataTable>
-      <nav v-if="!error && total > limit" class="pagination" aria-label="部署分页">
-        <button :disabled="loading || currentPage === 1" @click="updateList({ page: currentPage > 2 ? String(currentPage - 1) : undefined })">上一页</button>
-        <span>第 {{ currentPage }} / {{ Math.ceil(total / limit) }} 页</span>
-        <button :disabled="loading || currentPage * limit >= total" @click="updateList({ page: String(currentPage + 1) })">下一页</button>
-      </nav>
+      <Pagination
+        v-if="!error"
+        label="部署分页"
+        :total="total"
+        :page="currentPage"
+        :page-size="pageSize"
+        :page-sizes="pageSizes"
+        :disabled="loading"
+        @update:page="next => updateList({ page: next > 1 ? String(next) : undefined })"
+        @update:page-size="size => updateList({ size: size === 20 ? undefined : String(size), page: undefined })"
+      />
     </section>
 
     <StatePanel v-else-if="loadingDetail" kind="loading" title="正在读取部署详情" />

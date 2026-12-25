@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 import { api } from '../../api'
 import DataTable from '../ui/DataTable.vue'
 import StatePanel from '../ui/StatePanel.vue'
+import Pagination from '../ui/Pagination.vue'
 
 const props = defineProps({ projectId: Number, modelValue: Object })
 const emit = defineEmits(['update:modelValue'])
@@ -15,14 +16,14 @@ const loading = ref(false)
 const error = ref('')
 let request
 
-async function load(page = 1) {
+async function load(page = 1, pageSize = result.value?.page_size || 20) {
   request?.abort()
   const current = new AbortController()
   request = current
   error.value = ''
   loading.value = true
   try {
-    const data = await api.artifacts(props.projectId, { page, q: search.value }, current.signal)
+    const data = await api.artifacts(props.projectId, { page, page_size: pageSize, q: search.value }, current.signal)
     if (!current.signal.aborted) result.value = data
   } catch (failure) {
     if (!current.signal.aborted) error.value = failure.message
@@ -75,11 +76,7 @@ onBeforeUnmount(() => request?.abort())
             </tr></tbody>
           </DataTable>
           <StatePanel v-else title="没有匹配的制品" />
-          <nav v-if="result && result.total > result.page_size" class="pagination" aria-label="证据制品分页">
-            <button type="button" :disabled="loading || result.page === 1" @click="load(result.page - 1)">上一页</button>
-            <span>第 {{ result.page }} / {{ Math.ceil(result.total / result.page_size) }} 页</span>
-            <button type="button" :disabled="loading || result.page * result.page_size >= result.total" @click="load(result.page + 1)">下一页</button>
-          </nav>
+          <Pagination v-if="result && result.total > 0" label="证据制品分页" framed :total="result.total" :page="result.page" :page-size="result.page_size" :disabled="loading" @update:page="page => load(page)" @update:page-size="size => load(1, size)" />
           <div class="dialog-actions">
             <RouterLink class="button" :to="{ name: 'products', params: { projectId }, query: { tab: 'artifacts' } }" target="_blank" rel="noopener noreferrer">打开制品库</RouterLink>
             <button type="button" @click="dialog.close()">取消</button>

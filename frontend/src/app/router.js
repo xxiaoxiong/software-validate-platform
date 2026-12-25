@@ -5,12 +5,10 @@ const views = {
   dashboard: () => import('../views/Workbench.vue'),
   environments: () => import('../views/Environments.vue'),
   products: () => import('../views/Products.vue'),
-  wizard: () => import('../views/ValidationTasks.vue'),
   sandboxes: () => import('../views/Sandboxes.vue'),
   deployments: () => import('../views/Deployments.vue'),
   reports: () => import('../views/Reports.vue'),
   compatibility: () => import('../views/Compatibility.vue'),
-  knowledge: () => import('../views/Knowledge.vue'),
   admin: () => import('../views/Admin.vue'),
 }
 
@@ -37,13 +35,13 @@ routes.push(
     path: '/projects/:projectId(\\d+)/wizard/:taskId(\\d+)',
     name: 'validation-task',
     component: () => import('../views/Wizard.vue'),
-    meta: { title: '验证工作区', group: '工作台', parent: 'wizard' },
+    meta: { title: '验证工作区', group: '验证', parent: 'dashboard' },
   },
   {
     path: '/projects/:projectId(\\d+)/wizard/:taskId(\\d+)/attempts/:attemptId(\\d+)',
     name: 'validation-attempt-detail',
     component: () => import('../views/ValidationAttemptDetail.vue'),
-    meta: { title: '验证尝试', group: '工作台', parent: 'wizard' },
+    meta: { title: '验证尝试', group: '验证', parent: 'dashboard' },
   },
   {
     path: '/projects/:projectId(\\d+)/sandboxes/:sandboxId(\\d+)',
@@ -68,12 +66,6 @@ routes.push(
     name: 'product-detail',
     component: views.products,
     meta: { title: '产品详情', group: '资产准备', parent: 'products' },
-  },
-  {
-    path: '/projects/:projectId(\\d+)/jobs/:jobId(\\d+)?',
-    name: 'jobs',
-    component: () => import('../views/Jobs.vue'),
-    meta: { title: '任务中心', group: '工作台' },
   },
   { path: '/', name: 'home', component: { render: () => null } },
   { path: '/login', name: 'login', component: { render: () => null } },

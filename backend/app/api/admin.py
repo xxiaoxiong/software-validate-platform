@@ -550,11 +550,12 @@ def _compatibility_matrix_entries(session, project_id, rows, backend_filter=""):
 def compatibility_grid(
     project_id: int, user: CurrentUser, session: DbSession,
     snapshot_page: int = Query(default=1, ge=1), asset_page: int = Query(default=1, ge=1),
+    snapshot_size: int = Query(default=8, ge=1, le=100), asset_size: int = Query(default=6, ge=1, le=30),
     os_id: str = Query(default="", max_length=40), arch: str = Query(default="", max_length=40),
     backend: str = Query(default="", pattern=r"^(kvm|tcg|)$"), version_id: int | None = Query(default=None, ge=1),
+    only_recorded: bool = Query(default=False),
 ) -> dict:
     ensure_project_access(session, user, project_id)
-    snapshot_size, asset_size = 8, 4
     facts = EnvironmentSnapshot.summary["key_facts"]
     os_column = facts["os.id"]["value"].astext
     arch_column = facts["cpu.arch"]["value"].astext
@@ -574,12 +575,36 @@ def compatibility_grid(
     )
     if version_id:
         artifacts = artifacts.where(ProductVersion.id == version_id)
+
+    def plan_backend_filter():
+        return select(ReproductionPlan.id).where(
+            ReproductionPlan.run_id == CompatibilityRun.id, ReproductionPlan.project_id == project_id,
+            ReproductionPlan.plan["backend"].astext == backend,
+        ).exists()
+
+    matched_snapshots = select(CompatibilityRun.snapshot_id).where(CompatibilityRun.project_id == project_id)
+    matched_assets = select(CompatibilityRun.artifact_id).where(
+        CompatibilityRun.project_id == project_id, CompatibilityRun.artifact_id.is_not(None))
+    if backend:
+        matched_snapshots = matched_snapshots.where(plan_backend_filter())
+        matched_assets = matched_assets.where(plan_backend_filter())
+    if only_recorded or backend:
+        environments = environments.where(EnvironmentSnapshot.id.in_(matched_snapshots))
+        artifacts = artifacts.where(Artifact.id.in_(matched_assets))
+
+    latest_snap_run = func.coalesce(select(func.max(CompatibilityRun.id)).where(
+        CompatibilityRun.project_id == project_id, CompatibilityRun.snapshot_id == EnvironmentSnapshot.id,
+    ).correlate(EnvironmentSnapshot).scalar_subquery(), 0)
+    latest_asset_run = func.coalesce(select(func.max(CompatibilityRun.id)).where(
+        CompatibilityRun.project_id == project_id, CompatibilityRun.artifact_id == Artifact.id,
+    ).correlate(Artifact).scalar_subquery(), 0)
+
     snapshots_total = session.scalar(select(func.count()).select_from(environments.subquery())) or 0
     assets_total = session.scalar(select(func.count()).select_from(artifacts.subquery())) or 0
-    snapshots = session.execute(environments.order_by(EnvironmentSnapshot.id.desc()).limit(snapshot_size)
-                                .offset((snapshot_page - 1) * snapshot_size)).mappings().all()
-    assets = session.execute(artifacts.order_by(Artifact.id.desc()).limit(asset_size)
-                             .offset((asset_page - 1) * asset_size)).mappings().all()
+    snapshots = session.execute(environments.order_by(latest_snap_run.desc(), EnvironmentSnapshot.id.desc())
+                                .limit(snapshot_size).offset((snapshot_page - 1) * snapshot_size)).mappings().all()
+    assets = session.execute(artifacts.order_by(latest_asset_run.desc(), Artifact.id.desc())
+                             .limit(asset_size).offset((asset_page - 1) * asset_size)).mappings().all()
 
     entries = []
     if snapshots and assets:

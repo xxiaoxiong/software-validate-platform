@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
-import { Activity, ChevronDown, ChevronsUpDown, CircleHelp, FolderOpen, KeyRound, Layers3, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus } from '@lucide/vue'
+import { ChevronDown, KeyRound, Layers3, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Plus } from '@lucide/vue'
 import { api } from '../api'
 import { activateRequestScope } from './request-scope'
 import { groups } from './navigation'
@@ -37,17 +37,6 @@ const routeError = computed(() => {
   if (route.meta.admin && !isAdmin.value) return '需要管理员权限'
   return ''
 })
-
-function chooseProject(event) {
-  const id = Number(event.target.value)
-  const current = route.meta.parent || route.name
-  if (current === 'jobs') {
-    router.push({ name: 'jobs', params: { projectId: id, jobId: '' } })
-    return
-  }
-  const keepsSection = visibleGroups.value.some(group => group.items.some(item => item.name === current))
-  router.push({ name: keepsSection ? current : 'dashboard', params: { projectId: id } })
-}
 
 function toggleNav() {
   if (matchMedia('(max-width: 760px)').matches) {
@@ -149,20 +138,7 @@ onBeforeUnmount(() => {
       <RouterLink class="app-brand" :to="selected ? { name: 'dashboard', params: { projectId } } : { name: 'home' }">
         <span class="brand-mark"><Layers3 :size="18" aria-hidden="true" /></span><strong>验证工作台</strong>
       </RouterLink>
-      <div v-if="projects.length" class="project-switch">
-        <FolderOpen :size="15" aria-hidden="true" />
-        <select aria-label="切换项目" :value="selected?.id ?? ''" @change="chooseProject">
-          <option v-if="!selected" disabled value="">选择项目</option>
-          <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-        </select>
-        <ChevronsUpDown :size="14" aria-hidden="true" />
-      </div>
       <div class="app-actions">
-        <RouterLink v-if="selected" class="top-action" :to="{ name: 'jobs', params: { projectId } }">
-          <Activity :size="17" aria-hidden="true" /><span>任务中心</span>
-        </RouterLink>
-        <RouterLink v-if="selected" class="icon-button" title="帮助与常见问题" aria-label="帮助与常见问题"
-          :to="{ name: 'knowledge', params: { projectId } }"><CircleHelp :size="18" aria-hidden="true" /></RouterLink>
         <details class="account-menu">
           <summary ref="accountSummary" class="top-action" :aria-label="'账号菜单 ' + user.username">
             <span class="account-avatar">{{ user.username.slice(0, 1).toUpperCase() }}</span>

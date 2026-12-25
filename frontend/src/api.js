@@ -186,6 +186,7 @@ export const api = {
   validationTasks: (projectId, filters = {}) =>
     get(`/projects/${projectId}/validation-tasks?${new URLSearchParams(filters)}`),
   validationTask: (projectId, id) => get(`/projects/${projectId}/validation-tasks/${id}`),
+  deleteValidationTask: (projectId, id) => del(`/projects/${projectId}/validation-tasks/${id}`),
   validationAttempt: (projectId, taskId, attemptId, signal) => get(`/projects/${projectId}/validation-tasks/${taskId}/attempts/${attemptId}`, signal),
   createValidationTask: (projectId, body) => post(`/projects/${projectId}/validation-tasks`, body),
   createValidationAttempt: (projectId, id, body) => post(`/projects/${projectId}/validation-tasks/${id}/attempts`, body),
@@ -201,12 +202,14 @@ export const api = {
   updateBundle: (projectId, id, body) => put(`/projects/${projectId}/delivery-bundles/${id}`, body),
   publishBundle: (projectId, id) => post(`/projects/${projectId}/delivery-bundles/${id}/publish`, {}),
   reviseBundle: (projectId, id) => post(`/projects/${projectId}/delivery-bundles/${id}/revise`, {}),
+  deleteBundle: (projectId, id) => del(`/projects/${projectId}/delivery-bundles/${id}`),
   artifactPreview: (projectId, id, signal) => get(`/projects/${projectId}/artifacts/${id}/preview`, signal),
   endpoints: (projectId, query = {}, signal) => get(`/projects/${projectId}/application-endpoints?${new URLSearchParams(query)}`, signal),
   declareEndpoint: (projectId, body) => post(`/projects/${projectId}/application-endpoints`, body),
   probeEndpoint: (projectId, id) => post(`/projects/${projectId}/application-endpoints/${id}/probe`, {}),
   endpointAccess: (projectId, id, body = {}) => post(`/projects/${projectId}/application-endpoints/${id}/access`, body),
   revokeEndpointAccess: (projectId, id) => del(`/projects/${projectId}/application-endpoints/${id}/access`),
+  deleteEndpoint: (projectId, id) => del(`/projects/${projectId}/application-endpoints/${id}`),
   suggestEndpoints: (projectId, query) => post(`/projects/${projectId}/application-endpoints/suggest?${new URLSearchParams(query)}`, {}),
   manualSession: (projectId, taskId) => get(`/projects/${projectId}/validation-tasks/${taskId}/manual-session`),
   patchManual: (projectId, id, body) => request(`/projects/${projectId}/manual-sessions/${id}`, { method: 'PATCH', body }),
@@ -220,7 +223,7 @@ export const api = {
 
   dashboard: (projectId) => get(`/dashboard?project_id=${projectId}`),
   resources: (projectId) => get(`/projects/${projectId}/resources`),
-  auditLogs: (projectId, page = 1) => get(`/projects/${projectId}/audit-logs?page=${page}&page_size=50`),
+  auditLogs: (projectId, page = 1, pageSize = 50) => get(`/projects/${projectId}/audit-logs?page=${page}&page_size=${pageSize}`),
   platformSettings: () => get('/system/settings'),
   compatibilityMatrix: (projectId) => get(`/projects/${projectId}/compatibility-matrix`),
   compatibilityGrid: (projectId, options) => {
@@ -230,6 +233,7 @@ export const api = {
 
   customers: (projectId) => get(`/projects/${projectId}/customers`),
   createCustomer: (projectId, body) => post(`/projects/${projectId}/customers`, body),
+  deleteCustomer: (projectId, id) => del(`/projects/${projectId}/customers/${id}`),
   importReport: (projectId, file, hostAlias, customerId) => {
     const form = new FormData()
     form.append('file', file)
@@ -240,6 +244,7 @@ export const api = {
   profiles: (projectId, query, signal) => get(`/projects/${projectId}/environment-profiles${query ? `?${new URLSearchParams(query)}` : ''}`, signal),
   collectors: (projectId, signal) => get(`/projects/${projectId}/collectors`, signal),
   profile: (projectId, id, signal) => get(`/projects/${projectId}/environment-profiles/${id}?snapshot_limit=1`, signal),
+  deleteProfile: (projectId, id) => del(`/projects/${projectId}/environment-profiles/${id}`),
   profileSnapshots: (projectId, id) => get(`/projects/${projectId}/environment-profiles/${id}/snapshots`),
   snapshots: (projectId, { page = 1, page_size = 50, q = '', origin = '' } = {}) => {
     const query = new URLSearchParams({ page, page_size })
@@ -248,6 +253,7 @@ export const api = {
     return get(`/projects/${projectId}/environment-snapshots?${query}`)
   },
   snapshot: (projectId, id, signal) => get(`/projects/${projectId}/environment-snapshots/${id}`, signal),
+  deleteSnapshot: (projectId, id) => del(`/projects/${projectId}/environment-snapshots/${id}`),
   snapshotRaw: async (projectId, id) => {
     const response = await scopedRead(projectId, 'snapshot.raw', id, `/projects/${projectId}/environment-snapshots/${id}/raw`)
     return response.json()
@@ -264,8 +270,8 @@ export const api = {
     return get(`/projects/${projectId}/products/${id}${query.size ? `?${query}` : ''}`, signal)
   },
   createVersion: (projectId, productId, body) => post(`/projects/${projectId}/products/${productId}/versions`, body),
-  productValidationHistory: (projectId, productId, versionId, page, signal) =>
-    get(`/projects/${projectId}/products/${productId}/versions/${versionId}/validation-history?page=${page}`, signal),
+  productValidationHistory: (projectId, productId, versionId, page, pageSize = 20, signal) =>
+    get(`/projects/${projectId}/products/${productId}/versions/${versionId}/validation-history?page=${page}&page_size=${pageSize}`, signal),
   uploadArtifact: uploadWithSession,
   abandonArtifactUpload,
   artifacts: (projectId, { versionId, page = 1, page_size = 20, q = '', sort, deploymentMode, summary } = {}, signal) => {
@@ -279,6 +285,7 @@ export const api = {
   },
   artifact: (projectId, id, signal) => get(`/projects/${projectId}/artifacts/${id}`, signal),
   analyzeArtifact: (projectId, id) => post(`/projects/${projectId}/artifacts/${id}/analyze`),
+  deleteArtifact: (projectId, id) => del(`/projects/${projectId}/artifacts/${id}`),
 
   contracts: (projectId, versionId) => get(`/projects/${projectId}/product-versions/${versionId}/contracts`),
   createContract: (projectId, versionId, body) => post(`/projects/${projectId}/product-versions/${versionId}/contracts`, body),
@@ -361,11 +368,12 @@ export const api = {
   createReport: (projectId, id) => post(`/projects/${projectId}/deployment-runs/${id}/reports`),
 
   reports: (projectId, page = 1, filters = {}, signal) => {
-    const query = new URLSearchParams({ page, page_size: 20 })
-    for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value)
+    const query = new URLSearchParams({ page, page_size: filters.page_size || 20 })
+    for (const [key, value] of Object.entries(filters)) if (value && key !== 'page_size') query.set(key, value)
     return get(`/projects/${projectId}/reports?${query}`, signal)
   },
   report: (projectId, id, signal) => get(`/projects/${projectId}/reports/${id}`, signal),
+  deleteReport: (projectId, id) => del(`/projects/${projectId}/reports/${id}`),
 
   knowledgeNotes: (projectId, params = {}, signal) => {
     const query = new URLSearchParams()

@@ -5,10 +5,13 @@ import {
   ArrowLeft, CircleAlert, CircleCheck, Eye, FileText, FolderOpen, Loader, Play, Plus, RefreshCw, Trash2, Upload, X,
 } from '@lucide/vue'
 import { api } from '../api'
+import { confirmAction } from '../app/confirm'
 import { formatTime } from '../app/presentation'
+import { validationContext } from '../app/validation-context'
 import PageHeader from '../components/ui/PageHeader.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
+import Pagination from '../components/ui/Pagination.vue'
 
 const props = defineProps({ projectId: Number, user: Object, projectRole: String })
 const route = useRoute()
@@ -133,7 +136,11 @@ function clone(value) {
 const saveText = computed(() => ({
   idle: '草稿已保存', dirty: '有更改待保存', saving: '正在保存草稿…', saved: '草稿已保存', error: '草稿保存失败',
 }[saveState.value] || '草稿'))
-const selectedSnapshot = computed(() => snapshots.value.find(row => row.id === draft.value.snapshot_id) || null)
+const selectedSnapshot = computed(() => snapshots.value.find(row => row.id === draft.value.snapshot_id)
+  || (retainedSnapshot.value?.id === draft.value.snapshot_id ? retainedSnapshot.value : null))
+const snapshotOptions = computed(() => selectedSnapshot.value && !snapshots.value.some(row => row.id === selectedSnapshot.value.id)
+  ? [selectedSnapshot.value, ...snapshots.value]
+  : snapshots.value)
 function scriptRank(path) {
   const base = String(path).split('/').pop().toLowerCase()
   if (/^(install|setup|deploy|bootstrap)[^/]*\.(sh|bash)$/.test(base)) return 0
@@ -222,16 +229,53 @@ async function forceSave() {
   return saveState.value !== 'error'
 }
 
-async function loadSnapshots() {
+const snapshotPage = ref(1)
+const snapshotPageSize = ref(20)
+const snapshotTotal = ref(0)
+const snapshotSearchInput = ref('')
+const retainedSnapshot = ref(null)
+
+async function loadSnapshots(page = snapshotPage.value) {
+  const targetPage = Number.isInteger(page) && page > 0 ? page : 1
   snapshotBusy.value = true
   try {
-    const data = await api.snapshots(props.projectId, { page: 1, page_size: 50, q: snapshotQuery.value.trim(), origin: 'customer' })
+    const data = await api.snapshots(props.projectId, { page: targetPage, page_size: snapshotPageSize.value, q: snapshotQuery.value.trim(), origin: 'customer' })
     snapshots.value = data.items
+    snapshotPage.value = data.page || targetPage
+    snapshotTotal.value = data.total || 0
+    if (draft.value.snapshot_id && data.items.some(row => row.id === draft.value.snapshot_id)) {
+      retainedSnapshot.value = data.items.find(row => row.id === draft.value.snapshot_id)
+    }
   } catch (failure) {
     envError.value = failure.message
   } finally {
     snapshotBusy.value = false
   }
+}
+
+function searchSnapshots() {
+  snapshotQuery.value = snapshotSearchInput.value.trim()
+  return loadSnapshots(1)
+}
+
+function clearSnapshotSearch() {
+  snapshotSearchInput.value = ''
+  snapshotQuery.value = ''
+  return loadSnapshots(1)
+}
+
+async function ensureSelectedSnapshotLoaded() {
+  const id = Number(draft.value.snapshot_id)
+  if (!id) return
+  if (snapshots.value.some(row => row.id === id)) {
+    retainedSnapshot.value = snapshots.value.find(row => row.id === id)
+    return
+  }
+  try {
+    const data = await api.snapshots(props.projectId, { page: 1, page_size: 50, q: String(id), origin: 'customer' })
+    const found = (data.items || []).find(row => row.id === id)
+    if (found) retainedSnapshot.value = found
+  } catch { /* 下拉仍可凭 id 保留当前草稿值 */ }
 }
 
 async function loadBundles() {
@@ -306,14 +350,6 @@ function applyRecipeDefaults() {
   preflight.value = null
 }
 
-function fillDefaultsFromDraft() {
-  const d = draft.value
-  if (d.bundle_id && !bundleDetail.value) void loadBundleDetail(d.bundle_id)
-  if (d.snapshot_id && !snapshots.value.some(row => row.id === d.snapshot_id)) {
-    // 刷新列表后选择框能显示已选快照
-  }
-}
-
 async function init() {
   initializing.value = true
   initError.value = ''
@@ -350,7 +386,14 @@ async function init() {
       })
       current = created
     } else {
-      current = await api.createValidationTask(props.projectId, { title: '', request_key: newKey(), mode: 'standard', draft: {} })
+      const context = validationContext(route.query)
+      const initial = defaultDraft()
+      if (context.snapshot) initial.snapshot_id = context.snapshot
+      if (context.source_product && context.source_version) {
+        const match = bundles.value.find(row => row.product_version_id === context.source_version)
+        if (match) initial.bundle_id = match.id
+      }
+      current = await api.createValidationTask(props.projectId, { title: '', request_key: newKey(), mode: 'standard', draft: initial })
     }
     task.value = current
     titleInput.value = current.title || ''
@@ -362,6 +405,7 @@ async function init() {
       await router.replace({ name: 'validation-new', params: { projectId: props.projectId }, query: { ...route.query, task: String(task.value.id) } })
     }
     if (draft.value.bundle_id) await loadBundleDetail(draft.value.bundle_id)
+    await ensureSelectedSnapshotLoaded()
     applyBundleHints()
     ready.value = true
     scheduleSave()
@@ -560,6 +604,27 @@ async function persistBundleFromQueue() {
   }
 }
 
+async function deleteBundleDraft() {
+  const detail = bundleDetail.value
+  if (!detail || detail.state !== 'draft' || bundleSaving.value) return
+  if (!await confirmAction(`删除草稿交付包「${detail.name}」？仅可删除草稿，已发布交付包会被保留。`, {
+    title: '删除草稿交付包', confirmLabel: '确认删除',
+  })) return
+  bundleSaving.value = true
+  bundleError.value = ''
+  try {
+    await api.deleteBundle(props.projectId, detail.id)
+    draft.value.bundle_id = null
+    bundleDetail.value = null
+    preflight.value = null
+    await loadBundles()
+  } catch (failure) {
+    bundleError.value = failure.message
+  } finally {
+    bundleSaving.value = false
+  }
+}
+
 async function saveBundleMeta() {
   if (!draft.value.bundle_id || !bundleDetail.value) return
   const entries = bundleDetail.value.state === 'draft'
@@ -727,12 +792,18 @@ onMounted(init)
             <div class="row">
               <select id="nv-snapshot" v-model.number="draft.snapshot_id" :disabled="draft.diagnostic" @change="onSnapshotSelect">
                 <option :value="null">请选择已导入的客户环境快照</option>
-                <option v-for="row in snapshots" :key="row.id" :value="row.id">
+                <option v-for="row in snapshotOptions" :key="row.id" :value="row.id">
                   #{{ row.id }} {{ row.anonymous_host_alias || row.report_id }} · {{ formatTime(row.collected_at) }}
                 </option>
               </select>
-              <button type="button" :disabled="snapshotBusy" @click="loadSnapshots"><RefreshCw :size="14" />刷新</button>
+              <button type="button" :disabled="snapshotBusy" @click="loadSnapshots()"><RefreshCw :size="14" />刷新</button>
             </div>
+            <div class="row snapshot-search-row">
+              <input v-model="snapshotSearchInput" aria-label="搜索客户快照" placeholder="按快照编号或主机别名查找" maxlength="160" @keyup.enter.prevent="searchSnapshots" />
+              <button type="button" :disabled="snapshotBusy" @click="searchSnapshots">搜索</button>
+              <button v-if="snapshotQuery || snapshotSearchInput" type="button" class="text-button" @click="clearSnapshotSearch">清除</button>
+            </div>
+            <Pagination v-if="snapshotTotal > 0" compact framed label="客户快照选项分页" :total="snapshotTotal" :page="snapshotPage" :page-size="snapshotPageSize" :page-sizes="[10, 20, 50, 100]" :disabled="snapshotBusy" @update:page="page => loadSnapshots(page)" @update:page-size="size => { snapshotPageSize = size; loadSnapshots(1) }" />
             <p v-if="selectedSnapshot" class="muted small">已选：{{ selectedSnapshot.anonymous_host_alias }} · 采集于 {{ formatTime(selectedSnapshot.collected_at) }} · 报告 {{ selectedSnapshot.report_id }}</p>
             <p v-else class="muted small">没有客户报告？可在下方直接导入 JSON，或下载采集器到客户环境采集（环境页提供采集器与说明）。</p>
           </div>
@@ -785,6 +856,7 @@ onMounted(init)
             </div>
             <div class="row">
               <button v-if="bundleDetail.state === 'draft'" type="button" :disabled="bundleSaving" @click="saveBundleMeta">保存交付包信息</button>
+              <button v-if="bundleDetail.state === 'draft'" type="button" class="danger-outline" :disabled="bundleSaving" @click="deleteBundleDraft">删除草稿</button>
               <button type="button" @click="draft.bundle_id = null; bundleDetail = null; preflight = null">改选其它交付</button>
             </div>
           </div>

@@ -629,7 +629,6 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(pollTimer) })
           <RouterLink v-if="attempt" :to="{ name: 'validation-attempt-detail', params: { projectId, taskId, attemptId: attempt.id } }">本次尝试 #{{ attempt.id }}</RouterLink>
           <template v-if="sandbox"> · <RouterLink :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: sandbox.id } }">沙箱 #{{ sandbox.id }}（高级）</RouterLink></template>
           <template v-if="deployment"> · <RouterLink :to="{ name: 'deployment-detail', params: { projectId, runId: deployment.id } }">部署运行 #{{ deployment.id }}</RouterLink></template>
-          · <RouterLink :to="{ name: 'validation-task', params: { projectId, taskId } }">旧版九步向导</RouterLink>
         </p>
       </section>
 

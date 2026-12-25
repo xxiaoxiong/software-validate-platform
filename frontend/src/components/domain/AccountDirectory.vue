@@ -7,12 +7,13 @@ import { formatTime, relativeTime } from '../../app/presentation'
 import DataTable from '../ui/DataTable.vue'
 import StatePanel from '../ui/StatePanel.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
+import Pagination from '../ui/Pagination.vue'
 
 const props = defineProps({ currentUserId: Number })
 const route = useRoute()
 const router = useRouter()
 const roles = { viewer: '查看者', delivery: '交付人员', engineer: '工程师', admin: '管理员' }
-const sizes = [5, 20, 50]
+const sizes = [10, 20, 50, 100]
 const page = computed(() => {
   const value = route.query.users_page
   return typeof value === 'string' && /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647 ? Number(value) : 1
@@ -151,7 +152,7 @@ defineExpose({ refresh })
 </script>
 
 <template>
-  <section ref="tableArea" class="surface" aria-labelledby="account-list-title">
+  <section ref="tableArea" class="surface list-card account-surface" aria-labelledby="account-list-title">
     <header class="section-heading">
       <h2 id="account-list-title">用户列表</h2>
       <button ref="createButton" class="primary" type="button" @click="dialog.showModal()">新建账号</button>
@@ -179,33 +180,34 @@ defineExpose({ refresh })
           <option value="oldest">最早优先</option><option value="newest">最新优先</option>
         </select>
       </div>
-      <div class="row"><label for="account-page-size">每页条数</label>
-        <select id="account-page-size" :value="size" @change="navigate({ users_size: $event.target.value, users_page: undefined })">
-          <option v-for="count in sizes" :key="count" :value="count">{{ count }}</option>
-        </select>
-      </div>
     </form>
     <p v-if="notice" class="toolbar" role="status">{{ notice }}</p>
     <StatePanel v-if="actionError" kind="error" title="账号操作失败" :detail="actionError" />
     <StatePanel v-if="error" kind="error" title="用户列表加载失败" :detail="error"><button @click="refresh">重试</button></StatePanel>
-    <StatePanel v-else-if="loading" kind="loading" title="正在读取账号" />
+    <StatePanel v-else-if="loading && !rows.length" kind="loading" title="正在读取账号" />
     <DataTable v-else-if="rows.length" class="account-table" label="平台账号列表">
       <thead><tr><th scope="col">账号编号</th><th scope="col">用户名</th><th scope="col">显示名</th><th scope="col">平台角色</th><th scope="col">状态</th><th scope="col">创建时间</th><th scope="col">操作</th></tr></thead>
       <tbody><tr v-for="row in rows" :key="row.id">
         <td><button class="text-button" type="button" :aria-label="`复制账号编号 ${row.id}`" @click="copy(row.id)">#{{ row.id }}</button></td>
         <th scope="row">{{ row.username }}</th><td>{{ row.display_name || '—' }}</td><td>{{ roles[row.role] || row.role }}</td>
         <td><StatusBadge :status="row.is_active ? 'VERIFIED' : 'STOPPED'" :label="row.is_active ? '已启用' : '已停用'" /></td>
-        <td class="account-time"><time :datetime="row.created_at">{{ relativeTime(row.created_at) }}</time><div class="muted">{{ formatTime(row.created_at) }}</div></td>
+        <td class="account-time"><time :datetime="row.created_at" :title="relativeTime(row.created_at)">{{ formatTime(row.created_at) }}</time></td>
         <td><button v-if="row.id !== currentUserId" type="button" :disabled="busy" :data-account-action="row.id" @click="toggle(row)">{{ row.is_active ? '停用' : '启用' }}</button>
           <span v-else class="muted">当前账号</span></td>
       </tr></tbody>
     </DataTable>
     <StatePanel v-else :title="term || role || active ? '没有匹配的账号' : '暂无账号'" />
-    <nav v-if="total && !error && !loading" class="pagination" aria-label="用户分页">
-      <span>共 {{ total }} 条 · 第 {{ page }} 页</span>
-      <button type="button" :disabled="page === 1" @click="navigate({ users_page: page > 2 ? page - 1 : undefined })">上一页</button>
-      <button type="button" :disabled="page * size >= total" @click="navigate({ users_page: page + 1 })">下一页</button>
-    </nav>
+    <Pagination
+      v-if="!error"
+      label="用户分页"
+      :total="total"
+      :page="page"
+      :page-size="size"
+      :page-sizes="sizes"
+      :disabled="loading"
+      @update:page="next => navigate({ users_page: next > 1 ? next : undefined })"
+      @update:page-size="count => navigate({ users_size: count === 20 ? undefined : String(count), users_page: undefined })"
+    />
   </section>
   <dialog ref="dialog" class="confirm-dialog" aria-labelledby="admin-user-title" @close="onClose" @cancel.prevent="!busy && dialog.close()">
     <form class="dialog-form" @submit.prevent="register">
@@ -233,4 +235,5 @@ defineExpose({ refresh })
 .account-table :deep(th[scope="col"]),
 .account-table :deep(.status-badge),
 .account-time { white-space: nowrap; }
+.account-surface { height: 100%; margin-bottom: 0; }
 </style>

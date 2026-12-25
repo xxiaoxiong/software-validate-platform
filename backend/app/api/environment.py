@@ -302,3 +302,80 @@ def list_snapshots(
         .limit(page_size)
     ).all()
     return {"items": [snapshot_to_dict(s) for s in rows], "total": total or 0, "page": page, "page_size": page_size}
+
+
+@router.delete("/projects/{project_id}/environment-snapshots/{snapshot_id}")
+def delete_snapshot(project_id: int, snapshot_id: int, user: CurrentUser, session: DbSession) -> dict:
+    """删除未被预检、计划、验证任务、部署运行或沙箱证据引用的环境快照及原始报告。"""
+    ensure_project_access(session, user, project_id, "delivery")
+    snapshot = session.get(EnvironmentSnapshot, snapshot_id)
+    if snapshot is None or snapshot.project_id != project_id:
+        raise ApiError("NOT_FOUND", "环境快照不存在", status_code=404)
+    from app.models import CompatibilityRun, DeploymentRun, ReproductionPlan, Sandbox, ValidationAttempt
+
+    reasons = []
+    if session.scalar(select(func.count()).select_from(CompatibilityRun).where(CompatibilityRun.snapshot_id == snapshot_id)):
+        reasons.append("兼容性预检")
+    if session.scalar(select(func.count()).select_from(ReproductionPlan).where(ReproductionPlan.snapshot_id == snapshot_id)):
+        reasons.append("复现计划")
+    if session.scalar(select(func.count()).select_from(ValidationAttempt).where(
+            ValidationAttempt.binding["snapshot_id"].as_integer() == snapshot_id)):
+        reasons.append("验证任务")
+    if session.scalar(select(func.count()).select_from(DeploymentRun).where(DeploymentRun.snapshot_id == snapshot_id)):
+        reasons.append("部署运行")
+    if snapshot.origin == "guest":
+        if session.scalar(select(func.count()).select_from(Sandbox).where(
+                Sandbox.detail["guest_snapshot_id"].as_integer() == snapshot_id)) or session.scalar(
+                select(func.count()).select_from(DeploymentRun).where(
+                    DeploymentRun.result["guest_snapshot_id"].as_integer() == snapshot_id)):
+            reasons.append("沙箱实测证据")
+    if reasons:
+        raise ApiError("SNAPSHOT_REFERENCED", f"快照已被{'、'.join(reasons)}引用，不能删除", status_code=409)
+    raw_path = snapshot.raw_path
+    record_audit(session, action="environment.snapshot_delete", user=user, project_id=project_id,
+                 object_type="environment_snapshot", object_id=snapshot.id,
+                 detail={"report_id": snapshot.report_id, "origin": snapshot.origin})
+    for fact in session.scalars(select(EnvironmentFact).where(EnvironmentFact.snapshot_id == snapshot_id)):
+        session.delete(fact)
+    session.delete(snapshot)
+    session.commit()
+    if raw_path:
+        try:
+            storage.delete(raw_path)
+        except OSError:
+            pass
+    return {"deleted": snapshot_id}
+
+
+@router.delete("/projects/{project_id}/environment-profiles/{profile_id}")
+def delete_profile(project_id: int, profile_id: int, user: CurrentUser, db: DbSession) -> dict:
+    """删除没有快照的环境档案。"""
+    ensure_project_access(db, user, project_id, "delivery")
+    profile = db.get(EnvironmentProfile, profile_id)
+    if profile is None or profile.project_id != project_id:
+        raise ApiError("NOT_FOUND", "环境档案不存在", status_code=404)
+    count = db.scalar(select(func.count()).select_from(EnvironmentSnapshot).where(EnvironmentSnapshot.profile_id == profile_id)) or 0
+    if count:
+        raise ApiError("PROFILE_NOT_EMPTY", f"档案下仍有 {count} 份快照，请先删除快照", status_code=409)
+    record_audit(db, action="environment.profile_delete", user=user, project_id=project_id,
+                 object_type="environment_profile", object_id=profile.id, detail={"host_alias": profile.host_alias})
+    db.delete(profile)
+    db.commit()
+    return {"deleted": profile_id}
+
+
+@router.delete("/projects/{project_id}/customers/{customer_id}")
+def delete_customer(project_id: int, customer_id: int, user: CurrentUser, db: DbSession) -> dict:
+    """删除没有环境档案的客户。"""
+    ensure_project_access(db, user, project_id, "delivery")
+    customer = db.get(Customer, customer_id)
+    if customer is None or customer.project_id != project_id:
+        raise ApiError("NOT_FOUND", "客户不存在", status_code=404)
+    count = db.scalar(select(func.count()).select_from(EnvironmentProfile).where(EnvironmentProfile.customer_id == customer_id)) or 0
+    if count:
+        raise ApiError("CUSTOMER_NOT_EMPTY", f"客户下仍有 {count} 个环境档案，请先删除档案", status_code=409)
+    record_audit(db, action="customer.delete", user=user, project_id=project_id,
+                 object_type="customer", object_id=customer.id, detail={"name": customer.name})
+    db.delete(customer)
+    db.commit()
+    return {"deleted": customer_id}

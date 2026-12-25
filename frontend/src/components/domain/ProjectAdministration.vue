@@ -6,6 +6,7 @@ import { confirmAction } from '../../app/confirm'
 import { formatTime, relativeTime } from '../../app/presentation'
 import StatePanel from '../ui/StatePanel.vue'
 import DataTable from '../ui/DataTable.vue'
+import Pagination from '../ui/Pagination.vue'
 
 const props = defineProps({ projectId: Number })
 const route = useRoute()
@@ -26,7 +27,8 @@ const dialog = ref(null)
 const memberSearch = ref(null)
 const member = ref(null)
 const form = ref({ user_id: '', role: 'viewer' })
-const pageSize = 20
+const pageSizes = [10, 20, 50, 100]
+const pageSize = computed(() => pageSizes.includes(Number(route.query.members_size)) ? Number(route.query.members_size) : 20)
 const page = computed(() => {
   const value = route.query.members_page
   return typeof value === 'string' && /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647 ? Number(value) : 1
@@ -42,6 +44,7 @@ const candidates = ref([])
 const candidateText = ref('')
 const candidateTerm = ref('')
 const candidatePage = ref(1)
+const candidateSize = ref(20)
 const candidateTotal = ref(0)
 const candidateLoading = ref(false)
 const candidateError = ref('')
@@ -77,13 +80,13 @@ async function loadMembers() {
   activeMembers = controller
   memberLoading.value = true
   memberError.value = ''
-  const query = { page: page.value, page_size: pageSize, sort: sort.value }
+  const query = { page: page.value, page_size: pageSize.value, sort: sort.value }
   if (term.value) query.q = term.value
   if (memberRole.value) query.role = memberRole.value
   try {
     const data = await api.members(props.projectId, query, controller.signal)
     if (controller.signal.aborted) return
-    const last = Math.max(1, Math.ceil(data.total / data.page_size))
+    const last = Math.max(1, Math.ceil(data.total / (data.page_size || pageSize.value)))
     if (page.value > last) {
       await navigate({ members_page: last > 1 ? last : undefined })
       return
@@ -97,16 +100,17 @@ async function loadMembers() {
   }
 }
 
-async function loadCandidates(page = 1, search = candidateText.value.trim()) {
+async function loadCandidates(page = 1, search = candidateText.value.trim(), size = candidateSize.value) {
   activeCandidates?.abort()
   const controller = new AbortController()
   activeCandidates = controller
   candidateLoading.value = true
   candidateError.value = ''
   candidateTerm.value = search
+  candidateSize.value = size
   form.value.user_id = ''
   try {
-    const data = await api.memberCandidates(props.projectId, { page, page_size: pageSize, q: search }, controller.signal)
+    const data = await api.memberCandidates(props.projectId, { page, page_size: size, q: search }, controller.signal)
     if (controller.signal.aborted) return
     candidates.value = data.items
     candidatePage.value = data.page
@@ -194,7 +198,7 @@ async function copy(id) {
 }
 
 watch(term, value => { filter.value = value })
-watch([page, term, memberRole, sort], loadMembers, { immediate: true })
+watch([page, pageSize, term, memberRole, sort], loadMembers, { immediate: true })
 onMounted(load)
 onBeforeUnmount(() => { disposed = true; activeMembers?.abort(); activeCandidates?.abort() })
 defineExpose({ refresh: () => Promise.all([load(), loadMembers()]) })
@@ -206,7 +210,8 @@ defineExpose({ refresh: () => Promise.all([load(), loadMembers()]) })
   </StatePanel>
   <p v-if="notice" class="muted" role="status">{{ notice }}</p>
   <StatePanel v-if="!loaded && !error" kind="loading" title="正在读取项目权限与配额" />
-  <section class="surface" aria-labelledby="member-title">
+  <div class="project-admin-split">
+  <section class="surface list-card member-card" aria-labelledby="member-title">
       <header class="section-heading">
         <div><h2 id="member-title">项目成员</h2><p>项目角色受全局账号角色限制。</p></div>
         <button type="button" class="primary" :disabled="busy" @click="open()">添加成员</button>
@@ -227,8 +232,8 @@ defineExpose({ refresh: () => Promise.all([load(), loadMembers()]) })
           </select>
         </div>
       </form>
-      <StatePanel v-if="memberError" kind="error" title="项目成员加载失败" :detail="memberError"><button @click="loadMembers">重试</button></StatePanel>
-      <StatePanel v-else-if="memberLoading" kind="loading" title="正在读取项目成员" />
+      <StatePanel v-if="memberError && !members.length" kind="error" title="项目成员加载失败" :detail="memberError"><button type="button" @click="loadMembers">重试</button></StatePanel>
+      <StatePanel v-else-if="memberLoading && !members.length" kind="loading" title="正在读取项目成员" />
       <DataTable v-else-if="members.length" label="项目成员列表" class="members-table">
           <thead><tr><th scope="col">账号编号</th><th scope="col">成员</th><th scope="col">账号角色</th><th scope="col">生效角色</th><th scope="col">添加时间</th><th scope="col">操作</th></tr></thead>
           <tbody>
@@ -238,8 +243,8 @@ defineExpose({ refresh: () => Promise.all([load(), loadMembers()]) })
               <td>{{ roles[row.account_role] || '管理员' }}</td>
               <td>{{ roles[row.effective_role] || (row.effective_role === 'admin' ? '管理员' : roles[row.role]) }}
                 <small v-if="row.effective_role && row.effective_role !== 'admin' && row.effective_role !== row.role" class="muted"> · 配置为{{ roles[row.role] }}</small></td>
-              <td class="members-time"><time :datetime="row.assigned_at">{{ relativeTime(row.assigned_at) }}</time><div class="muted">{{ formatTime(row.assigned_at) }}</div></td>
-              <td><div v-if="row.account_role !== 'admin'" class="row">
+              <td class="members-time"><time :datetime="row.assigned_at" :title="relativeTime(row.assigned_at)">{{ formatTime(row.assigned_at) }}</time></td>
+              <td><div v-if="row.account_role !== 'admin'" class="cell-actions nowrap">
                 <button type="button" :disabled="busy" @click="open(row)">更改角色</button>
                 <button type="button" :disabled="busy" @click="remove(row)">移除</button>
               </div><span v-else class="muted">全局管理权限</span></td>
@@ -247,24 +252,31 @@ defineExpose({ refresh: () => Promise.all([load(), loadMembers()]) })
           </tbody>
       </DataTable>
       <StatePanel v-else :title="term || memberRole ? '没有匹配的成员' : '暂无项目成员'" />
-      <nav v-if="memberTotal && !memberError && !memberLoading" class="pagination" aria-label="成员分页">
-        <span>共 {{ memberTotal }} 条 · 第 {{ page }} 页</span>
-        <button type="button" :disabled="page === 1" @click="navigate({ members_page: page > 2 ? page - 1 : undefined })">上一页</button>
-        <button type="button" :disabled="page * pageSize >= memberTotal" @click="navigate({ members_page: page + 1 })">下一页</button>
-      </nav>
+      <Pagination
+        v-if="!memberError"
+        label="成员分页"
+        :total="memberTotal"
+        :page="page"
+        :page-size="pageSize"
+        :page-sizes="pageSizes"
+        :disabled="memberLoading"
+        @update:page="next => navigate({ members_page: next > 1 ? next : undefined })"
+        @update:page-size="count => navigate({ members_size: count === 20 ? undefined : String(count), members_page: undefined })"
+      />
   </section>
-  <section v-if="loaded" class="surface" aria-labelledby="quota-title">
+  <section v-if="loaded" class="surface quota-card" aria-labelledby="quota-title">
       <header class="section-heading"><div><h2 id="quota-title">沙箱准入配额</h2>
         <p>留空时按节点容量准入，填 0 可关闭新建。调整不影响已预留的资源。</p></div></header>
       <form class="project-quota" @submit.prevent="saveQuota">
-        <div class="form-grid">
+        <div class="quota-form-grid">
           <label v-for="field in limits" :key="field.key">{{ field.label }}
             <input v-model.number="quota[field.key]" type="number" min="0" :max="field.max" step="1" placeholder="按节点容量" />
           </label>
         </div>
-        <div class="dialog-actions"><button class="primary" :disabled="busy">保存配额</button></div>
+        <div class="quota-actions"><button type="submit" class="primary" :disabled="busy">保存配额</button></div>
       </form>
   </section>
+  </div>
   <dialog ref="dialog" class="confirm-dialog" aria-labelledby="project-member-dialog-title" @close="activeCandidates?.abort()" @cancel.prevent="!busy && dialog.close()">
     <form class="dialog-form" @submit.prevent="saveMember">
       <h2 id="project-member-dialog-title">{{ member ? '更改成员角色' : '添加项目成员' }}</h2>
@@ -283,11 +295,18 @@ defineExpose({ refresh: () => Promise.all([load(), loadMembers()]) })
           <option value="">选择启用的账号</option>
           <option v-for="account in candidates" :key="account.id" :value="account.id">{{ account.display_name || account.username }} · {{ account.username }}</option>
         </select>
-        <nav v-if="candidateTotal > pageSize" class="row" aria-label="候选账号分页">
-          <span>共 {{ candidateTotal }} 条 · 第 {{ candidatePage }} 页</span>
-          <button type="button" :disabled="candidateLoading || candidatePage === 1" @click="loadCandidates(candidatePage - 1, candidateTerm)">上一页</button>
-          <button type="button" :disabled="candidateLoading || candidatePage * pageSize >= candidateTotal" @click="loadCandidates(candidatePage + 1, candidateTerm)">下一页</button>
-        </nav>
+        <Pagination
+          v-if="candidateTotal > 0"
+          label="候选账号分页"
+          compact
+          framed
+          :total="candidateTotal"
+          :page="candidatePage"
+          :page-size="candidateSize"
+          :disabled="candidateLoading"
+          @update:page="next => loadCandidates(next, candidateTerm, candidateSize)"
+          @update:page-size="size => loadCandidates(1, candidateTerm, size)"
+        />
       </template>
       <label for="project-member-role">项目角色</label>
       <select id="project-member-role" v-model="form.role">
@@ -303,9 +322,17 @@ defineExpose({ refresh: () => Promise.all([load(), loadMembers()]) })
 </template>
 
 <style scoped>
-.project-quota { padding: var(--space-4); }
-.form-grid > label { display: grid; gap: 8px; }
-.members-table :deep(table) { min-width: 40rem; }
+.project-admin-split { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.project-quota { padding: 12px 14px; }
+.quota-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.quota-form-grid > label { display: grid; gap: 6px; font-size: 13px; font-weight: 550; }
+.quota-form-grid input { width: 100%; min-width: 0; }
+.quota-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+.members-table :deep(table) { min-width: 35rem; }
 .members-table :deep(th[scope="col"]),
 .members-time { white-space: nowrap; }
+.member-card, .quota-card { margin-bottom: 0; min-width: 0; }
+@media (max-width: 1100px) {
+  .project-admin-split { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

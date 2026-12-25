@@ -197,6 +197,25 @@ async function reprobe(ep) {
   }
 }
 
+async function removeEndpoint(ep) {
+  if (busy.value) return
+  if (!await confirmAction(`删除应用入口「${ep.name}」（端口 ${ep.port}）？将先停用访问并释放中继端口。`, {
+    title: '删除应用入口', confirmLabel: '确认删除',
+  })) return
+  busy.value = 'delete-' + ep.id
+  error.value = ''
+  try {
+    await api.deleteEndpoint(props.projectId, ep.id)
+    localEndpoints.value = localEndpoints.value.filter(row => row.id !== ep.id)
+    showNotice(`已删除应用入口「${ep.name}」。`)
+    emit('updated')
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    busy.value = ''
+  }
+}
+
 async function revoke(ep) {
   if (busy.value || !await confirmAction(`停用后当前地址立即失效，下次开启时会生成新地址。确认停用「${ep.name}」的访问？`, {
     title: '停用应用访问', confirmLabel: '确认停用',
@@ -448,6 +467,7 @@ onBeforeUnmount(() => clearTimeout(noticeTimer))
               </button>
             </div>
             <button v-if="canManage && endpointUrl(ep)" type="button" class="danger-outline" :disabled="Boolean(busy)" @click="revoke(ep)">停用访问</button>
+            <button v-if="canManage" type="button" class="text-button danger-text" :disabled="Boolean(busy)" @click="removeEndpoint(ep)">删除入口</button>
           </div>
 
           <div v-if="openLayers[ep.id]" class="probe-layers data-table">

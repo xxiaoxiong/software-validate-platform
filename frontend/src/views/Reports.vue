@@ -1,13 +1,16 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowLeft, Download, RefreshCw } from '@lucide/vue'
+import { ArrowLeft, Download } from '@lucide/vue'
+import { useAutoRefresh } from '../app/useAutoRefresh'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, downloadReport } from '../api'
+import { confirmAction } from '../app/confirm'
 import { formatTime, relativeTime } from '../app/presentation'
 import PageHeader from '../components/ui/PageHeader.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import DataTable from '../components/ui/DataTable.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
+import Pagination from '../components/ui/Pagination.vue'
 import DeploymentDrift from '../components/domain/DeploymentDrift.vue'
 
 const props = defineProps({ projectId: Number })
@@ -32,16 +35,19 @@ const filters = computed(() => ({
   report_id: idQuery('report_id'),
   sort: sort.value,
 }))
+const pageSizes = [10, 20, 50, 100]
+const pageSize = computed(() => pageSizes.includes(Number(route.query.size)) ? Number(route.query.size) : 20)
 const listQuery = computed(() => ({
   ...Object.fromEntries(Object.entries(filters.value).filter(([, value]) => value)),
   ...(page.value > 1 ? { page: String(page.value) } : {}),
+  ...(pageSize.value !== 20 ? { size: String(pageSize.value) } : {}),
 }))
 const rows = ref([])
 const total = ref(0)
-const pageSize = ref(20)
 const current = ref(null)
 const error = ref('')
 const busy = ref(false)
+const deletingReport = ref(false)
 const downloading = ref(false)
 const downloadError = ref('')
 const reportNumber = ref('')
@@ -88,15 +94,14 @@ async function load() {
   downloadError.value = ''
   copied.value = ''
   busy.value = true
-  current.value = null
+  if (!id || current.value?.id !== Number(id)) current.value = null
   try {
     if (id) {
       const result = await api.report(props.projectId, id, request.signal)
       if (!request.signal.aborted) current.value = result
     } else {
-      const data = await api.reports(props.projectId, page.value, filters.value, request.signal)
+      const data = await api.reports(props.projectId, page.value, { ...filters.value, page_size: pageSize.value }, request.signal)
       if (request.signal.aborted) return
-      pageSize.value = data.page_size
       const lastPage = Math.max(1, Math.ceil(data.total / data.page_size))
       if (page.value > lastPage) {
         await changeListQuery({ page: lastPage > 1 ? String(lastPage) : undefined })
@@ -124,6 +129,24 @@ async function load() {
         }
       }
     }
+  }
+}
+
+async function removeReport() {
+  if (!current.value || deletingReport.value) return
+  if (!await confirmAction(`删除归档报告「${current.value.title}」及其 HTML 文件？删除后不可恢复。`, {
+    title: '删除报告', confirmLabel: '确认删除',
+  })) return
+  deletingReport.value = true
+  error.value = ''
+  try {
+    await api.deleteReport(props.projectId, current.value.id)
+    await router.replace({ name: 'reports', params: { projectId: props.projectId }, query: listQuery.value })
+    await load()
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    deletingReport.value = false
   }
 }
 
@@ -227,7 +250,7 @@ watch([() => props.projectId, () => filters.value.report_id], () => {
   reportNumber.value = filters.value.report_id
   numberError.value = ''
 }, { immediate: true })
-watch(() => [props.projectId, selection.value, page.value, filters.value], ([project, id], [priorProject, priorId] = []) => {
+watch(() => [props.projectId, selection.value, page.value, pageSize.value, filters.value], ([project, id], [priorProject, priorId] = []) => {
   if (project === priorProject && id !== priorId) {
     focusSummary = !!id
     returnToReport = id ? null : priorId
@@ -235,23 +258,25 @@ watch(() => [props.projectId, selection.value, page.value, filters.value], ([pro
   return load()
 }, { immediate: true })
 onBeforeUnmount(() => listRequest?.abort())
+useAutoRefresh(() => load(), { interval: 15000 })
 </script>
 
 <template>
-  <div>
+  <div :class="{ 'fit-page': !selection }">
     <PageHeader :title="selection ? '报告 #' + selection : '报告与验收'"
       :description="selection ? current?.title : '查看已归档报告的结论、版本及生成时间。'">
       <template #actions>
         <RouterLink v-if="selection" class="button" :to="{ name: 'reports', params: { projectId }, query: listQuery }"><ArrowLeft :size="16" />返回报告</RouterLink>
+        <button v-if="current" type="button" class="danger-outline" :disabled="deletingReport" @click="removeReport">{{ deletingReport ? '删除中…' : '删除报告' }}</button>
         <button v-if="current" class="primary" type="button" :disabled="downloading" @click="download"><Download :size="16" />{{ downloading ? '正在校验归档…' : '下载 HTML' }}</button>
-        <button v-else type="button" :disabled="busy" @click="load"><RefreshCw :size="15" />刷新</button>
+        <span class="muted auto-refresh-hint">每 15 秒自动刷新</span>
       </template>
     </PageHeader>
-    <StatePanel v-if="error" kind="error" title="操作未完成" :detail="error"><button @click="load">重试</button></StatePanel>
+    <StatePanel v-if="error && selection" kind="error" title="操作未完成" :detail="error"><button @click="load">重试</button></StatePanel>
     <StatePanel v-if="downloadError" kind="error" title="报告下载失败" :detail="downloadError">
       <button type="button" @click="download">重试下载</button>
     </StatePanel>
-    <StatePanel v-if="busy" kind="loading" title="正在读取报告" />
+    <StatePanel v-if="busy && selection && !current" kind="loading" title="正在读取报告" />
     <template v-if="current">
       <section ref="reportSummary" class="surface job-summary" aria-label="归档信息" tabindex="-1">
         <div><span class="muted">最终结论</span><StatusBadge :status="current.verdict" /></div>
@@ -264,7 +289,7 @@ onBeforeUnmount(() => listRequest?.abort())
           <p v-if="current.content.acceptance_coverage.legacy">历史报告未绑定版本化验收清单。</p>
           <p v-else>{{ current.content.acceptance_coverage.completed_count }} / {{ current.content.acceptance_coverage.required_count }} 项必测 · {{ current.content.acceptance_signed_at ? '已签验' : '尚未签验' }}</p></div>
           <RouterLink v-if="current.validation_task_id && !current.content.acceptance_signed_at"
-            :to="{ name: 'validation-task', params: { projectId, taskId: current.validation_task_id }, query: { attempt: current.validation_attempt_id, stage: 'acceptance' } }">打开验收步骤</RouterLink>
+            :to="{ name: 'validation-workspace', params: { projectId, taskId: current.validation_task_id }, query: { tab: 'acceptance' } }">打开验收步骤</RouterLink>
         </header>
         <ul v-if="current.content.acceptance_coverage.missing?.length" class="evidence-list">
           <li v-for="item in current.content.acceptance_coverage.missing" :key="item">{{ checklistTitles.get(item) || item }} · 待完成</li>
@@ -328,23 +353,20 @@ onBeforeUnmount(() => listRequest?.abort())
         <header class="section-heading"><h2>关联运行与归档版本</h2></header>
         <div class="toolbar">
           <RouterLink v-if="current.deployment_run_id" :to="{ name: 'deployment-detail', params: { projectId, runId: current.deployment_run_id } }">部署 #{{ current.deployment_run_id }}</RouterLink>
-          <RouterLink v-if="current.validation_task_id" :to="{ name: 'validation-task', params: { projectId, taskId: current.validation_task_id }, query: { attempt: current.validation_attempt_id } }">验证任务 #{{ current.validation_task_id }}</RouterLink>
+          <RouterLink v-if="current.validation_task_id" :to="{ name: 'validation-workspace', params: { projectId, taskId: current.validation_task_id } }">验证任务 #{{ current.validation_task_id }}</RouterLink>
           <RouterLink v-for="row in current.revisions" :key="row.id" class="button" :aria-current="row.id === current.id ? 'page' : undefined"
             :to="{ query: { ...listQuery, report: row.id } }">v{{ row.version }} · <StatusBadge :status="row.verdict" /></RouterLink>
         </div>
       </section>
     </template>
-    <section v-else-if="!selection" ref="listSection" class="surface" aria-label="归档报告" tabindex="-1">
-      <form class="toolbar" aria-label="按报告编号查找" @submit.prevent="searchNumber">
-        <label for="report-number">报告编号</label>
-        <input id="report-number" v-model="reportNumber" type="text" inputmode="numeric"
-          :aria-invalid="numberError ? 'true' : undefined" :aria-describedby="numberError ? 'report-number-error' : undefined"
-          @input="numberError = ''" />
+    <section v-else-if="!selection" ref="listSection" class="surface list-card" aria-label="归档报告" tabindex="-1">
+      <form class="toolbar report-filter-bar" aria-label="报告筛选" @submit.prevent="searchNumber">
+        <div class="row"><label for="report-number">报告编号</label>
+          <input id="report-number" v-model="reportNumber" type="text" inputmode="numeric"
+            :aria-invalid="numberError ? 'true' : undefined" :aria-describedby="numberError ? 'report-number-error' : undefined"
+            @input="numberError = ''" />
+        </div>
         <button type="submit">查找</button>
-        <button v-if="hasFilters || sort || page > 1" type="button" @click="resetFilters">清除筛选</button>
-        <span v-if="numberError" id="report-number-error" class="inline-error" role="alert">{{ numberError }}</span>
-      </form>
-      <div class="toolbar">
         <div class="row"><label for="report-customer">客户</label><select id="report-customer" :value="filters.customer_id" @change="selectFilter('customer_id', $event.target.value)"><option value="">全部客户</option><option v-for="row in customers" :key="row.id" :value="row.id">{{ row.name }}</option></select></div>
         <div class="row"><label for="report-product">产品</label><select id="report-product" :value="filters.product_id" @change="selectFilter('product_id', $event.target.value)"><option value="">全部产品</option><option v-for="row in products" :key="row.id" :value="row.id">{{ row.name }}</option></select></div>
         <div class="row"><label for="report-product-version">产品版本</label><select id="report-product-version" :value="filters.version_id" :disabled="!versions.length" @change="selectFilter('version_id', $event.target.value)"><option value="">全部版本</option><option v-for="row in versions" :key="row.id" :value="row.id">{{ row.version }}</option></select></div>
@@ -352,36 +374,52 @@ onBeforeUnmount(() => listRequest?.abort())
         <div class="row"><label for="report-sort">生成顺序</label><select id="report-sort" :value="sort" @change="selectFilter('sort', $event.target.value)">
           <option value="">最新优先</option><option value="oldest">最早优先</option>
         </select></div>
-      </div>
+        <button v-if="hasFilters || sort || page > 1" type="button" @click="resetFilters">清除筛选</button>
+      </form>
+      <p v-if="numberError" id="report-number-error" class="inline-error" role="alert">{{ numberError }}</p>
       <StatePanel v-if="optionsError || versionsError" kind="error" title="部分筛选项不可用" :detail="[optionsError, versionsError].filter(Boolean).join(' ')">
         <button v-if="optionsError" type="button" @click="loadOptions(projectId)">重试读取客户与产品</button>
         <button v-if="versionsError" type="button" @click="loadVersions(projectId, filters.product_id)">重试读取产品版本</button>
       </StatePanel>
-      <p v-if="copied" class="toolbar" role="status">{{ copied }}</p>
-      <DataTable v-if="rows.length && !busy && !error" class="report-table" label="报告列表">
+      <p v-if="copied" class="toolbar report-notice" role="status">{{ copied }}</p>
+      <StatePanel v-if="error" kind="error" title="报告列表加载失败" :detail="error"><button type="button" @click="load">重试</button></StatePanel>
+      <StatePanel v-else-if="busy && !rows.length" kind="loading" title="正在读取报告" />
+      <DataTable v-else-if="rows.length" class="report-table" label="报告列表" :aria-busy="busy">
         <thead><tr><th scope="col">报告编号</th><th scope="col">报告</th><th scope="col">客户与产品</th><th scope="col">最终结论</th><th scope="col">版本</th><th scope="col">生成时间</th></tr></thead>
         <tbody><tr v-for="row in rows" :key="row.id">
           <td><button type="button" class="text-button" :aria-label="`复制报告编号 ${row.id}`" @click="copyNumber(row.id)">#{{ row.id }}</button></td>
           <td><RouterLink :data-report-link="row.id" :to="{ name: 'reports', params: { projectId }, query: { ...listQuery, report: row.id } }">{{ row.title || '报告 #' + row.id }}</RouterLink></td>
           <td>{{ row.customer || '—' }}<div class="muted">{{ row.product || '—' }} {{ row.product_version || '' }}</div></td>
           <td><StatusBadge :status="row.verdict" /></td><td>v{{ row.version }}</td>
-          <td class="report-date"><time :datetime="row.created_at">{{ relativeTime(row.created_at) }}</time><div class="muted">{{ formatTime(row.created_at) }}</div></td>
+          <td class="report-date nowrap"><time :datetime="row.created_at" :title="relativeTime(row.created_at)">{{ formatTime(row.created_at) }}</time></td>
         </tr></tbody>
       </DataTable>
-      <nav v-if="rows.length && !busy && !error" class="pagination" aria-label="报告分页">
-        <span>共 {{ total }} 条 · 第 {{ page }} 页</span>
-        <button :disabled="page === 1 || busy" @click="go(page - 1)">上一页</button>
-        <button :disabled="page * pageSize >= total || busy" @click="go(page + 1)">下一页</button>
-      </nav>
-      <StatePanel v-if="!rows.length && !busy && !error" :title="hasFilters ? '暂无匹配的归档报告' : '暂无归档报告'">
-        <RouterLink v-if="!hasFilters" class="button" :to="{ name: 'wizard', params: { projectId } }">进入验证任务</RouterLink>
+      <StatePanel v-else title="暂无归档报告" :detail="hasFilters ? '当前筛选条件下没有匹配的报告，可调整筛选条件。' : undefined">
+        <RouterLink v-if="!hasFilters" class="button" :to="{ name: 'dashboard', params: { projectId }, query: { view: 'tasks' } }">查看全部任务</RouterLink>
       </StatePanel>
+      <Pagination
+        v-if="!error"
+        label="报告分页"
+        :total="total"
+        :page="page"
+        :page-size="pageSize"
+        :page-sizes="pageSizes"
+        :disabled="busy"
+        @update:page="go"
+        @update:page-size="size => changeListQuery({ size: size === 20 ? undefined : String(size), page: undefined })"
+      />
     </section>
   </div>
 </template>
 
 <style scoped>
-#report-number { width: 10rem; }
+.report-filter-bar { row-gap: 8px; gap: 6px 8px; }
+.report-filter-bar .row { gap: 6px; flex-wrap: nowrap; }
+.report-filter-bar label { font-size: 12px; color: var(--muted); white-space: nowrap; margin: 0; }
+.report-filter-bar select { width: 7.4rem; text-overflow: ellipsis; }
+.report-filter-bar > button { min-height: 34px; }
+#report-number { width: 7rem; }
+.report-notice { border-bottom: 1px solid var(--line); }
 .report-table :deep(table) { min-width: 48rem; }
 .report-table :deep(th),
 .report-table :deep(.status-badge),

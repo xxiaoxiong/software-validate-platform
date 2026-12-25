@@ -12,6 +12,7 @@ import DeploymentDrift from '../components/domain/DeploymentDrift.vue'
 import CompatibilityPrecheck from '../components/domain/CompatibilityPrecheck.vue'
 import ReproductionControls from '../components/domain/ReproductionControls.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
+import Pagination from '../components/ui/Pagination.vue'
 import { artifactArchitectures, errorMessage, formatTime, jobLabel } from '../app/presentation'
 import { validationContext } from '../app/validation-context'
 import { confirmAction } from '../app/confirm'
@@ -287,7 +288,7 @@ async function followOperation(data, kind, resourceId, options) {
     }
   } })
   if (!state || !terminalJobs.has(state.status)) {
-    throw new Error('任务仍由服务端执行，请在任务中心查看或刷新跟踪。')
+    throw new Error('任务仍由服务端执行，请在验证工作区查看或刷新跟踪。')
   }
   return state
 }
@@ -815,7 +816,7 @@ onMounted(async () => {
   <div>
     <PageHeader :title="task?.title || '验证工作区'" description="以客户快照和软件版本为起点，分阶段完成分析、部署和验收。">
       <template #actions>
-        <RouterLink class="button" :to="{ name: 'wizard', params: { projectId } }">返回验证任务</RouterLink>
+        <RouterLink class="button" :to="{ name: 'dashboard', params: { projectId } }">返回工作台</RouterLink>
         <button v-if="attempt" type="button" :disabled="Boolean(restoring || busy || pendingOperation)" @click="startNewAttempt">准备新尝试</button>
         <button :disabled="loading || !!busy" @click="loadLists">刷新资产</button>
       </template>
@@ -826,8 +827,8 @@ onMounted(async () => {
 
     <JobActivity v-if="job" :job="job" :project-id="projectId" :title="jobLabel(job.type)" :show-trace="activeStep === 5" />
     <div v-if="pendingOperation && !busy" class="operation-summary">
-      <span>任务 #{{ pendingOperation.id }} 已提交，请从任务中心查看或恢复跟踪。</span>
-      <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: pendingOperation.id } }">查看任务事件</RouterLink>
+      <span>任务 #{{ pendingOperation.id }} 已提交，请在验证工作区查看或恢复跟踪。</span>
+      <span class="muted">任务 #{{ pendingOperation.id }}</span>
       <button type="button" @click="resumeOperation">刷新任务状态</button>
     </div>
     <ValidationSteps :steps="STEPS" :active="activeStep" :done="stepDone"
@@ -854,11 +855,7 @@ onMounted(async () => {
         <button :disabled="!sel.snapshotId" @click="openSnapshot">加载快照事实</button>
         <button :disabled="!snapshotDetail" @click="go(2)">下一步：产品与制品</button>
       </div>
-      <div v-if="snapshotFilters.total > snapshotFilters.size" class="row" aria-label="客户快照分页">
-        <button :disabled="snapshotsBusy || snapshotFilters.page === 1" @click="loadSnapshots(snapshotFilters.page - 1)">上一页快照</button>
-        <span class="muted">第 {{ snapshotFilters.page }} 页</span>
-        <button :disabled="snapshotsBusy || snapshotFilters.page * snapshotFilters.size >= snapshotFilters.total" @click="loadSnapshots(snapshotFilters.page + 1)">下一页快照</button>
-      </div>
+      <Pagination v-if="snapshotFilters.total > 0" label="快照选项分页" framed :total="snapshotFilters.total" :page="snapshotFilters.page" :page-size="snapshotFilters.size" :page-sizes="[10, 20, 50, 100]" :disabled="snapshotsBusy" unit="份快照" @update:page="next => loadSnapshots(next)" @update:page-size="size => { snapshotFilters.size = size; loadSnapshots(1) }" />
       <p v-if="!snapshotsBusy && !snapshots.length" class="muted">{{ snapshotFilters.q ? '没有匹配的客户快照。' : '暂无环境快照，请先在“客户环境”导入真实采集报告。' }}</p>
       <div v-if="snapshotDetail">
         <h4>关键事实</h4>
@@ -905,11 +902,8 @@ onMounted(async () => {
         <input v-model="artifactFilters.input" aria-label="查找软件制品" placeholder="制品名称或编号" maxlength="160" />
         <button :disabled="artifactLoading">搜索制品</button>
         <span class="muted" aria-live="polite">{{ artifactLoading ? '正在搜索' : `共 ${artifactFilters.total} 个版本制品` }}</span>
-        <template v-if="artifactFilters.total > artifactFilters.size">
-          <button type="button" :disabled="artifactLoading || artifactFilters.page === 1" @click="loadVersionArtifacts(artifactFilters.page - 1)">上一页制品</button>
-          <button type="button" :disabled="artifactLoading || artifactFilters.page * artifactFilters.size >= artifactFilters.total" @click="loadVersionArtifacts(artifactFilters.page + 1)">下一页制品</button>
-        </template>
       </form>
+      <Pagination v-if="artifactFilters.total > 0" label="制品选项分页" framed :total="artifactFilters.total" :page="artifactFilters.page" :page-size="artifactFilters.size" :page-sizes="[10, 20, 50, 100]" :disabled="artifactLoading" unit="个制品" @update:page="next => loadVersionArtifacts(next)" @update:page-size="size => { artifactFilters.size = size; loadVersionArtifacts(1) }" />
       <p v-if="targetArch" class="muted">客户目标架构 {{ targetArch }}<template v-if="selectedArtifact"> · 制品架构 {{ architectureHint(selectedArtifact) }}</template></p>
       <p v-if="sel.versionId && !artifactLoading && !artifactFilters.total && !artifactFilters.q" class="muted">此版本还没有已登记制品。</p>
       <div class="row" style="margin-top: 8px">

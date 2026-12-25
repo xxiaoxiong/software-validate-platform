@@ -45,9 +45,9 @@ onBeforeUnmount(() => control?.abort())
     <PageHeader :title="`验证尝试 #${attemptId}`" :description="selected?.task.title || ''">
       <template #actions>
         <RouterLink v-if="binding" class="button" :to="{ name: 'product-detail', params: { projectId, productId: binding.product_id }, query: { tab: 'history', version: binding.product_version_id } }">返回版本历史</RouterLink>
-        <RouterLink class="button" :to="{ name: 'validation-task', params: { projectId, taskId } }">打开当前验证任务</RouterLink>
+        <RouterLink class="button" :to="{ name: 'validation-workspace', params: { projectId, taskId } }">打开当前验证任务</RouterLink>
         <RouterLink v-if="binding && canValidate" class="button primary"
-          :to="{ name: 'wizard', params: { projectId }, query: { new: '1', snapshot: binding.snapshot_id,
+          :to="{ name: 'validation-new', params: { projectId }, query: { snapshot: binding.snapshot_id,
             source_product: binding.product_id, source_version: binding.product_version_id } }">用此上下文发起验证</RouterLink>
       </template>
     </PageHeader>
@@ -77,7 +77,7 @@ onBeforeUnmount(() => control?.abort())
             <div><dt>验收报告</dt><dd><template v-if="attempt.report_id"><RouterLink :to="{ name: 'reports', params: { projectId }, query: { report: attempt.report_id } }">报告 #{{ attempt.report_id }}</RouterLink> <StatusBadge :status="attempt.report_verdict" /></template><span v-else>尚未生成</span></dd></div>
           </dl>
           <ul v-if="attempt.jobs.length" class="attempt-jobs">
-            <li v-for="job in attempt.jobs" :key="job.id"><RouterLink :to="{ name: 'jobs', params: { projectId, jobId: job.id } }">{{ jobLabel(job.type) }} #{{ job.id }}</RouterLink> <StatusBadge :status="job.status" /></li>
+            <li v-for="job in attempt.jobs" :key="job.id"><span>{{ jobLabel(job.type) }} #{{ job.id }}</span> <StatusBadge :status="job.status" /></li>
           </ul>
         </section>
       </div>

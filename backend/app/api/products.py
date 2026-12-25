@@ -228,7 +228,7 @@ def create_version(project_id: int, product_id: int, payload: VersionCreate, use
 
 @router.get("/projects/{project_id}/products/{product_id}/versions/{version_id}/validation-history")
 def product_validation_history(project_id: int, product_id: int, version_id: int, user: CurrentUser, session: DbSession,
-                               page: int = Query(1, ge=1)) -> dict:
+                               page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)) -> dict:
     ensure_project_access(session, user, project_id)
     version = session.scalar(select(ProductVersion.id).join(Product).where(
         ProductVersion.id == version_id, Product.id == product_id, Product.project_id == project_id,
@@ -236,7 +236,7 @@ def product_validation_history(project_id: int, product_id: int, version_id: int
     if version is None:
         raise ApiError("NOT_FOUND", "产品版本不存在", status_code=404)
     history = version_history(project_id, [version_id])
-    size = 20
+    size = page_size
     total = session.scalar(select(func.count()).select_from(history)) or 0
     records = session.execute(select(history).order_by(history.c.created_at.desc(), history.c.record_id.desc(), history.c.source)
                               .offset((page - 1) * size).limit(size)).mappings().all()
@@ -576,6 +576,35 @@ def reanalyze_artifact(project_id: int, artifact_id: int, user: CurrentUser, ses
     record_audit(session, action="artifact.analyze", user=user, project_id=project_id, object_type="artifact", object_id=artifact.id)
     session.commit()
     return artifact_to_dict(artifact)
+
+
+@router.delete("/projects/{project_id}/artifacts/{artifact_id}")
+def delete_artifact(project_id: int, artifact_id: int, user: CurrentUser, session: DbSession) -> dict:
+    """删除未被交付包、部署运行或验收证据引用的制品，并清理存储文件。"""
+    ensure_project_access(session, user, project_id, "engineer")
+    artifact = session.get(Artifact, artifact_id)
+    if artifact is None or artifact.project_id != project_id:
+        raise ApiError("NOT_FOUND", "制品不存在", status_code=404)
+    from app.models import AcceptanceRecord, DeliveryBundle, DeploymentRun
+
+    for bundle in session.scalars(select(DeliveryBundle).where(DeliveryBundle.project_id == project_id)):
+        if any(int(f.get("artifact_id") or 0) == artifact.id for f in (bundle.files or [])):
+            raise ApiError("ARTIFACT_REFERENCED", f"制品已被交付包 #{bundle.id} 引用，请先删除对应草稿交付包", status_code=409)
+    if session.scalar(select(func.count()).select_from(DeploymentRun).where(DeploymentRun.artifact_id == artifact.id)):
+        raise ApiError("ARTIFACT_REFERENCED", "制品已被部署运行引用，不能删除", status_code=409)
+    if session.scalar(select(func.count()).select_from(AcceptanceRecord).where(AcceptanceRecord.evidence_artifact_id == artifact.id)):
+        raise ApiError("ARTIFACT_REFERENCED", "制品已被验收记录作为证据引用，不能删除", status_code=409)
+    path = artifact.storage_path
+    record_audit(session, action="artifact.delete", user=user, project_id=project_id, object_type="artifact",
+                 object_id=artifact.id, detail={"name": artifact.name, "size_bytes": artifact.size_bytes})
+    session.delete(artifact)
+    session.commit()
+    if path:
+        try:
+            storage.delete(path)
+        except OSError:
+            logger.warning("Deleted artifact %s storage file left behind", artifact_id)
+    return {"deleted": artifact_id}
 
 
 # --- 部署配方 --------------------------------------------------------------

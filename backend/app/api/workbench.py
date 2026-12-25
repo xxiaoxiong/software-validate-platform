@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from app.api.deployment import get_deployment_run
 from app.api.validation import _attempt_extras, _attempt_out, _task
@@ -356,6 +356,24 @@ def revise_bundle(project_id: int, bundle_id: int, user: CurrentUser, session: D
     return bundle_service.bundle_to_dict(copy)
 
 
+@router.delete("/projects/{project_id}/delivery-bundles/{bundle_id}")
+def delete_bundle(project_id: int, bundle_id: int, user: CurrentUser, session: DbSession) -> dict:
+    """删除草稿交付包；已发布交付包作为历史证据不可删除。"""
+    ensure_project_access(session, user, project_id, "engineer")
+    bundle = bundle_service.resolve_bundle(session, project_id, bundle_id)
+    if bundle.state != "draft":
+        raise ApiError("BUNDLE_PUBLISHED", "已发布交付包不可删除，仅可删除草稿交付包", status_code=409)
+    from app.models import DeploymentRun
+
+    if session.scalar(select(func.count()).select_from(DeploymentRun).where(DeploymentRun.bundle_id == bundle.id)):
+        raise ApiError("BUNDLE_REFERENCED", "交付包已被部署运行引用，不能删除", status_code=409)
+    record_audit(session, action="bundle.delete", user=user, project_id=project_id, object_type="delivery_bundle",
+                 object_id=bundle.id, detail={"name": bundle.name, "version": bundle.version})
+    session.delete(bundle)
+    session.commit()
+    return {"deleted": bundle_id}
+
+
 @router.get("/projects/{project_id}/artifacts/{artifact_id}/preview")
 def preview_artifact_text(project_id: int, artifact_id: int, user: CurrentUser, session: DbSession) -> dict:
     """交付文件有限文本预览；敏感 .env 仅返回安全元数据（键名与大小）。"""
@@ -637,6 +655,24 @@ def endpoint_access_revoke(project_id: int, endpoint_id: int, user: CurrentUser,
         raise ApiError("NOT_FOUND", "应用入口不存在", status_code=404)
     revoked = endpoint_service.revoke_endpoint_access(session, endpoint, user)
     return {"endpoint_id": endpoint.id, "revoked": revoked, "access_state": endpoint.access_state}
+
+
+@router.delete("/projects/{project_id}/application-endpoints/{endpoint_id}")
+def delete_endpoint(project_id: int, endpoint_id: int, user: CurrentUser, session: DbSession) -> dict:
+    """删除应用入口：先停用访问并释放中继端口，再移除入口记录。"""
+    ensure_project_access(session, user, project_id, "engineer")
+    endpoint = session.scalar(select(ApplicationEndpoint).where(
+        ApplicationEndpoint.id == endpoint_id, ApplicationEndpoint.project_id == project_id).with_for_update())
+    if endpoint is None:
+        raise ApiError("NOT_FOUND", "应用入口不存在", status_code=404)
+    endpoint_service.revoke_endpoint_access(session, endpoint, user)
+    endpoint = session.get(ApplicationEndpoint, endpoint_id)
+    if endpoint is not None:
+        record_audit(session, action="endpoint.delete", user=user, project_id=project_id,
+                     object_type="application_endpoint", object_id=endpoint_id, detail={"name": endpoint.name, "port": endpoint.port})
+        session.delete(endpoint)
+        session.commit()
+    return {"deleted": endpoint_id}
 
 
 @router.post("/projects/{project_id}/application-endpoints/suggest")

@@ -6,10 +6,12 @@ import ProjectAdministration from "../components/domain/ProjectAdministration.vu
 import AccountDirectory from "../components/domain/AccountDirectory.vue"
 import DataTable from '../components/ui/DataTable.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
+import Pagination from '../components/ui/Pagination.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import { formatTime, jobLabel, jobStage } from '../app/presentation'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, waitJob } from '../api'
+import { useAutoRefresh } from '../app/useAutoRefresh'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 const props = defineProps({ projectId: Number, user: Object })
@@ -32,7 +34,7 @@ const resources = ref(null)
 const auditLogs = ref([])
 const auditTotal = ref(0)
 const auditPage = ref(1)
-const auditPageSize = 50
+const auditPageSize = ref(50)
 const auditLoading = ref(false)
 const auditError = ref('')
 let auditRequest = 0
@@ -50,6 +52,15 @@ const filteredImages = computed(() => {
   return images.value.filter(image =>
     [image.id, image.name, image.path, image.arch].some(value => String(value).toLowerCase().includes(query)))
 })
+const imagePage = ref(1)
+const imagePageSize = ref(20)
+const pagedImages = computed(() => filteredImages.value.slice((imagePage.value - 1) * imagePageSize.value, imagePage.value * imagePageSize.value))
+const templatePage = ref(1)
+const templatePageSize = ref(10)
+const templatePageSizes = [5, 10, 20, 50]
+const pagedTemplates = computed(() => templates.value.slice((templatePage.value - 1) * templatePageSize.value, templatePage.value * templatePageSize.value))
+const isFillSection = computed(() => ['users', 'audit', 'images'].includes(section.value))
+watch(imageQuery, () => { imagePage.value = 1 })
 const probeTarget = ref(null)
 const probeNode = ref('')
 const imageProbeJob = ref(null)
@@ -201,14 +212,20 @@ async function loadResources() {
   resources.value = await api.resources(props.projectId)
 }
 
-async function refreshAudit(page = auditPage.value) {
+async function refreshAudit(page = auditPage.value, size = auditPageSize.value) {
   const request = ++auditRequest
   auditLoading.value = true
   auditError.value = ''
   try {
-    const data = await api.auditLogs(props.projectId, page)
+    const data = await api.auditLogs(props.projectId, page, size)
     if (request !== auditRequest) return
+    const last = Math.max(1, Math.ceil(data.total / data.page_size))
+    if (data.page > last) {
+      await refreshAudit(last, data.page_size)
+      return
+    }
     auditPage.value = data.page
+    auditPageSize.value = data.page_size
     auditLogs.value = data.items
     auditTotal.value = data.total
   } catch (failure) {
@@ -258,6 +275,23 @@ async function loadAll(refreshDirectory = true) {
     loading.value = false
   }
 }
+
+function refreshCurrentSection() {
+  if (!isAdmin.value) return
+  switch (section.value) {
+    case 'users': return accounts.value?.refresh()
+    case 'project': return projectAdministration.value?.refresh()
+    case 'nodes': return loadNodes()
+    case 'images': return loadImages()
+    case 'templates': return loadTemplates()
+    case 'resources': return loadResources()
+    case 'audit': return refreshAudit()
+    case 'settings': return refreshSettings()
+    default: return undefined
+  }
+}
+
+useAutoRefresh(refreshCurrentSection, { interval: 15000 })
 
 async function imageRegistered(image) {
   error.value = ''
@@ -453,9 +487,9 @@ watch(section, value => {
 </script>
 
 <template>
-  <div>
+  <div class="fit-page admin-page">
     <PageHeader title="系统管理" description="维护项目执行所需的节点、镜像、模板与访问权限。">
-      <template #actions><button :disabled="!isAdmin || loading" @click="loadAll">刷新</button></template>
+      <template #actions><span class="muted auto-refresh-hint">每 15 秒自动刷新</span></template>
     </PageHeader>
 
     <div v-if="!isAdmin" class="card">
@@ -489,9 +523,10 @@ watch(section, value => {
       <p v-if="busy" class="muted">{{ busy }}…</p>
       <p v-if="loading" class="muted">加载中…</p>
 
-      <div v-if="job" class="card" style="padding: 10px 16px">
+      <div class="admin-panels" :class="{ 'is-fill': isFillSection }">
+      <div v-if="job" class="card admin-job-card">
         <div class="row">
-          <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: job.id } }">{{ jobLabel(job.type) }} #{{ job.id }}</RouterLink>
+          <span>{{ jobLabel(job.type) }} #{{ job.id }}</span>
           <StatusBadge :status="job.status" />
           <span class="muted" v-if="job.stage && !job.finished_at">{{ jobStage(job) }}</span>
           <span class="muted" v-if="job.progress !== undefined && job.progress !== null">{{ job.progress }}%</span>
@@ -499,9 +534,9 @@ watch(section, value => {
         <pre v-if="jobFailed(job) && jobErrorText(job)" style="color: #fca5a5">{{ jobErrorText(job) }}</pre>
       </div>
 
-      <div v-show="section === 'images'" class="card">
-        <header class="image-workspace-header">
-          <h3>系统镜像</h3>
+      <section v-show="section === 'images'" class="surface list-card image-card">
+        <header class="section-heading">
+          <h2>系统镜像</h2>
           <button class="primary" type="button" :disabled="!!busy" @click="imageRegistration.open()">登记镜像</button>
         </header>
         <ImageRegistrationDialog ref="imageRegistration" :project-id="projectId" @created="imageRegistered" />
@@ -510,9 +545,10 @@ watch(section, value => {
             <label for="image-filter">搜索镜像</label>
             <input id="image-filter" v-model="imageQuery" class="image-filter" type="search" placeholder="名称、编号、文件名或架构" />
           </div>
+          <button v-if="imageQuery" type="button" class="text-button" @click="imageQuery = ''">清除搜索</button>
         </div>
         <p v-if="imageProbeJob" class="operation-summary" role="status">
-          <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: imageProbeJob } }">打开镜像实测任务 #{{ imageProbeJob }}</RouterLink>
+          <span>镜像实测任务 #{{ imageProbeJob }}</span>
         </p>
         <dialog ref="imageProbeDialog" class="confirm-dialog" aria-labelledby="image-probe-title">
           <form class="dialog-form" @submit.prevent="runImageProbe">
@@ -529,14 +565,14 @@ watch(section, value => {
               <button class="primary" :disabled="!probeNode || Boolean(busy)">运行镜像实测</button></div>
           </form>
         </dialog>
-        <DataTable v-if="filteredImages.length" class="image-table" label="系统镜像记录">
+        <DataTable v-if="pagedImages.length" class="image-table" label="系统镜像记录">
           <colgroup>
             <col class="image-id-col" /><col /><col class="image-meta-col" span="3" />
             <col class="image-file-col" /><col class="image-proof-col" /><col class="image-action-col" />
           </colgroup>
           <thead><tr><th scope="col">ID</th><th scope="col">名称</th><th scope="col">架构</th><th scope="col">系统版本</th><th scope="col">后端</th><th scope="col">文件名</th><th scope="col">实测验证</th><th scope="col">操作</th></tr></thead>
           <tbody>
-            <tr v-for="image in filteredImages" :key="image.id">
+            <tr v-for="image in pagedImages" :key="image.id">
               <td>{{ image.id }}</td>
               <td>{{ image.name }}</td>
               <td>{{ image.arch }}</td>
@@ -550,7 +586,7 @@ watch(section, value => {
                 </div>
                 <div v-else-if="image.verification?.method === 'agent_boot'" class="image-proof-links">
                   <span v-if="image.backend === 'tcg'" class="muted">仅限 ARM64 功能诊断</span>
-                  <RouterLink v-if="image.verification.job_id" :to="{ name: 'jobs', params: { projectId, jobId: image.verification.job_id } }">实测任务 #{{ image.verification.job_id }}</RouterLink>
+                  <span v-if="image.verification.job_id" class="muted">实测任务 #{{ image.verification.job_id }}</span>
                   <RouterLink v-if="image.verification.guest_snapshot_id" :to="{ name: 'environment-detail', params: { projectId, snapshotId: image.verification.guest_snapshot_id } }">实测快照 #{{ image.verification.guest_snapshot_id }}</RouterLink>
                 </div>
                 <div class="muted" v-else-if="image.verification?.note">{{ image.verification.note }}</div>
@@ -565,32 +601,50 @@ watch(section, value => {
           <button type="button" @click="imageQuery = ''">清除搜索</button>
         </StatePanel>
         <StatePanel v-else-if="!loading" title="暂无系统镜像" detail="从已授权执行节点登记镜像文件。" />
-      </div>
+        <Pagination
+          v-if="images.length"
+          label="系统镜像分页"
+          :total="filteredImages.length"
+          :page="imagePage"
+          :page-size="imagePageSize"
+          @update:page="imagePage = $event"
+          @update:page-size="size => { imagePageSize = size; imagePage = 1 }"
+        />
+      </section>
 
-      <div v-show="section === 'templates'" class="card">
-        <h3>环境模板</h3>
-        <div style="overflow-x: auto">
-          <table>
-            <tr><th>ID</th><th>名称</th><th>版本</th><th>镜像</th><th>后端</th><th>vCPU</th><th>内存</th><th>磁盘</th><th>CPU 型号</th><th>操作</th></tr>
-            <tr v-for="t in templates" :key="t.id">
-              <td>{{ t.id }}</td>
-              <td>{{ t.name }}<div v-if="t.init?.offline_packages" class="muted">{{ t.init.offline_packages.rocky_release ? 'Rocky Linux ' + t.init.offline_packages.rocky_release : 'Ubuntu ' + t.init.offline_packages.ubuntu_release }} · {{ t.init.offline_packages.packages.length }} 项离线依赖</div></td>
-              <td>v{{ t.version || 1 }}</td>
-              <td>{{ imageName(t.os_image_id) }}</td>
-              <td>{{ t.backend }}</td>
-              <td>{{ t.vcpu }}</td>
-              <td>{{ t.memory_mb }} MiB</td>
-              <td>{{ t.disk_gb }} GiB</td>
-              <td class="muted">{{ t.cpu_model || '按基线自动生成' }}</td>
-              <td><button :disabled="!!busy" @click="duplicateTemplate(t)">复制为新版本</button></td>
+      <div v-if="section === 'templates'" class="template-split">
+      <section class="surface template-list-card" aria-label="环境模板列表">
+        <header class="section-heading"><h2>环境模板</h2><span class="muted">共 {{ templates.length }} 个模板</span></header>
+        <DataTable v-if="pagedTemplates.length" class="template-table" label="环境模板列表">
+          <thead><tr><th scope="col">模板</th><th scope="col">系统镜像</th><th scope="col">资源配置</th><th scope="col">后端</th><th scope="col">操作</th></tr></thead>
+          <tbody>
+            <tr v-for="t in pagedTemplates" :key="t.id">
+              <td><strong>{{ t.name }}</strong><div class="muted template-sub">#{{ t.id }} · v{{ t.version || 1 }}</div></td>
+              <td class="template-image">{{ imageName(t.os_image_id) }}</td>
+              <td class="nowrap">{{ t.vcpu }} vCPU · {{ t.memory_mb }} MiB<div class="muted template-sub">磁盘 {{ t.disk_gb }} GiB · {{ t.cpu_model || '基线 CPU' }}</div></td>
+              <td>{{ (t.backend || '').toUpperCase() }}</td>
+              <td><button type="button" :disabled="!!busy" @click="duplicateTemplate(t)">复制为新版本</button></td>
             </tr>
-          </table>
-          <p v-if="!templates.length" class="muted">暂无环境模板</p>
-        </div>
+          </tbody>
+        </DataTable>
+        <StatePanel v-else title="暂无环境模板" />
+        <Pagination
+          label="环境模板分页"
+          :total="templates.length"
+          :page="templatePage"
+          :page-size="templatePageSize"
+          :page-sizes="templatePageSizes"
+          @update:page="templatePage = $event"
+          @update:page-size="size => { templatePageSize = size; templatePage = 1 }"
+        />
+      </section>
 
-        <div class="template-heading"><h4>新建模板</h4>
+      <section class="surface template-form-card" aria-label="新建环境模板">
+        <header class="section-heading">
+          <div><h2>新建模板</h2><p>选择已登记镜像并配置 Guest 资源参数。</p></div>
           <button class="primary" :disabled="!!busy" @click="createTemplate">创建模板</button>
-        </div>
+        </header>
+        <div class="template-form-body">
         <div class="template-fields">
           <label>模板名称<input v-model="templateForm.name" maxlength="160" /></label>
           <label>系统镜像<select v-model="templateForm.os_image_id" aria-label="模板系统镜像">
@@ -651,6 +705,8 @@ watch(section, value => {
             </li>
           </ul>
         </details>
+        </div>
+      </section>
       </div>
 
       <section v-show="section === 'nodes'" class="surface" aria-labelledby="execution-nodes-heading">
@@ -736,38 +792,45 @@ watch(section, value => {
         </div>
       </div>
 
-      <section v-if="section === 'audit'" class="surface" aria-labelledby="admin-audit-title" :aria-busy="auditLoading">
+      <section v-if="section === 'audit'" class="surface list-card" aria-labelledby="admin-audit-title" :aria-busy="auditLoading">
+        <p v-if="auditError && auditLogs.length" class="inline-error" role="alert">刷新审计失败：{{ auditError }}</p>
         <header class="section-heading">
           <h2 id="admin-audit-title">审计日志</h2>
-          <button :disabled="auditLoading" @click="refreshAudit()">刷新审计</button>
         </header>
-        <StatePanel v-if="auditError" kind="error" title="无法读取审计日志" :detail="auditError" />
-        <StatePanel v-else-if="auditLoading" kind="loading" title="正在读取审计日志" />
+        <StatePanel v-if="auditError && !auditLogs.length" kind="error" title="无法读取审计日志" :detail="auditError" />
+        <StatePanel v-else-if="auditLoading && !auditLogs.length" kind="loading" title="正在读取审计日志" />
         <div v-else-if="auditLogs.length" class="data-table admin-audit-table" role="region" aria-label="审计记录" tabindex="0">
           <table>
-            <tr><th>ID</th><th>用户</th><th>动作</th><th>对象</th><th>详情</th><th>时间</th></tr>
-            <tr v-for="log in auditLogs" :key="log.id">
-              <td>{{ log.id }}</td>
-              <td>{{ log.username }}</td>
-              <td>{{ log.action }}</td>
-              <td class="muted">{{ log.object_type }} #{{ log.object_id || '-' }}</td>
-              <td class="muted">{{ log.detail ? JSON.stringify(log.detail).slice(0, 200) : '-' }}</td>
-              <td class="muted"><time :datetime="log.created_at">{{ formatTime(log.created_at, { includeSeconds: true }) }}</time></td>
-            </tr>
+            <thead><tr><th>ID</th><th>用户</th><th>动作</th><th>对象</th><th>详情</th><th>时间</th></tr></thead>
+            <tbody>
+              <tr v-for="log in auditLogs" :key="log.id">
+                <td>{{ log.id }}</td>
+                <td>{{ log.username }}</td>
+                <td>{{ log.action }}</td>
+                <td class="muted">{{ log.object_type }} #{{ log.object_id || '-' }}</td>
+                <td class="muted">{{ log.detail ? JSON.stringify(log.detail).slice(0, 200) : '-' }}</td>
+                <td class="muted nowrap"><time :datetime="log.created_at">{{ formatTime(log.created_at, { includeSeconds: true }) }}</time></td>
+              </tr>
+            </tbody>
           </table>
         </div>
         <StatePanel v-else title="暂无审计日志" />
-        <nav v-if="auditTotal > auditPageSize && !auditError" class="pagination" aria-label="审计分页">
-          <span>共 {{ auditTotal }} 条 · 第 {{ auditPage }} 页</span>
-          <button :disabled="auditLoading || auditPage === 1" @click="refreshAudit(auditPage - 1)">上一页</button>
-          <button :disabled="auditLoading || auditPage * auditPageSize >= auditTotal" @click="refreshAudit(auditPage + 1)">下一页</button>
-        </nav>
+        <Pagination
+          v-if="!auditError"
+          label="审计分页"
+          :total="auditTotal"
+          :page="auditPage"
+          :page-size="auditPageSize"
+          :page-sizes="[20, 50, 100]"
+          :disabled="auditLoading"
+          @update:page="page => refreshAudit(page)"
+          @update:page-size="size => refreshAudit(1, size)"
+        />
       </section>
 
       <section v-if="section === 'settings'" class="surface" aria-labelledby="admin-settings-title" :aria-busy="settingsLoading">
         <header class="section-heading">
           <div><h2 id="admin-settings-title">平台设置</h2><p>当前控制面生效的部署配置。</p></div>
-          <button :disabled="settingsLoading" @click="refreshSettings">刷新配置</button>
         </header>
         <StatePanel v-if="settingsError" kind="error" title="无法读取平台设置" :detail="settingsError" />
         <StatePanel v-else-if="settingsLoading" kind="loading" title="正在读取平台设置" />
@@ -784,11 +847,29 @@ watch(section, value => {
       </section>
 
       <AccountDirectory v-if="section === 'users'" ref="accounts" :current-user-id="user.id" />
+      </div>
     </template>
   </div>
 </template>
 
 <style scoped>
+.fit-page.admin-page { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.admin-page > .page-header, .admin-page > .section-nav, .admin-page > p, .admin-page > .card { flex: none; }
+.admin-panels { flex: 1 1 auto; min-height: 0; display: block; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding-bottom: 2px; }
+.admin-panels.is-fill { display: flex; flex-direction: column; overflow: hidden; }
+.admin-panels.is-fill > .admin-job-card { flex: none; margin-bottom: 8px; }
+.admin-panels.is-fill > .surface.list-card { flex: 1 1 auto; min-height: 0; margin-bottom: 0; }
+.admin-job-card { padding: 10px 16px; }
+.template-split { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(340px, 1fr); gap: 14px; align-items: start; }
+.template-list-card { margin-bottom: 0; overflow: hidden; min-width: 0; }
+.template-form-card { margin-bottom: 0; min-width: 0; }
+.template-table :deep(table) { min-width: 0; table-layout: auto; }
+.template-sub { font-size: 12px; margin-top: 2px; white-space: nowrap; }
+.template-image { font-size: 12px; overflow-wrap: anywhere; }
+.template-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 1100px) {
+  .template-split { grid-template-columns: minmax(0, 1fr); }
+}
 .admin-node { padding: var(--space-4); overflow-wrap: anywhere; }
 .admin-node + .admin-node { border-top: 1px solid var(--line); }
 .admin-node-header { display: flex; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3); }
@@ -804,8 +885,7 @@ watch(section, value => {
 .admin-settings-grid .admin-node { border: 1px solid var(--line); border-radius: var(--r); }
 .admin-settings-grid h3 { margin: 0; }
 .admin-settings-grid .admin-node-facts { margin-bottom: 0; }
-.image-workspace-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-3); }
-.image-workspace-header h3 { margin: 0; }
+.image-card { margin-bottom: 0; }
 .image-filter { width: min(17rem, 100%); }
 .image-table :deep(table) { min-width: 58rem; table-layout: fixed; }
 .image-id-col { width: 3.5rem; }
@@ -818,12 +898,12 @@ watch(section, value => {
 .image-proof-links { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); margin-top: var(--space-1); }
 .template-heading { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); margin-block: var(--space-4) var(--space-3); }
 .template-heading h4 { margin: 0; }
-.template-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: var(--space-3); }
+.template-fields { display: grid; gap: var(--space-3); }
 .template-fields label { display: grid; gap: var(--space-2); min-width: 0; }
 .template-fields :is(input, select) { width: 100%; min-width: 0; }
 .template-fields .selinux-option { display: flex; align-items: center; gap: var(--space-2); align-self: end; min-height: 36px; }
 .template-fields .selinux-option input { flex: 0 0 auto; width: auto; }
-.template-details { border-top: 1px solid var(--line); padding-block: var(--space-3); margin-top: var(--space-2); }
+.template-details { border-top: 1px solid var(--line); padding-block: var(--space-3); margin-top: var(--space-3); }
 .template-details summary { cursor: pointer; color: var(--brand-text); }
 .template-details[open] summary { margin-bottom: var(--space-3); }
 .template-details form + form { margin-top: var(--space-2); }

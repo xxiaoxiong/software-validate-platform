@@ -2,13 +2,16 @@
 import PageHeader from "../components/ui/PageHeader.vue"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { FileUp, Plus, RefreshCw } from '@lucide/vue'
+import { FileUp, Plus } from '@lucide/vue'
+import { useAutoRefresh } from '../app/useAutoRefresh'
 import StatePanel from '../components/ui/StatePanel.vue'
 import CollectorDownload from '../components/domain/CollectorDownload.vue'
 import EnvironmentSnapshotFacts from '../components/domain/EnvironmentSnapshotFacts.vue'
 import DataTable from '../components/ui/DataTable.vue'
+import Pagination from '../components/ui/Pagination.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import { formatTime, relativeTime } from '../app/presentation'
+import { confirmAction } from '../app/confirm'
 import { api, downloadSnapshot } from '../api'
 
 const props = defineProps({ projectId: Number, projectRole: String, user: Object })
@@ -25,8 +28,13 @@ const snapshotPage = computed(() => {
   return Number.isSafeInteger(value) && value > 0 ? value : 1
 })
 const snapshotFilter = ref(snapshotQuery.value)
-const snapshotListQuery = computed(() => ({ q: snapshotQuery.value || undefined, page: snapshotPage.value > 1 ? String(snapshotPage.value) : undefined }))
-const snapshotPageSize = 20
+const pageSizes = [10, 20, 50, 100]
+const snapshotPageSize = computed(() => pageSizes.includes(Number(route.query.size)) ? Number(route.query.size) : 20)
+const snapshotListQuery = computed(() => ({
+  q: snapshotQuery.value || undefined,
+  page: snapshotPage.value > 1 ? String(snapshotPage.value) : undefined,
+  size: snapshotPageSize.value !== 20 ? String(snapshotPageSize.value) : undefined,
+}))
 const tabs = [{ id: 'snapshots', label: '环境快照' }, { id: 'profiles', label: '环境档案' },
   { id: 'customers', label: '客户' }, { id: 'diff', label: '快照差异' }]
 const section = computed(() => tabs.find(tab => tab.id === route.query.tab)?.id || 'snapshots')
@@ -48,6 +56,7 @@ const profileRouteQuery = computed(() => ({
   profile_customer: profileCustomer.value || undefined,
   profile_sort: profileSort.value === 'newest' ? 'newest' : undefined,
   profile_page: profilePage.value > 1 ? String(profilePage.value) : undefined,
+  profile_size: profilePageSize.value !== 20 ? String(profilePageSize.value) : undefined,
 }))
 const environmentReturnQuery = computed(() => profileId.value
   ? { ...profileRouteQuery.value, profile: profileId.value }
@@ -73,7 +82,7 @@ const customerForm = ref({ name: '', code: '' })
 const profiles = ref([])
 const profilesLoading = ref(false)
 const profileTotal = ref(0)
-const profilePageSize = 20
+const profilePageSize = computed(() => pageSizes.includes(Number(route.query.profile_size)) ? Number(route.query.profile_size) : 20)
 const profileListError = ref('')
 const profileFilter = ref(profileQuery.value)
 const profileCopied = ref('')
@@ -90,6 +99,10 @@ let pendingProfileQuery
 let returnToProfile
 let focusProfile = false
 const visibleCustomers = computed(() => customers.value.filter(row => matches(customerFilter.value, [row.id, row.name, row.code])))
+const customerPage = ref(1)
+const customerPageSize = ref(20)
+const pagedCustomers = computed(() => visibleCustomers.value.slice((customerPage.value - 1) * customerPageSize.value, customerPage.value * customerPageSize.value))
+watch(customerFilter, () => { customerPage.value = 1 })
 
 function matches(input, values) {
   const term = input.trim().toLowerCase()
@@ -130,6 +143,108 @@ const comparisonLoading = ref(false)
 const error = ref('')
 const message = ref('')
 const permissionDenied = ref(false)
+const deleting = ref('')
+const selectedSnapshots = ref([])
+const selectedProfiles = ref([])
+const batchDeleting = ref('')
+const batchNotice = ref('')
+
+async function deleteCustomerRow(row) {
+  if (deleting.value || !await confirmAction(`删除客户「${row.name}」？仅可删除没有环境档案的客户。`, { title: '删除客户', confirmLabel: '确认删除' })) return
+  deleting.value = `customer-${row.id}`
+  error.value = ''
+  try {
+    await api.deleteCustomer(props.projectId, row.id)
+    message.value = `已删除客户 #${row.id}`
+    await loadCustomers()
+  } catch (e) { handleError(e) } finally { deleting.value = '' }
+}
+
+async function deleteProfileRow(row) {
+  if (deleting.value || !await confirmAction(`删除环境档案 #${row.id}「${row.host_alias}」？仅可删除没有快照的空档案。`, { title: '删除环境档案', confirmLabel: '确认删除' })) return
+  deleting.value = `profile-${row.id}`
+  error.value = ''
+  try {
+    await api.deleteProfile(props.projectId, row.id)
+    message.value = `已删除环境档案 #${row.id}`
+    await loadProfiles()
+  } catch (e) { handleError(e) } finally { deleting.value = '' }
+}
+
+async function deleteSnapshotRow(row) {
+  if (deleting.value || !await confirmAction(`删除环境快照 #${row.id}（${row.anonymous_host_alias}）及其原始报告？已被任务或报告引用的快照会被拒绝。`, { title: '删除环境快照', confirmLabel: '确认删除' })) return
+  deleting.value = `snapshot-${row.id}`
+  error.value = ''
+  try {
+    await api.deleteSnapshot(props.projectId, row.id)
+    message.value = `已删除环境快照 #${row.id}`
+    await loadSnapshots()
+  } catch (e) { handleError(e) } finally { deleting.value = '' }
+}
+
+function toggleSnapshot(id) {
+  selectedSnapshots.value = selectedSnapshots.value.includes(id)
+    ? selectedSnapshots.value.filter(value => value !== id)
+    : [...selectedSnapshots.value, id]
+}
+
+function toggleProfile(id) {
+  selectedProfiles.value = selectedProfiles.value.includes(id)
+    ? selectedProfiles.value.filter(value => value !== id)
+    : [...selectedProfiles.value, id]
+}
+
+function toggleAllSnapshots() {
+  const all = snapshots.value.length > 0 && snapshots.value.every(row => selectedSnapshots.value.includes(row.id))
+  selectedSnapshots.value = all ? [] : snapshots.value.map(row => row.id)
+}
+
+function toggleAllProfiles() {
+  const all = profiles.value.length > 0 && profiles.value.every(row => selectedProfiles.value.includes(row.id))
+  selectedProfiles.value = all ? [] : profiles.value.map(row => row.id)
+}
+
+async function deleteSelectedSnapshots() {
+  if (batchDeleting.value || !selectedSnapshots.value.length) return
+  const ids = [...selectedSnapshots.value]
+  if (!await confirmAction(`删除所选的 ${ids.length} 份环境快照及原始报告？被任务或报告引用的快照会被跳过。`, {
+    title: '批量删除环境快照', confirmLabel: `确认删除 ${ids.length} 项`,
+  })) return
+  batchDeleting.value = 'snapshot'
+  error.value = ''
+  batchNotice.value = ''
+  let deleted = 0
+  const failures = []
+  for (const id of ids) {
+    try { await api.deleteSnapshot(props.projectId, id); deleted += 1 }
+    catch (e) { failures.push(`#${id}：${e.message}`) }
+  }
+  batchDeleting.value = ''
+  selectedSnapshots.value = []
+  batchNotice.value = `快照批量删除完成：成功 ${deleted} 份${failures.length ? `，失败 ${failures.length} 份（${failures.slice(0, 3).join('；')}）` : ''}`
+  await loadSnapshots()
+}
+
+async function deleteSelectedProfiles() {
+  if (batchDeleting.value || !selectedProfiles.value.length) return
+  const ids = [...selectedProfiles.value]
+  if (!await confirmAction(`删除所选的 ${ids.length} 个环境档案？仅空档案可删除，有快照的档案会被跳过。`, {
+    title: '批量删除环境档案', confirmLabel: `确认删除 ${ids.length} 项`,
+  })) return
+  batchDeleting.value = 'profile'
+  error.value = ''
+  batchNotice.value = ''
+  let deleted = 0
+  const failures = []
+  for (const id of ids) {
+    try { await api.deleteProfile(props.projectId, id); deleted += 1 }
+    catch (e) { failures.push(`#${id}：${e.message}`) }
+  }
+  batchDeleting.value = ''
+  selectedProfiles.value = []
+  batchNotice.value = `档案批量删除完成：成功 ${deleted} 个${failures.length ? `，失败 ${failures.length} 个（${failures.slice(0, 3).join('；')}）` : ''}`
+  await loadProfiles()
+}
 
 function handleError(e) {
   error.value = describeError(e)
@@ -176,7 +291,7 @@ async function loadProfiles() {
   profileListError.value = ''
   profileCopied.value = ''
   try {
-    const query = { page: profilePage.value, page_size: profilePageSize, sort: profileSort.value }
+    const query = { page: profilePage.value, page_size: profilePageSize.value, sort: profileSort.value }
     if (profileCustomer.value) query.customer_id = profileCustomer.value
     if (profileQuery.value) query.q = profileQuery.value
     const result = await api.profiles(props.projectId, query, request.signal)
@@ -187,6 +302,7 @@ async function loadProfiles() {
       return
     }
     profiles.value = result.items
+    selectedProfiles.value = selectedProfiles.value.filter(id => result.items.some(row => row.id === id))
     profileTotal.value = result.total
   } catch (e) {
     if (!request.signal.aborted) profileListError.value = e.message
@@ -229,9 +345,10 @@ async function loadSnapshots() {
   snapshotsLoading.value = true
   snapshotListError.value = ''
   try {
-    const data = await api.snapshots(props.projectId, { page: snapshotPage.value, page_size: snapshotPageSize, q: snapshotQuery.value })
+    const data = await api.snapshots(props.projectId, { page: snapshotPage.value, page_size: snapshotPageSize.value, q: snapshotQuery.value })
     if (request !== snapshotRequest) return
     snapshots.value = data.items
+    selectedSnapshots.value = selectedSnapshots.value.filter(id => data.items.some(row => row.id === id))
     snapshotTotal.value = data.total
   } catch (e) {
     if (request === snapshotRequest && e.name !== 'AbortError') snapshotListError.value = describeError(e)
@@ -240,9 +357,10 @@ async function loadSnapshots() {
   }
 }
 
-async function goToSnapshots(page, query = snapshotQuery.value) {
+async function goToSnapshots(page, query = snapshotQuery.value, size = snapshotPageSize.value) {
   const next = { ...route.query, tab: undefined, profile: undefined,
-    q: query.trim() || undefined, page: page > 1 ? String(page) : undefined }
+    q: query.trim() || undefined, page: page > 1 ? String(page) : undefined,
+    size: size === 20 ? undefined : String(size) }
   if (route.fullPath === router.resolve({ query: next }).fullPath) await loadSnapshots()
   else await router.push({ query: next })
 }
@@ -322,7 +440,7 @@ function onImportFileChange(event) {
   importFile.value = event.target.files && event.target.files[0] ? event.target.files[0] : null
 }
 
-async function loadProfile(id) {
+async function loadProfile(id, silent = false) {
   profileDetailRequest?.abort()
   const request = new AbortController()
   profileDetailRequest = request
@@ -330,8 +448,10 @@ async function loadProfile(id) {
   profileError.value = ''
   profileFactsError.value = ''
   profileLoading.value = true
-  profileDetail.value = null
-  profileFacts.value = []
+  if (!silent) {
+    profileDetail.value = null
+    profileFacts.value = []
+  }
   try {
     const detail = await api.profile(project, id, request.signal)
     if (request.signal.aborted) return
@@ -358,10 +478,12 @@ async function loadProfile(id) {
   }
 }
 
-async function openSnapshot(row) {
+async function openSnapshot(row, silent = false) {
   snapshotDetailError.value = ''
-  snapshotRawText.value = ''
-  snapshotDetail.value = null
+  if (!silent) {
+    snapshotRawText.value = ''
+    snapshotDetail.value = null
+  }
   try {
     snapshotDetail.value = await api.snapshot(props.projectId, row.id)
   } catch (e) {
@@ -454,6 +576,10 @@ const filteredDiffRows = computed(() => {
     return true
   })
 })
+const diffPage = ref(1)
+const diffPageSize = ref(50)
+const pagedDiffRows = computed(() => filteredDiffRows.value.slice((diffPage.value - 1) * diffPageSize.value, diffPage.value * diffPageSize.value))
+watch([diffMode, diffStatus, diffQuery, diffDomain, diffImpact], () => { diffPage.value = 1 })
 
 async function runDiff() {
   diffError.value = ''
@@ -489,8 +615,17 @@ async function refresh() {
   return Promise.all([loadCustomers(), loaders[section.value]?.()])
 }
 
+function autoRefreshCurrent() {
+  if (detailId) return openSnapshot({ id: detailId }, true)
+  if (section.value === 'snapshots') return loadSnapshots()
+  if (section.value === 'profiles') return profileId.value ? loadProfile(profileId.value, true) : loadProfiles()
+  if (section.value === 'customers') return loadCustomers()
+  return undefined
+}
+
 onMounted(refresh)
-watch([section, snapshotQuery, snapshotPage], () => {
+useAutoRefresh(autoRefreshCurrent, { interval: 15000 })
+watch([section, snapshotQuery, snapshotPage, snapshotPageSize], () => {
   if (detailId || route.name !== 'environments' || section.value !== 'snapshots') return
   snapshotFilter.value = snapshotQuery.value
   return loadSnapshots()
@@ -499,7 +634,7 @@ watch(section, value => {
   if (!detailId && value === 'diff') return loadComparisonOptions()
 })
 watch(profileQuery, value => { profileFilter.value = value })
-watch([() => props.projectId, section, profileId, profileQuery, profileCustomer, profilePage, profileSort],
+watch([() => props.projectId, section, profileId, profileQuery, profileCustomer, profilePage, profilePageSize, profileSort],
   ([project, tab, id], [priorProject, priorTab, priorId]) => {
     profileListRequest?.abort()
     profileDetailRequest?.abort()
@@ -518,12 +653,12 @@ onBeforeUnmount(() => { profileListRequest?.abort(); profileDetailRequest?.abort
 </script>
 
 <template>
-  <div>
+  <div :class="{ 'fit-page': !detailId && !profileId && ['snapshots', 'profiles', 'customers'].includes(section) }">
     <PageHeader :title="detailId ? '环境快照 #' + detailId : '客户环境'"
       :description="detailId ? snapshotDetail?.anonymous_host_alias : '从脱敏报告建立环境档案，查看快照与环境差异。'">
       <template #actions>
         <RouterLink v-if="detailId" class="button" :to="{ name: 'environments', params: { projectId }, query: environmentReturnQuery }">{{ profileId ? '返回环境档案' : '返回环境列表' }}</RouterLink>
-        <button type="button" @click="refresh"><RefreshCw :size="15" />刷新</button>
+        <span class="muted auto-refresh-hint">每 15 秒自动刷新</span>
         <CollectorDownload v-if="!detailId" :project-id="projectId" />
         <button v-if="!detailId && canEdit" type="button" @click="customerDialog.showModal()"><Plus :size="15" />新建客户</button>
         <button v-if="!detailId && canEdit" type="button" class="primary" @click="importDialog.showModal()"><FileUp :size="15" />导入报告</button>
@@ -538,19 +673,21 @@ onBeforeUnmount(() => { profileListRequest?.abort(); profileDetailRequest?.abort
       仅具备 delivery 及以上角色的项目成员可导入报告或维护客户；请切换账号或联系管理员授权。
     </p>
 
-    <section v-if="!detailId && section === 'customers'" class="surface" aria-labelledby="customers-heading">
+    <section v-if="!detailId && section === 'customers'" class="surface list-card customer-list-card" aria-labelledby="customers-heading">
       <header class="section-heading"><h2 id="customers-heading">客户</h2></header>
       <div class="toolbar"><label for="environment-customer-filter">查找客户</label><input id="environment-customer-filter" v-model="customerFilter" placeholder="名称、编码或 ID" /></div>
-      <StatePanel v-if="customersLoading" kind="loading" title="正在读取客户" />
-      <DataTable v-else-if="visibleCustomers.length" label="客户列表">
-        <thead><tr><th scope="col">ID</th><th scope="col">名称</th><th scope="col">编码</th></tr></thead>
-        <tbody><tr v-for="c in visibleCustomers" :key="c.id">
+      <StatePanel v-if="customersLoading && !customers.length" kind="loading" title="正在读取客户" />
+      <DataTable v-else-if="pagedCustomers.length" label="客户列表">
+        <thead><tr><th scope="col">ID</th><th scope="col">名称</th><th scope="col">编码</th><th scope="col">操作</th></tr></thead>
+        <tbody><tr v-for="c in pagedCustomers" :key="c.id">
             <td>{{ c.id }}</td>
             <td>{{ c.name }}</td>
             <td class="muted">{{ c.code || '—' }}</td>
+            <td><button v-if="canEdit" type="button" class="text-button danger-text" :disabled="deleting === `customer-${c.id}`" @click="deleteCustomerRow(c)">{{ deleting === `customer-${c.id}` ? '删除中…' : '删除' }}</button></td>
         </tr></tbody>
       </DataTable>
       <StatePanel v-else :title="customerFilter ? '没有匹配的客户' : '暂无客户'" />
+      <Pagination label="客户分页" :total="visibleCustomers.length" :page="customerPage" :page-size="customerPageSize" :disabled="customersLoading" @update:page="customerPage = $event" @update:page-size="size => { customerPageSize = size; customerPage = 1 }" />
     </section>
 
     <dialog v-if="canEdit" ref="customerDialog" class="confirm-dialog" aria-labelledby="env-customer-title">
@@ -591,8 +728,12 @@ onBeforeUnmount(() => { profileListRequest?.abort(); profileDetailRequest?.abort
       </div>
       <RouterLink class="button" :to="{ name: 'environment-detail', params: { projectId, snapshotId: importResult.id } }">查看快照</RouterLink>
     </div>
-    <section v-if="!detailId && section === 'profiles' && !profileId" ref="profileList" class="surface" tabindex="-1" aria-labelledby="profiles-heading">
-      <header class="section-heading"><h2 id="profiles-heading">环境档案</h2></header>
+    <section v-if="!detailId && section === 'profiles' && !profileId" ref="profileList" class="surface list-card" tabindex="-1" aria-labelledby="profiles-heading">
+      <header class="section-heading">
+        <h2 id="profiles-heading">环境档案</h2>
+        <button v-if="canEdit && selectedProfiles.length" type="button" class="danger-outline" :disabled="Boolean(batchDeleting)" @click="deleteSelectedProfiles">{{ batchDeleting === 'profile' ? '批量删除中…' : `批量删除所选（${selectedProfiles.length}）` }}</button>
+      </header>
+      <p v-if="batchNotice" class="toolbar muted" role="status">{{ batchNotice }}</p>
       <form class="toolbar" @submit.prevent="changeProfileQuery({ profile_q: profileFilter.trim() || undefined, profile_page: undefined })">
         <div class="row"><label for="environment-profile-filter">查找主机</label>
           <input id="environment-profile-filter" v-model="profileFilter" maxlength="160" placeholder="主机别名、客户或 #档案编号" />
@@ -614,26 +755,36 @@ onBeforeUnmount(() => { profileListRequest?.abort(); profileDetailRequest?.abort
         </div>
       </form>
       <div v-if="profileCopied" class="toolbar" role="status">{{ profileCopied }}</div>
-      <StatePanel v-if="profileListError" kind="error" title="环境档案加载失败" :detail="profileListError"><button type="button" @click="loadProfiles">重试</button></StatePanel>
-      <StatePanel v-else-if="profilesLoading" kind="loading" title="正在读取环境档案" />
+      <StatePanel v-if="profileListError && !profiles.length" kind="error" title="环境档案加载失败" :detail="profileListError"><button type="button" @click="loadProfiles">重试</button></StatePanel>
+      <StatePanel v-else-if="profilesLoading && !profiles.length" kind="loading" title="正在读取环境档案" />
       <DataTable v-else-if="profiles.length" class="profile-table" label="环境档案列表">
-        <thead><tr><th scope="col">档案编号</th><th scope="col">主机别名</th><th scope="col">客户</th><th scope="col">快照数</th><th scope="col">建档时间</th><th scope="col">说明</th><th scope="col">操作</th></tr></thead>
+        <thead><tr>
+          <th v-if="canEdit" scope="col" class="select-col"><input type="checkbox" aria-label="选择全部环境档案" :checked="profiles.length > 0 && profiles.every(p => selectedProfiles.includes(p.id))" :indeterminate="selectedProfiles.length > 0 && !profiles.every(p => selectedProfiles.includes(p.id))" @change="toggleAllProfiles" /></th>
+          <th scope="col">档案编号</th><th scope="col">主机别名</th><th scope="col">客户</th><th scope="col">快照数</th><th scope="col">建档时间</th><th scope="col">说明</th><th scope="col">操作</th></tr></thead>
         <tbody><tr v-for="p in profiles" :key="p.id">
+            <td v-if="canEdit" class="select-col"><input type="checkbox" :aria-label="`选择环境档案 #${p.id}`" :checked="selectedProfiles.includes(p.id)" @change="toggleProfile(p.id)" /></td>
             <td><button type="button" class="text-button" :aria-label="`复制档案编号 ${p.id}`" @click="copyProfileId(p.id)">#{{ p.id }}</button></td>
             <td>{{ p.host_alias }}</td>
             <td>{{ (p.customer || {}).name || '—' }}</td>
             <td>{{ p.snapshot_count }}</td>
-            <td class="profile-date"><time :datetime="p.created_at">{{ relativeTime(p.created_at) }}</time><div class="muted">{{ formatTime(p.created_at) }}</div></td>
+            <td class="profile-date nowrap"><time :datetime="p.created_at" :title="relativeTime(p.created_at)">{{ formatTime(p.created_at) }}</time></td>
             <td class="muted">{{ p.description || '—' }}</td>
-            <td><button type="button" :data-profile-link="p.id" @click="router.push({ query: { ...profileRouteQuery, profile: p.id } })">查看画像</button></td>
+            <td><div class="cell-actions"><button type="button" :data-profile-link="p.id" @click="router.push({ query: { ...profileRouteQuery, profile: p.id } })">查看画像</button>
+              <button v-if="canEdit" type="button" class="text-button danger-text" :disabled="deleting === `profile-${p.id}`" @click="deleteProfileRow(p)">{{ deleting === `profile-${p.id}` ? '删除中…' : '删除' }}</button></div></td>
         </tr></tbody>
       </DataTable>
       <StatePanel v-else :title="profileQuery || profileCustomer ? '没有匹配的主机' : '暂无环境档案'" />
-      <nav v-if="profileTotal && !profilesLoading && !profileListError" class="pagination" aria-label="环境档案分页">
-        <span>共 {{ profileTotal }} 条 · 第 {{ profilePage }} 页</span>
-        <button type="button" :disabled="profilePage === 1" @click="changeProfileQuery({ profile_page: profilePage > 2 ? String(profilePage - 1) : undefined })">上一页</button>
-        <button type="button" :disabled="profilePage * profilePageSize >= profileTotal" @click="changeProfileQuery({ profile_page: String(profilePage + 1) })">下一页</button>
-      </nav>
+      <Pagination
+        v-if="!profileListError"
+        label="环境档案分页"
+        :total="profileTotal"
+        :page="profilePage"
+        :page-size="profilePageSize"
+        :page-sizes="pageSizes"
+        :disabled="profilesLoading"
+        @update:page="next => changeProfileQuery({ profile_page: next > 1 ? String(next) : undefined })"
+        @update:page-size="size => changeProfileQuery({ profile_size: size === 20 ? undefined : String(size), profile_page: undefined })"
+      />
     </section>
 
     <template v-if="!detailId && profileId">
@@ -657,31 +808,47 @@ onBeforeUnmount(() => { profileListRequest?.abort(); profileDetailRequest?.abort
       </template>
     </template>
 
-    <section v-if="!detailId && section === 'snapshots'" class="surface" aria-labelledby="snapshots-heading">
-      <header class="section-heading"><h2 id="snapshots-heading">环境快照</h2><span class="muted">共 {{ snapshotTotal }} 份</span></header>
+    <section v-if="!detailId && section === 'snapshots'" class="surface list-card" aria-labelledby="snapshots-heading">
+      <header class="section-heading">
+        <h2 id="snapshots-heading">环境快照</h2>
+        <div class="row"><span class="muted">共 {{ snapshotTotal }} 份</span>
+          <button v-if="canEdit && selectedSnapshots.length" type="button" class="danger-outline" :disabled="Boolean(batchDeleting)" @click="deleteSelectedSnapshots">{{ batchDeleting === 'snapshot' ? '批量删除中…' : `批量删除所选（${selectedSnapshots.length}）` }}</button>
+        </div>
+      </header>
+      <p v-if="batchNotice" class="toolbar muted" role="status">{{ batchNotice }}</p>
       <form class="toolbar" @submit.prevent="goToSnapshots(1, snapshotFilter)">
         <label for="snapshot-filter">查找快照</label><input id="snapshot-filter" v-model="snapshotFilter" maxlength="160" placeholder="主机别名、快照 ID 或报告 ID" />
         <button type="submit" :disabled="snapshotsLoading">搜索快照</button>
         <button v-if="snapshotQuery" type="button" @click="goToSnapshots(1, '')">清除搜索</button>
       </form>
-      <StatePanel v-if="snapshotListError" kind="error" title="环境快照加载失败" :detail="snapshotListError"><button type="button" @click="loadSnapshots">重试</button></StatePanel>
-      <StatePanel v-else-if="snapshotsLoading" kind="loading" title="正在读取环境快照" />
+      <StatePanel v-if="snapshotListError && !snapshots.length" kind="error" title="环境快照加载失败" :detail="snapshotListError"><button type="button" @click="loadSnapshots">重试</button></StatePanel>
+      <StatePanel v-else-if="snapshotsLoading && !snapshots.length" kind="loading" title="正在读取环境快照" />
       <DataTable v-else-if="snapshots.length" label="环境快照列表">
-        <thead><tr><th scope="col">快照</th><th scope="col">主机别名</th><th scope="col">报告 ID</th><th scope="col">采集时间</th>
-          <th scope="col">模式</th><th scope="col">事实数</th><th scope="col">警告</th></tr></thead>
+        <thead><tr>
+          <th v-if="canEdit" scope="col" class="select-col"><input type="checkbox" aria-label="选择全部环境快照" :checked="snapshots.length > 0 && snapshots.every(s => selectedSnapshots.includes(s.id))" :indeterminate="selectedSnapshots.length > 0 && !snapshots.every(s => selectedSnapshots.includes(s.id))" @change="toggleAllSnapshots" /></th>
+          <th scope="col">快照</th><th scope="col">主机别名</th><th scope="col">报告 ID</th><th scope="col">采集时间</th>
+          <th scope="col">模式</th><th scope="col">事实数</th><th scope="col">警告</th><th scope="col">操作</th></tr></thead>
         <tbody><tr v-for="item in snapshots" :key="item.id">
+          <td v-if="canEdit" class="select-col"><input type="checkbox" :aria-label="`选择环境快照 #${item.id}`" :checked="selectedSnapshots.includes(item.id)" @change="toggleSnapshot(item.id)" /></td>
           <td><RouterLink :to="{ name: 'environment-detail', params: { projectId, snapshotId: item.id }, query: snapshotListQuery }">快照 #{{ item.id }}</RouterLink></td>
           <td>{{ item.anonymous_host_alias }}</td><td class="muted"><code>{{ item.report_id }}</code></td>
           <td><time :datetime="item.collected_at">{{ formatTime(item.collected_at) }}</time></td>
           <td>{{ item.deep_mode ? '深度' : '基础' }}</td><td>{{ item.summary?.fact_count ?? '—' }}</td><td>{{ item.warnings?.length || 0 }}</td>
+          <td><button v-if="canEdit" type="button" class="text-button danger-text" :disabled="deleting === `snapshot-${item.id}`" @click="deleteSnapshotRow(item)">{{ deleting === `snapshot-${item.id}` ? '删除中…' : '删除' }}</button></td>
         </tr></tbody>
       </DataTable>
       <StatePanel v-else :title="snapshotQuery ? '没有匹配的环境快照' : '暂无环境快照'" />
-      <nav v-if="snapshotTotal > snapshotPageSize" class="pagination" aria-label="环境快照分页">
-        <button type="button" :disabled="snapshotsLoading || snapshotPage === 1" @click="goToSnapshots(snapshotPage - 1)">上一页</button>
-        <span>第 {{ snapshotPage }} / {{ Math.ceil(snapshotTotal / snapshotPageSize) }} 页</span>
-        <button type="button" :disabled="snapshotsLoading || snapshotPage * snapshotPageSize >= snapshotTotal" @click="goToSnapshots(snapshotPage + 1)">下一页</button>
-      </nav>
+      <Pagination
+        v-if="!snapshotListError"
+        label="环境快照分页"
+        :total="snapshotTotal"
+        :page="snapshotPage"
+        :page-size="snapshotPageSize"
+        :page-sizes="pageSizes"
+        :disabled="snapshotsLoading"
+        @update:page="next => goToSnapshots(next, snapshotFilter, snapshotPageSize)"
+        @update:page-size="size => goToSnapshots(1, snapshotFilter, size)"
+      />
     </section>
 
     <StatePanel v-if="detailId && snapshotDetailError && !snapshotDetail" kind="error" title="快照加载失败" :detail="snapshotDetailError"><button @click="refresh">重试</button></StatePanel>
@@ -695,7 +862,7 @@ onBeforeUnmount(() => { profileListRequest?.abort(); profileDetailRequest?.abort
             <button v-if="!snapshotRawText" :disabled="snapshotRawLoading" @click="loadRaw">{{ snapshotRawLoading ? '读取中…' : '查看原始报告' }}</button>
             <button v-else @click="snapshotRawText = ''">关闭原始报告</button>
             <button :disabled="snapshotDownloading" @click="saveSnapshot">{{ snapshotDownloading ? '正在校验摘要…' : '下载报告 JSON' }}</button>
-            <RouterLink class="button primary" v-if="canEdit" :to="{ name: 'wizard', params: { projectId }, query: { snapshot: detailId } }">用此快照发起验证</RouterLink>
+            <RouterLink class="button primary" v-if="canEdit" :to="{ name: 'validation-new', params: { projectId }, query: { snapshot: detailId } }">用此快照发起验证</RouterLink>
           </div>
         </header>
         <details><summary>报告标识与 SHA-256</summary>
@@ -763,9 +930,9 @@ onBeforeUnmount(() => { profileListRequest?.abort(); profileDetailRequest?.abort
           <div class="diff-field"><label for="diff-search">搜索事实</label><input id="diff-search" v-model="diffQuery" placeholder="事实键、主体或值" /></div>
         </div>
         <p class="muted" role="status">命中 {{ filteredDiffRows.length }} / {{ diffRows.length }}</p>
-        <DataTable v-if="filteredDiffRows.length" class="diff-table" label="快照差异明细">
+        <DataTable v-if="pagedDiffRows.length" class="diff-table" label="快照差异明细">
           <thead><tr><th scope="col">字段</th><th scope="col">基准值</th><th scope="col">目标值</th><th scope="col">状态</th><th scope="col">影响</th><th scope="col">证据</th></tr></thead>
-          <tbody><tr v-for="row in filteredDiffRows" :key="`${row.scope}-${row.subject_id}-${row.fact_key}`">
+          <tbody><tr v-for="row in pagedDiffRows" :key="`${row.scope}-${row.subject_id}-${row.fact_key}`">
             <th scope="row"><code>{{ row.fact_key }}</code><div class="muted">{{ row.subject_id || '主机' }}</div></th>
             <td>{{ diffValue(row, 'base') }}</td><td>{{ diffValue(row, 'target') }}</td>
             <td><StatusBadge :status="diffCategories[row._category].status" :label="diffCategories[row._category].label" /></td>
@@ -778,6 +945,7 @@ onBeforeUnmount(() => { profileListRequest?.abort(); profileDetailRequest?.abort
           </tr></tbody>
         </DataTable>
         <StatePanel v-else title="当前筛选下没有差异条目" />
+        <Pagination v-if="filteredDiffRows.length" label="快照差异分页" framed :total="filteredDiffRows.length" :page="diffPage" :page-size="diffPageSize" :page-sizes="[20, 50, 100]" @update:page="diffPage = $event" @update:page-size="size => { diffPageSize = size; diffPage = 1 }" />
       </template>
       <p v-else-if="!diffLoading" class="muted">选择两个快照后点击比较；未采集事实不会被当作相同。</p>
     </div>

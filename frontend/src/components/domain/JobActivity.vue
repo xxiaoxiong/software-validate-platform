@@ -1,6 +1,5 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
 import StatusBadge from '../ui/StatusBadge.vue'
 import { api } from '../../api'
 import { formatTime, jobStage } from '../../app/presentation'
@@ -35,7 +34,7 @@ watch(() => [traceVisible.value, props.job.id, props.job.event_seq, retry.value]
     <StatusBadge :status="job.status" />
     <span v-if="job.stage" class="muted">{{ jobStage(job) }}</span>
     <span v-if="typeof job.progress === 'number'" class="muted">{{ job.progress }}%</span>
-    <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: job.id } }">任务 #{{ job.id }} 的事件</RouterLink>
+    <span class="muted">任务 #{{ job.id }}</span>
   </div>
   <section v-if="traceVisible" class="creation-trace surface" aria-label="沙箱执行记录">
     <p v-if="error" role="alert" class="inline-error">{{ error }} <button type="button" @click="retry++">重试读取</button></p>

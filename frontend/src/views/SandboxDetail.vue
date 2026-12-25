@@ -597,7 +597,7 @@ onMounted(async () => {
 
     <div v-if="job" class="card" style="padding: 10px 16px">
       <div class="row">
-        <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: job.id } }">{{ jobLabel(job.type) }} #{{ job.id }}</RouterLink>
+        <span>{{ jobLabel(job.type) }} #{{ job.id }}</span>
         <StatusBadge :status="job.status" />
         <span class="muted">{{ jobStage(job) }}</span>
         <span class="muted" v-if="job.progress !== undefined && job.progress !== null">{{ job.progress }}%</span>
@@ -627,7 +627,7 @@ onMounted(async () => {
       </div>
       <p v-if="sandbox.state === 'ERROR' && sandbox.detail?.creation_recovery_job_id" class="inline-error" role="alert">
         沙箱创建已中断，资源暂时保留。核对节点状态后可删除沙箱。
-        <RouterLink :to="{ name: 'jobs', params: { projectId, jobId: sandbox.detail.creation_recovery_job_id } }">查看创建任务</RouterLink>
+        <span class="muted">创建任务 #{{ sandbox.detail.creation_recovery_job_id }}</span>
       </p>
       <div v-if="panel === 'overview'" class="grid kpi-grid">
         <div class="kpi"><span class="muted">生命周期状态</span><StatusBadge :status="sandbox.state" /></div>

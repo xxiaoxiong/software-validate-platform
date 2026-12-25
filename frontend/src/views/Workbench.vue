@@ -1,19 +1,46 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
-import { ArrowRight, CircleAlert, ExternalLink, Plus, RefreshCw } from '@lucide/vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { ArrowRight, CircleAlert, ExternalLink, Plus } from '@lucide/vue'
+import { useAutoRefresh } from '../app/useAutoRefresh'
 import { api } from '../api'
 import { formatTime } from '../app/presentation'
+import { validationTaskRoute } from '../app/task-routes'
 import PageHeader from '../components/ui/PageHeader.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
+import Pagination from '../components/ui/Pagination.vue'
+import ValidationTasks from './ValidationTasks.vue'
 
 const props = defineProps({ projectId: Number, user: Object, projectRole: String })
+const route = useRoute()
 const router = useRouter()
 const data = ref(null)
 const loading = ref(false)
 const error = ref('')
 const replayTask = ref('')
+const COLUMN_PAGE_SIZE = 5
+const COLUMN_PAGE_SIZES = [5, 10, 20, 50]
+const columnPages = ref({})
+const columnSizes = ref({})
+const TASK_FILTER_KEYS = ['q', 'customer', 'product', 'phase', 'status', 'pending_acceptance', 'from', 'to', 'page', 'size']
+const view = computed({
+  get: () => route.query.view === 'tasks' ? 'tasks' : 'board',
+  set: value => {
+    const query = { ...route.query }
+    if (value === 'tasks') {
+      query.view = 'tasks'
+    } else {
+      delete query.view
+      for (const key of TASK_FILTER_KEYS) delete query[key]
+    }
+    router.replace({ query })
+  },
+})
+
+function setView(value) {
+  if (view.value !== value) view.value = value
+}
 const allowed = role => ['admin', 'engineer', 'delivery'].includes(role)
 const canStart = computed(() => allowed(props.user?.role) && allowed(props.projectRole))
 const stageLabels = {
@@ -43,18 +70,45 @@ async function load() {
 }
 
 function taskRoute(item) {
-  if (item.action?.kind === 'draft') return { name: 'validation-new', params: { projectId: props.projectId }, query: { task: item.id } }
-  return { name: 'validation-workspace', params: { projectId: props.projectId, taskId: item.id } }
+  return validationTaskRoute(props.projectId, item.id, { draft: item.action?.kind === 'draft' })
 }
 
 function badge(item) {
   if (item.pending_acceptance) return { status: 'WAITING_USER', label: '待业务验收' }
   if (item.action?.kind === 'draft') return { status: 'DRAFT', label: '草稿' }
-  if (item.active_job) return { status: 'RUNNING', label: '正在执行' }
+  if (item.active_job) return { status: 'RUNNING', label: item.stage_progress ? `正在执行 ${item.stage_progress}%` : '正在执行' }
   if (item.stage_state && ['FAILED', 'BLOCKED', 'NEEDS_MANUAL_RECOVERY', 'WAITING_MANUAL'].includes(item.stage_state)) {
     return { status: item.stage_state, label: stageLabels[item.stage_state] }
   }
   return { status: item.status, label: undefined }
+}
+
+function pagedItems(column) {
+  const size = columnSizes.value[column.key] || COLUMN_PAGE_SIZE
+  const maxPage = Math.max(1, Math.ceil(column.items.length / size))
+  const page = Math.min(columnPages.value[column.key] || 1, maxPage)
+  return column.items.slice((page - 1) * size, page * size)
+}
+
+function setColumnPage(key, page) {
+  columnPages.value = { ...columnPages.value, [key]: page }
+}
+
+function setColumnSize(key, size) {
+  columnSizes.value = { ...columnSizes.value, [key]: size }
+  columnPages.value = { ...columnPages.value, [key]: 1 }
+}
+
+function shortTime(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = number => String(number).padStart(2, '0')
+  const now = new Date()
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+  }
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
 function subline(item) {
@@ -76,55 +130,49 @@ function storageText(bytes) {
 }
 
 onMounted(load)
+useAutoRefresh(() => { if (view.value === 'board') return load() }, { interval: 15000 })
 </script>
 
 <template>
-  <div>
-    <PageHeader title="验证工作台" description="从客户环境画像和真实交付文件开始，在同一任务中完成环境复现、部署、应用访问与验收。">
+  <div class="wb-page" :class="view === 'tasks' ? 'is-tasks' : 'is-board'">
+    <PageHeader title="验证工作台" description="查看验证任务状态，或切换到全部任务进行筛选、删除与批量清理。">
       <template #actions>
-        <button type="button" :disabled="loading" @click="load"><RefreshCw :size="15" />刷新</button>
+        <div class="wb-view-switch" role="tablist" aria-label="工作台视图">
+          <button type="button" role="tab" :aria-selected="view === 'board'" :class="{ active: view === 'board' }" @click="setView('board')">状态看板</button>
+          <button type="button" role="tab" :aria-selected="view === 'tasks'" :class="{ active: view === 'tasks' }" @click="setView('tasks')">全部任务</button>
+        </div>
+        <span v-if="view === 'board'" class="muted auto-refresh-hint">每 15 秒自动刷新</span>
       </template>
     </PageHeader>
 
+    <ValidationTasks v-if="view === 'tasks'" :project-id="projectId" :project-role="projectRole" :user="user" />
+
+    <template v-else>
     <p v-if="error" class="inline-error" role="alert">无法读取工作台：{{ error }} <button type="button" @click="load">重试</button></p>
     <StatePanel v-else-if="!data && loading" kind="loading" title="正在读取项目状态" />
     <StatePanel v-else-if="!data" kind="error" title="暂无工作台数据" detail="请刷新重试。"><button type="button" @click="load">刷新</button></StatePanel>
 
     <template v-if="data">
-      <section class="surface platform-card" :data-ready="data.platform.ready" aria-label="平台就绪状态">
-        <div class="platform-head">
-          <div>
-            <h2>平台就绪状态</h2>
-            <p v-if="data.platform.ready" class="muted">执行资源已准备，可以直接创建部署验证。</p>
-            <p v-else class="inline-error">
-              <CircleAlert :size="15" aria-hidden="true" />
-              平台尚未就绪：缺少{{ data.platform.missing.join('、') }}。请由{{ data.platform.responsible }}在系统管理中完成节点、合法镜像与环境模板准备。
-            </p>
-          </div>
+      <section class="surface wb-command" :data-ready="data.platform.ready" aria-label="平台就绪状态">
+        <div class="wb-command-status">
           <StatusBadge :status="data.platform.ready ? 'ONLINE' : 'ERROR'" :label="data.platform.ready ? '平台已就绪' : '平台尚未就绪'" />
+          <dl class="wb-metrics" aria-label="平台资源">
+            <div><dt>执行节点</dt><dd>{{ data.platform.online_nodes }} 台</dd></div>
+            <div><dt>实测镜像</dt><dd>{{ data.platform.verified_images }} 个</dd></div>
+            <div><dt>环境模板</dt><dd>{{ data.platform.templates }} 个</dd></div>
+            <div><dt>存储剩余</dt><dd>{{ storageText(data.platform.storage_free_bytes) }}</dd></div>
+          </dl>
+          <p v-if="!data.platform.ready" class="inline-error wb-missing">
+            <CircleAlert :size="15" aria-hidden="true" />缺少{{ data.platform.missing.join('、') }}
+            <RouterLink v-if="user?.role === 'admin'" :to="{ name: 'admin', params: { projectId } }">前往系统管理</RouterLink>
+            <span v-else>（由{{ data.platform.responsible }}处理）</span>
+          </p>
         </div>
-        <dl class="platform-metrics">
-          <div><dt>可用执行节点</dt><dd>{{ data.platform.online_nodes }} 台</dd></div>
-          <div><dt>已实测系统镜像</dt><dd>{{ data.platform.verified_images }} 个</dd></div>
-          <div><dt>环境模板</dt><dd>{{ data.platform.templates }} 个</dd></div>
-          <div><dt>平台存储剩余</dt><dd>{{ storageText(data.platform.storage_free_bytes) }}</dd></div>
-        </dl>
-        <p v-if="!data.platform.ready" class="muted small">
-          当前任务仍可填写草稿并查看缺项；<RouterLink v-if="user?.role === 'admin'" :to="{ name: 'admin', params: { projectId } }">前往系统管理准备资源</RouterLink>
-          <span v-else>资源准备由平台管理员负责，补齐后原任务可即时复核。</span>
-        </p>
-      </section>
-
-      <section class="surface hero-card" aria-labelledby="hero-heading">
-        <div>
-          <h2 id="hero-heading">在客户环境中验证你的软件</h2>
-          <p class="muted">选择或导入客户环境画像，导入真实交付文件，确认安装方式与就绪检查后，平台自动创建验证环境、部署并检查；你只需处理必要的业务决策。</p>
-        </div>
-        <div class="hero-actions">
+        <div class="wb-command-actions">
           <RouterLink v-if="canStart" class="button primary" :to="{ name: 'validation-new', params: { projectId } }">
             <Plus :size="16" aria-hidden="true" />新建部署验证
           </RouterLink>
-          <span v-else class="muted">当前角色可以查看工作台；创建验证需要交付/工程师权限。</span>
+          <span v-else class="muted small">只读角色：创建验证需交付/工程师权限</span>
           <div class="replay-control">
             <select v-model="replayTask" aria-label="选择历史任务复验" :disabled="!data.recent_tasks.length">
               <option value="">{{ data.recent_tasks.length ? '选择历史任务…' : '暂无可复验历史任务' }}</option>
@@ -135,85 +183,100 @@ onMounted(load)
             <button type="button" :disabled="!replayTask || !canStart" @click="replay">从历史任务复验</button>
           </div>
         </div>
-        <p class="muted small">首次使用：目标环境 → 软件交付 → 安装方式 → 确认方案。普通复验不超过 6 次主动作。</p>
       </section>
 
       <div class="wb-columns">
         <section v-for="column in columns" :key="column.key" class="surface wb-column" :aria-label="column.title">
           <header class="wb-column-head">
-            <div><h2>{{ column.title }} <span class="count">{{ column.items.length }}</span></h2><p class="muted small">{{ column.hint }}</p></div>
+            <h2>{{ column.title }} <span class="count">{{ column.items.length }}</span></h2>
+            <p class="muted small">{{ column.hint }}</p>
           </header>
           <div class="wb-column-body">
           <StatePanel v-if="!column.items.length" :title="column.key === 'needs_action' ? '当前没有待处理事项' : '暂无任务'" :detail="column.key === 'needs_action' ? '新建部署验证后，需要确认或修复的事项会出现在这里。' : ''" />
           <ul v-else class="wb-list">
-            <li v-for="item in column.items" :key="item.id" class="wb-item">
+            <li v-for="item in pagedItems(column)" :key="item.id" class="wb-item">
               <div class="wb-item-head">
-                <RouterLink class="wb-item-title" :to="taskRoute(item)">{{ item.title || '未命名任务' }} <code>#{{ item.id }}</code></RouterLink>
+                <RouterLink class="wb-item-title" :to="taskRoute(item)" :title="`${item.title || '未命名任务'} #${item.id}`">{{ item.title || '未命名任务' }} <code>#{{ item.id }}</code></RouterLink>
                 <StatusBadge :status="badge(item).status" :label="badge(item).label" />
               </div>
-              <p v-if="subline(item)" class="wb-item-meta">{{ subline(item) }}</p>
-              <p v-if="item.hint" class="wb-item-hint">{{ item.hint }}</p>
-              <p v-if="item.stage" class="wb-item-meta">
-                当前阶段：{{ stageLabels[item.stage_state] || item.stage_state }}<template v-if="item.active_job"> · {{ item.stage_progress }}%</template>
+              <p class="wb-item-meta" :title="[subline(item), formatTime(item.updated_at)].filter(Boolean).join(' · ')">
+                <span v-if="subline(item)" class="wb-meta-sub">{{ subline(item) }}</span>
+                <time class="wb-time" :datetime="item.updated_at">{{ shortTime(item.updated_at) }}</time>
               </p>
+              <p v-if="item.hint" class="wb-item-hint" :title="item.hint">{{ item.hint }}</p>
               <div v-if="item.active_job" class="wb-progress" role="progressbar" :aria-valuenow="item.stage_progress" aria-valuemin="0" aria-valuemax="100">
                 <span :style="{ width: item.stage_progress + '%' }"></span>
               </div>
-              <div class="wb-item-foot">
-                <time class="muted small" :datetime="item.updated_at">{{ formatTime(item.updated_at) }}</time>
-                <div class="wb-item-actions">
-                  <a v-if="item.app_url" class="button primary" :href="item.app_url" target="_blank" rel="noopener noreferrer">
-                    <ExternalLink :size="14" aria-hidden="true" />打开应用
-                  </a>
-                  <RouterLink class="button" :class="{ primary: !item.app_url }" :to="taskRoute(item)">{{ item.action?.label || '查看' }} <ArrowRight :size="14" aria-hidden="true" /></RouterLink>
-                </div>
+              <div class="wb-item-actions">
+                <a v-if="item.app_url" class="button primary" :href="item.app_url" target="_blank" rel="noopener noreferrer">
+                  <ExternalLink :size="13" aria-hidden="true" />打开应用
+                </a>
+                <RouterLink class="button" :class="{ primary: !item.app_url }" :to="taskRoute(item)">{{ item.action?.label || '查看' }} <ArrowRight :size="13" aria-hidden="true" /></RouterLink>
               </div>
             </li>
           </ul>
           </div>
+          <Pagination v-if="column.items.length" compact label="看板列分页" :total="column.items.length"
+            :page="columnPages[column.key] || 1" :page-size="columnSizes[column.key] || COLUMN_PAGE_SIZE"
+            :page-sizes="COLUMN_PAGE_SIZES"
+            @update:page="page => setColumnPage(column.key, page)"
+            @update:page-size="size => setColumnSize(column.key, size)" />
         </section>
       </div>
       <p class="page-footnote muted small">工作台更新时间 <time :datetime="data.generated_at">{{ formatTime(data.generated_at) }}</time></p>
+    </template>
     </template>
   </div>
 </template>
 
 <style scoped>
-.platform-card { padding: var(--space-4) var(--space-5); border-inline-start: 4px solid var(--pass); }
-.platform-card[data-ready="false"] { border-inline-start-color: var(--fail); }
-.platform-head { display: flex; justify-content: space-between; gap: var(--space-4); align-items: flex-start; flex-wrap: wrap; }
-.platform-head h2 { margin: 0 0 4px; font-size: 16px; }
-.platform-head p { margin: 0; }
-.platform-head .inline-error { display: inline-flex; gap: 6px; align-items: center; }
-.platform-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: var(--space-3); margin: var(--space-3) 0 var(--space-2); }
-.platform-metrics dt { color: var(--muted); font-size: 12px; }
-.platform-metrics dd { margin: 2px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
-.hero-card { margin-top: var(--space-4); padding: var(--space-5); display: grid; gap: var(--space-3); background: linear-gradient(120deg, var(--hero-bg), #1d3a63); color: var(--hero-text); border: 0; }
-.hero-card h2 { margin: 0 0 6px; font-size: 21px; color: var(--hero-text); }
-.hero-card .muted { color: var(--hero-muted); }
-.hero-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
-.replay-control { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-.replay-control select { min-width: 220px; max-width: 100%; background: #fff; color: var(--text); }
-.hero-card .button.primary { background: var(--hero-accent); color: #10233d; border-color: transparent; font-weight: 650; }
-.hero-card .button.primary:hover { background: #c4dcff; }
-.wb-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); margin-top: var(--space-4); align-items: start; }
-.wb-column { min-width: 0; overflow: hidden; }
-.wb-column-body { max-height: 680px; overflow-y: auto; overscroll-behavior: contain; }
-.wb-column-body > .state-panel { margin: var(--space-3); }
-.wb-column-head { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 1; }
-.wb-column-head h2 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
-.count { font-size: 12px; font-weight: 600; color: var(--brand-text); background: var(--brand-soft); border-radius: 999px; padding: 1px 8px; }
+.wb-page { display: flex; flex-direction: column; min-height: 0; }
+.wb-view-switch { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel-muted); }
+.wb-view-switch button { min-height: 28px; padding: 2px 10px; border-color: transparent; background: transparent; box-shadow: none; font-size: 12px; color: var(--muted); }
+.wb-view-switch button.active { background: var(--panel); color: var(--brand-text); border-color: var(--line); font-weight: 650; }
+.wb-page :deep(.page-header) { margin-bottom: 10px; }
+.wb-page :deep(.page-header h1) { font-size: 22px; }
+.wb-page :deep(.page-header p) { margin-top: 2px; }
+.wb-command { margin-bottom: var(--space-3); padding: 9px 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; border-inline-start: 4px solid var(--pass); flex: none; }
+.wb-command[data-ready="false"] { border-inline-start-color: var(--fail); }
+.wb-command-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; }
+.wb-metrics { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; margin: 0; }
+.wb-metrics > div { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.wb-metrics dt { color: var(--muted); font-size: 12px; }
+.wb-metrics dd { margin: 0; font-weight: 650; font-size: 13px; font-variant-numeric: tabular-nums; }
+.wb-missing { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; }
+.wb-command-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wb-command-actions .button, .wb-command-actions button { min-height: 32px; padding-block: 4px; }
+.replay-control { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.replay-control select { width: 230px; max-width: 100%; min-height: 32px; padding-block: 4px; }
+.wb-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); align-items: stretch; flex: 1 1 auto; min-height: 0; }
+.wb-column { min-width: 0; margin-bottom: 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.wb-column-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #b9c6d8 transparent; }
+.wb-column-body::-webkit-scrollbar { width: 8px; }
+.wb-column-body::-webkit-scrollbar-thumb { background: #c3cfdf; border-radius: 999px; }
+.wb-column-body::-webkit-scrollbar-track { background: transparent; }
+.wb-column-body > .state-panel { margin: var(--space-2); }
+.wb-column-head { flex: none; display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel-muted); border-radius: var(--r) var(--r) 0 0; }
+.wb-column-head h2 { margin: 0; font-size: 14px; display: flex; align-items: center; gap: 6px; }
+.wb-column-head p { margin: 0; }
+.count { font-size: 12px; font-weight: 600; color: var(--brand-text); background: var(--brand-soft); border-radius: 999px; padding: 1px 8px; font-variant-numeric: tabular-nums; }
 .wb-list { list-style: none; margin: 0; padding: 0; }
-.wb-item { padding: var(--space-3) var(--space-4); display: grid; gap: 6px; }
+.wb-item { padding: 10px 12px; display: grid; gap: 5px; }
 .wb-item + .wb-item { border-top: 1px solid var(--line); }
-.wb-item-head { display: flex; gap: 8px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; }
-.wb-item-title { font-weight: 650; text-decoration: none; overflow-wrap: anywhere; }
-.wb-item-meta { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.wb-item-hint { margin: 0; color: var(--warn); font-size: 12px; overflow-wrap: anywhere; }
-.wb-progress { height: 6px; background: var(--panel-muted); border-radius: 999px; overflow: hidden; border: 1px solid var(--line); }
+.wb-item:hover { background: var(--panel-muted); }
+.wb-item-head { display: flex; gap: 8px; justify-content: space-between; align-items: center; min-width: 0; }
+.wb-item-head .status-badge { flex: none; }
+.wb-item-title { flex: 1 1 auto; min-width: 0; font-weight: 650; font-size: 13px; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb-item-meta { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
+.wb-meta-sub { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-time { flex: none; color: var(--muted); margin-inline-start: auto; }
+.wb-item-hint { margin: 0; color: var(--warn); font-size: 12px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb-progress { height: 4px; background: var(--panel-muted); border-radius: 999px; overflow: hidden; border: 1px solid var(--line); }
 .wb-progress span { display: block; height: 100%; background: var(--brand); }
-.wb-item-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px 12px; flex-wrap: wrap; padding-top: 4px; }
-.wb-item-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wb-item-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 3px; }
+.wb-item-actions .button { min-height: 28px; padding: 3px 10px; font-size: 12px; gap: 5px; }
 .small { font-size: 12px; }
+.wb-page.is-board, .wb-page.is-tasks { flex: 1 1 0; min-height: 0; overflow: hidden; }
+.wb-page.is-board .page-footnote { flex: none; margin-top: 8px; }
 @media (max-width: 1100px) { .wb-columns { grid-template-columns: 1fr; } }
 </style>
