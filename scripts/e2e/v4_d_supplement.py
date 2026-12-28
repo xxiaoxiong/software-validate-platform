@@ -612,7 +612,7 @@ def run_D17(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], d
         vt = vclient.request("POST", f"{ebase}/session-ticket", json_body={}, expected=(200,)).json()
         viewer_share_denied = vclient.request("POST", f"{ebase}/shares", json_body={"ttl_seconds": 120}, expected=(403,)).status_code == 403
         # 跨项目非成员 404：新建平台外部账号只加入另一个新项目
-        other_proj = api.post("/projects", {"key": f"d17-other-{uuid.uuid4().hex[:8]}", "name": "D17外部项目"}, expected=(200, 201)).json()
+        other_proj = api.post("/projects", {"key": f"d17-other-{uuid.uuid4().hex[:8]}", "name": "D17外部项目"}, expected=(200, 201))
         outsider_name = f"d17-out-{uuid.uuid4().hex[:6]}"
         outsider_pw = "D17Pass-" + uuid.uuid4().hex[:12]
         u_out = api.request("POST", "/users", json_body={
@@ -752,7 +752,7 @@ def _redeem_local(api: V4Client, launch_url: str) -> tuple[str, int]:
 # ---------------------------------------------------------------- D20 两项目隔离 + 拒绝审计 + 并存/并发声明
 def run_D20(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], dict]:
     bs, creds, api, pid = ctx
-    other_proj = api.post("/projects", {"key": f"d20-iso-{uuid.uuid4().hex[:8]}", "name": "D20隔离项目"}, expected=(200, 201)).json()
+    other_proj = api.post("/projects", {"key": f"d20-iso-{uuid.uuid4().hex[:8]}", "name": "D20隔离项目"}, expected=(200, 201))
     pname = f"d20-u-{uuid.uuid4().hex[:6]}"
     pw = "D20Pass-" + uuid.uuid4().hex[:12]
     u = api.request("POST", "/users", json_body={"username": pname, "display_name": pname, "password": pw, "role": "engineer"}, expected=(200, 201)).json()
@@ -802,9 +802,57 @@ def run_D20(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], d
     tpl_id = bs["template_ids"]["ubuntu-22.04-kvm-2c4g"]
     snap_id = bs["snapshot_ids"]["jammy_plain"]["id"]
 
-    def make_task(proj_id: int, tag: str, marker: str, bundle_id: int, template_id: int) -> dict:
+    # 快照与环境模板均为项目级资源：在项目 B 内通过公开 API 导入同一 jammy 画像（改 report_id 去重）并创建同规格模板
+    jammy_file = ROOT / "artifacts/v3/customer-jammy.json"
+    rep_json = json.loads(jammy_file.read_text(encoding="utf-8"))
+    rep_json["report_id"] = f"d20-b-{uuid.uuid4().hex[:12]}"
+    imp_r = api.client.post(
+        f"{api.base_api}/projects/{other_pid}/environment-reports/import",
+        headers=api.headers,
+        files={"file": ("customer-jammy-d20b.json", json.dumps(rep_json).encode("utf-8"), "application/json")},
+        data={"host_alias": f"d20-b-host-{tag_hex}"},
+        timeout=60,
+    )
+    assert imp_r.status_code in (200, 201), f"项目 B 快照导入失败: {imp_r.status_code} {imp_r.text[:500]}"
+    snap_b_id = imp_r.json()["id"]
+
+    tpl_rows = _items(api.get(f"/projects/{pid}/sandbox-templates"))
+    ref_tpl = next((x for x in tpl_rows if x.get("id") == tpl_id), tpl_rows[0])
+    # OSImage 也是项目级资源：在项目 B 登记同一 jammy 镜像文件并跑真实 /probe（启动+SSH+collector 验证）标记 verified 后使用
+    imgs_a = _items(api.get(f"/projects/{pid}/os-images"))
+    ref_img = next((i for i in imgs_a if i.get("id") == bs["image_ids"]["22.04"]), next(i for i in imgs_a if i.get("os_version") == "22.04" or i.get("path") == "jammy-server-cloudimg-amd64.img"))
+    img_b = api.post(f"/projects/{other_pid}/os-images", {
+        "name": f"d20-b-jammy-{tag_hex}", "arch": ref_img.get("arch") or "x86_64", "os_version": "22.04",
+        "source": ref_img.get("source") or "Ubuntu Cloud Images 官方离线镜像（本地既有）",
+        "license": ref_img.get("license") or "Ubuntu Cloud Image Canonical",
+        "path": ref_img.get("path") or "jammy-server-cloudimg-amd64.img", "format": ref_img.get("format") or "qcow2",
+        "sha256": ref_img["sha256"], "backend": "kvm",
+    }, expected=(201, 200))
+    img_b_id = img_b["id"]
+    probe_r = api.post(f"/projects/{other_pid}/os-images/{img_b_id}/probe", {"node_id": bs["node_id"]}, expected=(202,))
+    probe_jid = probe_r["job_id"]
+    deadline_p = time.time() + 360
+    pj = {}
+    while time.time() < deadline_p:
+        pj = api.get(f"/jobs/{probe_jid}")
+        if pj.get("status") in ("SUCCEEDED", "FAILED", "TIMED_OUT", "CANCELLED"):
+            break
+        time.sleep(3)
+    assert pj.get("status") == "SUCCEEDED", f"项目 B 镜像 probe 实测失败: {pj.get('status')} {pj.get('error')}"
+    imgs_b_after = _items(api.get(f"/projects/{other_pid}/os-images"))
+    assert next(i for i in imgs_b_after if i["id"] == img_b_id).get("verified") is True, "项目 B 镜像 probe 后 verified 非 True"
+
+    tpl_b = api.post(f"/projects/{other_pid}/sandbox-templates", {
+        "name": f"d20-b-2c4g-{tag_hex}", "os_image_id": img_b_id, "backend": "kvm",
+        "vcpu": ref_tpl.get("vcpu") or 2, "memory_mb": ref_tpl.get("memory_mb") or 4096, "disk_gb": ref_tpl.get("disk_gb") or 40,
+        "cpu_model": ref_tpl.get("cpu_model") or "", "cpu_features": ref_tpl.get("cpu_features") or {"arch": "x86_64"},
+        "network": ref_tpl.get("network") or {"mode": "isolated"},
+    }, expected=(200, 201))
+    tpl_b_id = tpl_b["id"]
+
+    def make_task(proj_id: int, tag: str, marker: str, bundle_id: int, template_id: int, snap_id_val: int) -> dict:
         draft = {
-            "snapshot_id": snap_id, "bundle_id": bundle_id, "deploy_mode": "commands",
+            "snapshot_id": snap_id_val, "bundle_id": bundle_id, "deploy_mode": "commands",
             "template_id": template_id, "node_id": bs["node_id"], "non_web": True, "endpoint_policy": "none",
             "commands": [{"name": f"写入并驻留标记-{tag}", "command": f"echo {marker} > /tmp/d20_owner.txt && sleep 20 && cat /tmp/d20_owner.txt", "timeout_seconds": 90, "required": True}],
             "checks": [{"name": f"核验本项目标记未被串改-{tag}", "type": "log", "command": f'test "$(cat /tmp/d20_owner.txt)" = "{marker}"', "required": True}],
@@ -813,18 +861,19 @@ def run_D20(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], d
         t = api.post(f"/projects/{proj_id}/validation-tasks", {
             "title": f"D20双项目并行-{tag}-{tag_hex}", "request_key": new_key(f"d20{tag}"), "mode": "standard", "draft": draft,
         })
-        api.post(f"/projects/{proj_id}/validation-tasks/{t['id']}/preflight", {"draft_revision": t["draft_revision"]}, timeout=180)
+        pf = api.post(f"/projects/{proj_id}/validation-tasks/{t['id']}/preflight", {"draft_revision": t["draft_revision"]}, timeout=180)
+        assert pf.get("ready") is True, f"任务 {tag} 预检未就绪: {[b.get('code') for b in (pf.get('blockers') or [])]}"
         return t
 
-    ta = make_task(pid, "A", marker_a, bundle_a["id"], tpl_id)
-    tb = make_task(other_pid, "B", marker_b, bundle_b["id"], tpl_id)
+    ta = make_task(pid, "A", marker_a, bundle_a["id"], tpl_id, snap_id)
+    tb = make_task(other_pid, "B", marker_b, bundle_b["id"], tpl_b_id, snap_b_id)
 
     # 资源不足临时模板（1800 GB 磁盘远超节点 200 GB 上限）放在项目 B
     tpl_big = api.post(f"/projects/{other_pid}/sandbox-templates", {
-        "name": f"d20-oversize-{tag_hex}", "os_image_id": bs["image_ids"]["22.04"],
+        "name": f"d20-oversize-{tag_hex}", "os_image_id": img_b_id,
         "backend": "kvm", "vcpu": 2, "memory_mb": 4096, "disk_gb": 1800,
         "cpu_features": {"arch": "x86_64"}, "network": {"mode": "isolated"}, "tags": ["d20-cap-test-only"],
-    }, expected=(200, 201, 202)).json()
+    }, expected=(200, 201, 202))
 
     term_aggs = {"WAITING_ACCEPTANCE", "SIGNED", "COMPLETED", "FAILED", "CANCELLED", "BLOCKED", "NEEDS_MANUAL_RECOVERY", "NEEDS_REVIEW"}
     max_nonterm_attempts = 0
@@ -870,7 +919,7 @@ def run_D20(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], d
 
         # 在 A/B 启动后立即验证项目 B 资源不足预检被阻断
         tc_draft = {
-            "snapshot_id": snap_id, "bundle_id": bundle_b["id"], "deploy_mode": "commands",
+            "snapshot_id": snap_b_id, "bundle_id": bundle_b["id"], "deploy_mode": "commands",
             "template_id": tpl_big["id"], "node_id": bs["node_id"], "non_web": True, "endpoint_policy": "none",
             "commands": [{"name": "noop", "command": "echo cap-c", "timeout_seconds": 30, "required": True}],
             "entrypoints": [], "ttl_hours": 1,
@@ -1263,7 +1312,7 @@ def run_D32(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], d
     terminal_no_keystrokes = all(not (set(d.keys()) & forbidden_term_keys) for d in term_details) if term_details else False
 
     # 4) 失败事务回滚留拒绝/失败审计：跨项目导出（export.py 显式 session.rollback 后写独立拒绝审计）
-    other_proj = api.post("/projects", {"key": f"d32-x-{uuid.uuid4().hex[:6]}", "name": "D32跨项目"}, expected=(200, 201)).json()
+    other_proj = api.post("/projects", {"key": f"d32-x-{uuid.uuid4().hex[:6]}", "name": "D32跨项目"}, expected=(200, 201))
     uname2 = f"d32-xu-{uuid.uuid4().hex[:6]}"
     upw2 = "D32Pass-" + uuid.uuid4().hex[:10]
     u2 = api.request("POST", "/users", json_body={"username": uname2, "display_name": uname2, "password": upw2, "role": "engineer"}, expected=(200, 201)).json()

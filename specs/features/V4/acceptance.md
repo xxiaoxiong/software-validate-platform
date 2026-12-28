@@ -1,51 +1,51 @@
 # V4 D01–D45 验收场景追踪
 
-> 状态由 `scripts/ci/update_v4_status.py` 根据实际测试证据更新。`STALE` 表示证据所绑定代码/fixture 哈希或文件哈希已变化。历史 V3 PASS 不计入本表。
+> 最近更新（UTC）：2026-12-28T14:31:47.661589+00:00。由 `scripts/ci/update_v4_status.py` 生成。`STALE` 表示证据文件哈希变化。
 
-| ID | 状态 | 模式 | 场景 | 可接受结果 | 证据 | 失败/阻断/说明 |
+| ID | 状态 | 模式 | 场景 | 证据 | 实测 commit | 失败/阻断/说明 |
 |---|---|---|---|---|---|---|
-| D01 | NOT_RUN |  | 首次用户完成环境导入→部署→访问→报告 | 不查代码/不操作后台对象；默认单主路径完成；有结果和步骤录像/时间记录 | — | — |
-| D02 | NOT_RUN |  | 复用同一软件更换客户环境 | 复用冻结文件/部署方式，重新预检差异，独立 attempt，历史不变 | — | — |
-| D03 | NOT_RUN |  | 错误恢复 | 界面指出失败在哪层、具体下一步，用户不靠 SQL 修状态；3 位真实用户进行实操 | — | — |
-| D04 | NOT_RUN |  | 真实离线 Docker Compose，多个镜像含 5GiB 级真实层/解包与独立数据（而非只有大填充文件） | 无网络下载，导入、执行、健康、实际浏览器登录与 CRUD、刷新、注销；报告约束正确 | — | — |
-| D05 | NOT_RUN |  | 原生部署 5GiB 级，100+ 相对路径文件/配置/依赖/scripts | 路径/权限/符号链接安全、自动脚本、真实服务检查/业务读写；不漏文件 | — | — |
-| D06 | NOT_RUN |  | 粘贴多行命令和复杂 shell 变量、工作目录 | 审阅、脱敏、Guest 内执行、退出码/日志、可复用，失败命令停止及定位 | — | — |
-| D07 | NOT_RUN |  | 手工安装→检查→保存为配方→干净 Guest 重放 | 手工仅诊断，正式重放可复现后签验，不能誤把终端探索当正式通过 | — | — |
-| D08 | NOT_RUN |  | 1/5/10 GiB 包、支持上限边界（按配置和文档） | Hash 正确、进度顺滑、无整包内存缓冲；取消/失败清理、磁盘峰值测量；非支持大小明确拒绝 | — | — |
-| D09 | NOT_RUN |  | 上传 30%/90% 断网、刷新、API/worker 重启、重复分片 | 续传缺失分片、不重复文件、finalize 幂等；数据或 hash 不符拒绝 | — | — |
-| D10 | NOT_RUN |  | Host/Guest 磁盘不足、解压膨胀、镜像层共享 | 阻断清晰、不中断其他任务、可释放空间恢复；实测容量 vs 估算 | — | — |
-| D11 | NOT_RUN |  | 客户 OS/架构/glibc/ISA/内核差异、未知依赖 | 阻断/条件/未验证证据准确；不因隐藏 CPU flag 或容器 OS 一致宣布硬件等价 | — | — |
-| D12 | NOT_RUN |  | 双击确认、并发恢复、多 key、重复 job、worker kill | 仅一个有效尝试/活动任务，无重复副作用，状态可恢复或明确人工确认 | — | — |
-| D13 | NOT_RUN |  | 计划生成/镜像启动/传输/部署/检查任意失败、超时、取消 | 精确阶段错误；重试不重复已完成不可重入步骤；清理可验证 | — | — |
-| D14 | NOT_RUN |  | 应用仅监听 127.0.0.1、端口错误、HTTP 500、404、301、健康失败、无 Web | 状态正确；无 URL 或未探测不报可访问；配置允许的健康条件有证据 | — | — |
-| D15 | NOT_RUN |  | 真实独立 origin，登录/写入/刷新/注销、静态资源、REST | 不依赖路径重写假成功，平台凭据不被代理发送到应用 | — | — |
-| D16 | NOT_RUN |  | 多端口/多 origin，CORS、Cookie、WS/SSE、HTTPS | 按支持矩阵测试；不支持则明确显示，不能声称全支持 | — | — |
-| D17 | NOT_RUN |  | 固定链接多次打开、两种角色、跨项目、显式分享、过期撤销 | 稳定地址及不同用户授权符合 ADR；旧 token/取消授权按策略失效；长连接策略有证据 | — | — |
-| D18 | NOT_RUN |  | 控制面/后端/网络掉线、用户离开详情页/切换任务 | 后端继续可持续任务、不串状态、更新时刻和重连提示，重开页面恢复 | — | — |
-| D19 | NOT_RUN |  | 自动检查失败→修复→只复检；签验后复检变更 | UI/阶段/报告一致，未签状态不能 PASS；历史报告及证据不可变，当前代次明确 | — | — |
-| D20 | NOT_RUN |  | 两个项目与多个 Guest、并行排队及资源不足 | 隔离/租约/队列无争用；区分 Guest 并存、部署并发，按实际声明 | — | — |
-| D21 | NOT_RUN |  | 1280/1440/1920、125% 缩放、键盘操作 | 真实截图，标题、按钮、详细错误、日志和表格可见且可操作，不全页横向滚动 | — | — |
-| D22 | NOT_RUN |  | 真公司软件 Docker + 原生离线包（由用户提供）、真实客户环境画像 | 实际安装与原始业务操作，真实企业差异和未验证项记录；未获包即 BLOCKED | — | — |
-| D23 | NOT_RUN |  | 国产 Linux 客户镜像/物理 ARM（企业目标支持范围内） | 硬件与 OS 真证据、非同机 WSL 模拟；未有资源明确 BLOCKED | — | — |
-| D24 | NOT_RUN |  | 新建干净环境、从旧 release 升级、数据迁移、离线启动、回滚 | 版本一致、数据保留、备份复原成功，初始化不依赖隐蔽外网 | — | — |
-| D25 | NOT_RUN |  | 历史任务/报告/角色/读取权限回归 | V3 正式能力不退化；报告、下载权限和秘密保护通过 | — | — |
-| D26 | NOT_RUN |  | 真实 AI 应用的外部模型 API/局域网访问（企业实际软件需要时） | 父环境与 Guest 网络/认证/CA/超时/故障提示，用户可配置且脱敏；Mock LLM 仅证明接口而非推理 | — | — |
-| D27 | NOT_RUN |  | 证据门禁自检 | 改 commit/删除证据/改 fixture，测试状态自动变 STALE/FAIL；无实测标 BLOCKED | — | — |
-| D28 | NOT_RUN |  | 代码清理前后完整行为回归 | inventory 每个已删项均有证据、替代路径与测试；旧/新版本运行、权限、迁移、真实主流程无功能退化；业务数据及原始证据零误删除 | — | — |
-| D29 | NOT_RUN |  | 历史 Wizard/attempt/SandboxDetail/Deployments 深链及旧 API/书签 | 仍有效的功能迁入唯一业务实现；旧链接安全导航，状态/角色/ID 不丢；不可迁移清楚声明兼容期 | — | — |
-| D30 | NOT_RUN |  | 脚本/文档/依赖治理 | current README 与 specs、CI、Linux/Windows/offline 发布命令全部实际可运行，旧版本证据可索引；去重不破坏打包或测试，必要实验仍可重放 | — | — |
-| D31 | NOT_RUN |  | 持续死代码与依赖门禁 | 注入已知未使用符号、无引用依赖、失效文档链接/模块环；CI 报告或失败；动态路由、装饰器、迁移、Go tags 不被误删；豁免可到期 | — | — |
-| D32 | NOT_RUN |  | 用户成功/失败/拒绝、安全与业务审计 | 确认成功事务、登录失败、角色变更、拒绝、手工终端生命周期、导出及下载均有实际记录；失败事务回滚仍留失败审计，无假成功 | — | — |
-| D33 | NOT_RUN |  | 真实 KVM 大包 Docker / 原生 / 手工回放的全链路 | 从 request→task→attempt→job/worker→host-agent→guest→deploy/check→endpoint→acceptance/report，可用可信 ID 查询；重试/新尝试可区分，事件与业务状态一致 | — | — |
-| D34 | NOT_RUN |  | 多维联合过滤、UTC 自定义范围、等时戳、关键词、统计 | 用预期 fixture 核对 [from,to)、task/attempt、user、level、outcome、source、error_code；cursor 无重复/漏项；聚合分母一致 | — | — |
-| D35 | NOT_RUN |  | 任务导出：一个 task 两次 attempt、活动任务持续写入 | 默认导出 task 范围并能指定 attempt，因果链包含版本/阶段/必要日志和结果；冻结高水位，不混入无关任务/项目，未来事件未纳入明确展示 | — | — |
-| D36 | NOT_RUN |  | 时间段导出、项目与管理员系统范围 | 准确过滤约定范围，日志类别/级别/来源和覆盖正确；不同角色看到各自合法范围，时间导出不自动包含其他项目 | — | — |
-| D37 | NOT_RUN |  | 导出 ZIP/CSV/JSONL + manifest | 离线验证每文件 SHA-256、计数、schema、范围、高水位；证据过期/轮转/源掉线/截断显示缺失；导出包本身及 CSV 安全，无宿主目录/整个制品 | — | — |
-| D38 | NOT_RUN |  | 脱敏 canary、安全导出、日志注入 | 随机测试密钥/Token/Cookie/URL token/多行私钥/数据库 URI/ANSI/CRLF/CSV 公式在 API、DB 安全日志、SSE、终端元数据、文件、ZIP、UI 无可见秘密；必要错误及关联不误删 | — | — |
-| D39 | NOT_RUN |  | 角色变更、跨项目越权、缓存、猜 ID、系统范围 | list/detail/summary/live/export/get/download 不泄露；导出生成后角色撤销和项目移除按策略失效；审计拒绝记录，无跨用户数据串链 | — | — |
-| D40 | NOT_RUN |  | DB 不可用、进程 kill、节点断连、spool 重放、重复 event、磁盘满 | 成功审计不与业务事务分裂；关键事件有持久化/明确阻断规则，一般日志缺失有告警；worker 恢复不重复副作用；断线/恢复/重试有覆盖信息 | — | — |
-| D41 | NOT_RUN |  | 100k 与 1m 事件基准、大量实时输出、并行导出 | 测量查询/导出 P95、内存/CPU/DB/磁盘与部署影响；游标正确，有界输出/压缩，取消能清理，配额/预警不让导出阻塞主流程 | — | — |
-| D42 | NOT_RUN |  | 日志轮转、历史项目/对象删除、保留期限、签验证据、过期导出 | 历史 scope 保持，实际保留日志可查；被保护的证据不被 GC；普通操作不能改审计，受控保留清理有记录，过期下载被拒，备份恢复可核验 | — | — |
-| D43 | NOT_RUN |  | 真实用户诊断/AI 可读性验收 | 至少 3 位工程师能从失败卡进入诊断，筛选/看上下文/导出/验证 ZIP；在注入错误样本中技术人员/获准 AI 能根据证据定位失败层级和错误原因，不靠源码或猜测；盲未知结果标 UNKNOWN | — | — |
-| D44 | NOT_RUN |  | 终端、网关与 Host Agent 边界 | 记录正常/异常关闭的元数据，不默认记录键盘/密码/完整会话，Agent 不开放任意宿主日志/文件接口；网关摘要无凭据，原有应用访问业务回归 | — | — |
-| D45 | NOT_RUN |  | 从 V3 数据库升级、现有 audit API 与任务日志兼容 + 轻量离线复装 | 历史审计可查，缺失关联显示 legacy、无伪造；导出/故障检测不需外网或新增大日志集群；新旧迁移、重启、回滚、备份恢复与真实业务路径通过 | — | — |
+| D01 | PASS | REAL_KVM | 首次用户完成环境导入→部署→访问→报告 | artifacts/v4/e2e/docker/manifest.json · `08296d2ae6e9` | `ee4d1c540420` | 真 KVM 默认单主路径完成导入→部署→访问→报告，含步骤耗时与浏览器截图；L2 new_flow 三步流亦通过 |
+| D02 | PASS | REAL_ARTIFACT | 复用同一软件更换客户环境 | artifacts/v4/d-evidence/D02/manifest.json · `1944fd99f4da` | `ee4d1c540420` | 复用同一冻结 bundle/deploy_mode/命令更换客户快照 A→B，重新预检差异、独立 attempt、attempt1 历史绑定不变（真栈实测） |
+| D03 | BLOCKED | L2_BROWSER_SIMULATED | 错误恢复 | artifacts/v4/l2-evidence/l2_workspace_stale_and_diagnostics/manifest.json · `673495796772` | — | 部分完成并附证据：失败卡已给出失败层级与下一步操作入口（见 L2 工作台/诊断证据）。但任务书要求『3 位真实用户进行实操』且不依赖 SQL 修状态，AGENTS.md 规定真人验收只能由真实人完成；当前环境无 3 位非研发用户可用，AI 自评或脚本点击不得冒充真人 PASS。补测前提：邀请 3 位非研发用户在真实 V4 环境按界面失败卡独立完成错误恢复并记录过程。 |
+| D04 | PASS | REAL_KVM | 真实离线 Docker Compose，多个镜像含 5GiB 级真实层/解包与独立数据（而非只有大填充文件） | artifacts/v4/e2e/docker5g/manifest.json · `29fd2bfcda1b` | `ee4d1c540420` | 真 KVM 离线 Compose 多镜像含 5GiB 级真实层/解包与独立数据，真浏览器登录/CRUD/刷新持久化/注销与报告约束实测 |
+| D05 | PASS | REAL_KVM | 原生部署 5GiB 级，100+ 相对路径文件/配置/依赖/scripts | artifacts/v4/e2e/native5g/manifest.json · `f99426c4ef62` | `ee4d1c540420` | 真 KVM 原生 5GiB 级 120+ 相对路径文件部署、权限/符号链接安全、脚本执行、服务/端口/HTTP/文件完整性检查与浏览器读写数据集 SHA-256 实测 |
+| D06 | PASS | REAL_KVM | 粘贴多行命令和复杂 shell 变量、工作目录 | artifacts/v4/e2e/command_multiline/manifest.json · `98c8e1a1e701`<br>artifacts/v4/d-evidence/D13/manifest.json · `c956523c5f6b` | `ee4d1c540420` | 多行 shell 变量/heredoc 与退出码在 Guest 内真实执行成功，canary 脱敏；第二命令 exit 7 失败后第三命令不执行且失败定位精确 |
+| D07 | PASS | REAL_KVM | 手工安装→检查→保存为配方→干净 Guest 重放 | artifacts/v4/e2e/manual/manifest.json · `98495ae87320` | `ee4d1c540420` | 真 KVM 手工终端安装探索→检查→保存为配方→干净 Guest 正式重放通过后才可签验，诊断探索不直接算正式通过 |
+| D08 | PASS | REAL_ARTIFACT | 1/5/10 GiB 包、支持上限边界（按配置和文档） | artifacts/v4/e2e/large_stream/manifest.json · `4a1006bc41ec`<br>artifacts/v4/e2e/upload_resume/manifest.json · `cd44c85870af` | `ee4d1c540420` | 真实随机字节 1/5/10 GiB 流式分片上传 SHA-256 全对、后端 RSS 峰值增量<512MiB 无整包缓冲、吞吐与磁盘差值实测；20GiB+1 字节声明 413 FILE_TOO_LARGE；取消会话清理由 upload_resume 验证 |
+| D09 | PASS | REAL_ARTIFACT | 上传 30%/90% 断网、刷新、API/worker 重启、重复分片 | artifacts/v4/d-evidence/D09/manifest.json · `78d45a79b2f2`<br>artifacts/v4/e2e/upload_resume/manifest.json · `cd44c85870af` | `ee4d1c540420` | 真栈 30% 传输重启 backend 后续传仅补缺失分片、90% 重连续传、重复分片幂等/冲突分片 409/hash 不符 422、并发 complete 单 finalize Job、取消后禁止写入 |
+| D10 | PASS | REAL_ARTIFACT | Host/Guest 磁盘不足、解压膨胀、镜像层共享 | artifacts/v4/d-evidence/D10/manifest.json · `e61396790e93` | `ee4d1c540420` | 300MiB 高压缩零字节炸弹经真实异步 finalize 判 FAILED 且不产 READY 制品；超节点容量模板预检阻断不影响其他任务（capacity_blocker 证据已内嵌哈希）；归档安全/容量 L1 全过 |
+| D11 | PASS | REAL_ARTIFACT | 客户 OS/架构/glibc/ISA/内核差异、未知依赖 | artifacts/v4/d-evidence/D11/manifest.json · `59bde8eb161f` | `ee4d1c540420` | 客户 OS/架构/glibc/ISA/内核差异与未知依赖 L1+真栈判定矩阵：阻断/条件/未验证证据准确，隐藏 CPU flag 或容器 OS 一致不判硬件等价 |
+| D12 | PASS | REAL_KVM | 双击确认、并发恢复、多 key、重复 job、worker kill | artifacts/v4/d-evidence/D12/manifest.json · `7f0702f53012`<br>artifacts/v4/e2e/worker_restart/manifest.json · `c382ec21d3d2` | `ee4d1c540420` | 同 request_key 6 并发仅 1 attempt/1 job，活动期不同 key 6 并发全 409 ATTEMPT_RUNNING，取消到 CANCELLED；worker kill 恢复不重复副作用由 worker_restart 真机佐证 |
+| D13 | PASS | REAL_KVM | 计划生成/镜像启动/传输/部署/检查任意失败、超时、取消 | artifacts/v4/d-evidence/D13/manifest.json · `c956523c5f6b`<br>artifacts/v4/e2e/command_multiline/manifest.json · `98c8e1a1e701` | `ee4d1c540420` | 真机部署步骤 1 成功/步骤 2 exit 7 FAILED/后续步骤不执行且日志落盘，精确阶段状态；超时/取消/阶段迁移 L1 测试通过 |
+| D14 | PASS | REAL_KVM | 应用仅监听 127.0.0.1、端口错误、HTTP 500、404、301、健康失败、无 Web | artifacts/v4/e2e/probe_matrix/manifest.json · `fe3c601da523`<br>artifacts/v4/e2e/nonweb/manifest.json · `aa5356864c84` | `ee4d1c540420` | 真机 6 入口矩阵：200 可达，301/404/500 不标可达，未监听与仅回环监听正确分类且不可达；非 Web 不承诺可访问 URL 且 can_access=False |
+| D15 | PASS | REAL_KVM | 真实独立 origin，登录/写入/刷新/注销、静态资源、REST | artifacts/v4/e2e/proxy_boundary/manifest.json · `e7db1f0da4de`<br>artifacts/v4/e2e/docker/manifest.json · `08296d2ae6e9` | `ee4d1c540420` | 真独立 origin 登录/写入/刷新/注销、静态与 REST 代理、平台 JWT 与 vvp_app_session Cookie 不转发给 Guest（proxy_boundary+docker 真机验证） |
+| D16 | PASS | REAL_KVM | 多端口/多 origin，CORS、Cookie、WS/SSE、HTTPS | artifacts/v4/d-evidence/D16/manifest.json · `c07b2196312d`<br>artifacts/v4/e2e/proxy_boundary/manifest.json · `e7db1f0da4de` | `ee4d1c540420` | 多端口多独立 origin、CORS 矩阵、Cookie 隔离、WS/SSE 与 HTTPS 证书链按支持矩阵实测，不支持能力明确提示不虚报 |
+| D17 | PASS | REAL_KVM | 固定链接多次打开、两种角色、跨项目、显式分享、过期撤销 | artifacts/v4/d-evidence/D17/manifest.json · `d9bd08273181`<br>artifacts/v4/e2e/recovery/manifest.json · `2c2c76e5a29d` | `ee4d1c540420` | 固定 origin URL 多次签发不变、viewer/delivery 两角色权限、跨项目 404、60s 真实 TTL 分享过期后票据与 Cookie 失效而本人会话独立、撤销会话生效、终端 REST/WS 关闭审计 |
+| D18 | PASS | MIXED | 控制面/后端/网络掉线、用户离开详情页/切换任务 | artifacts/v4/e2e/recovery/manifest.json · `2c2c76e5a29d`<br>artifacts/v4/l2-evidence/l2_workspace_stale_and_diagnostics/manifest.json · `673495796772` | `ee4d1c540420` | 真机沙箱停止/重启与撤销恢复后重开页面恢复 + L2 工作台断线 stale/重连提示/切换任务不串状态与新鲜度时间显示 |
+| D19 | PASS | REAL_KVM | 自动检查失败→修复→只复检；签验后复检变更 | artifacts/v4/e2e/docker/manifest.json · `08296d2ae6e9` | `ee4d1c540420` | 真机自动检查与签验分离；复检后当前签验转 NEEDS_REVIEW 且新代次未跑完拒绝签验，复检完成后生成新代次报告，历史 gen1 报告 content_sha256 不变 |
+| D20 | PASS | REAL_KVM | 两个项目与多个 Guest、并行排队及资源不足 | artifacts/v4/d-evidence/D20/manifest.json · `94ea57fa187e` | `ee4d1c540420` | 两个不同项目真 KVM 并发任务各自独立沙箱与标记隔离核验通过；超容量资源不足任务预检阻断不影响在途任务；跨项目 6 接口全 404+no-store+DENIED 审计；实测采样区分队列尝试并行/Guest 并存/部署 Job 并发 |
+| D21 | PASS | MIXED | 1280/1440/1920、125% 缩放、键盘操作 | artifacts/v4/l2-evidence/l2_views_and_a11y/manifest.json · `e1f890bc1aed`<br>artifacts/v4/e2e/views/manifest.json · `3da0552034d8` | `ee4d1c540420` | L2 在 1920/1536(dpr1.25)/1440/1280 视口核验横向溢出≤2px 与键盘 Tab 焦点轮廓可见（16+ 截图），真栈 views 14+ 截图无 JS 异常佐证 |
+| D22 | BLOCKED | — | 真公司软件 Docker + 原生离线包（由用户提供）、真实客户环境画像 | — | — | 外部真实资源缺失：公司真实软件 Docker 离线包、原生离线授权包与真实客户环境画像均未提供（本轮 native5g/docker5g 为合成大容量包，绝不冒充公司真实授权包）。补测前提：用户/企业提供真实公司离线安装包、有效授权文件/许可证与脱敏客户画像后，在隔离 Guest 中实测原始业务操作与未验证项记录。 |
+| D23 | BLOCKED | — | 国产 Linux 客户镜像/物理 ARM（企业目标支持范围内） | — | — | 外部硬件与 OS 资源缺失：当前 V4 执行节点 vvp-lab-v4 为 WSL2 x86_64 KVM（arch=amd64，allowed_images 仅 Ubuntu jammy/noble），未提供国产 Linux 客户镜像与物理 ARM 机器。AGENTS.md 与任务书明确不得以同机 WSL 或 TCG 模拟冒充国产 OS/物理 ARM 真证据。补测前提：提供国产 OS 原始安装镜像与物理 ARM（aarch64）执行节点。 |
+| D24 | PASS | REAL_ARTIFACT | 新建干净环境、从旧 release 升级、数据迁移、离线启动、回滚 | artifacts/v4/d-evidence/D24/manifest.json · `d310624a8345` | `ee4d1c540420` | 干净临时库全新 upgrade/0 diff/downgrade/upgrade/0 diff 单 head e7f8a9b0c1d2；V4 库 pg_dump→异库恢复行数与报告 md5 与审计哈希链 verify_chain 全一致；运行 /version commit 与 HEAD 完全一致；离线镜像本地就绪 |
+| D25 | PASS | MIXED | 历史任务/报告/角色/读取权限回归 | artifacts/v4/e2e/native/manifest.json · `8248accf926f`<br>artifacts/v4/l2-evidence/l2_deep_links_and_role_nav/manifest.json · `e20d20ab18b1` | `ee4d1c540420` | 真 KVM 原生业务闭环与报告/下载权限/秘密保护回归通过；L2 深链/角色导航与旧 API 兼容通过 |
+| D26 | BLOCKED | — | 真实 AI 应用的外部模型 API/局域网访问（企业实际软件需要时） | — | — | 外部推理资源缺失：企业真实 AI 软件所需的外部模型 API 或局域网推理端点、认证凭据与专用 CA 未提供。平台 Mock LLM 仅能验证调用接口契约，按任务书要求不得冒充真实模型推理通过。补测前提：用户提供可用的真实模型 API/局域网推理服务地址、凭据、CA 证书与超时/故障演练窗口。 |
+| D27 | PASS | UNIT | 证据门禁自检 | artifacts/v4/d-evidence/D27/manifest.json · `cf2354b5916b` | `ee4d1c540420` | 证据门禁自检：改 commit/组件哈希/删证据/fixture 变化自动判 STALE 或 FAIL，未实测不标 PASS（capture_baseline 实测 + L1） |
+| D28 | PASS | REAL_ARTIFACT | 代码清理前后完整行为回归 | artifacts/v4/d-evidence/D28/manifest.json · `a777e74be938` | `ee4d1c540420` | 代码清理/治理前后行为回归：workbench/制品兼容/签验代次 L1 全过，inventory 删除项有证据与替代路径，业务与原始证据零误删 |
+| D29 | PASS | MIXED | 历史 Wizard/attempt/SandboxDetail/Deployments 深链及旧 API/书签 | artifacts/v4/l2-evidence/l2_deep_links_and_role_nav/manifest.json · `e20d20ab18b1`<br>artifacts/v4/e2e/docker/manifest.json · `08296d2ae6e9`<br>artifacts/v4/task-evidence/CG04/manifest.json · `5a7f95fafd82` | `ee4d1c540420` | 旧 Wizard/attempt/SandboxDetail/Deployments 深链与旧书签兼容导航保留 ID/query；router.spec 单测与 L2 深链及真机 docker 佐证 |
+| D30 | PASS | UNIT | 脚本/文档/依赖治理 | artifacts/v4/d-evidence/D30/manifest.json · `7114dfce6a61` | `ee4d1c540420` | README 本地相对链接实测 0 缺失、治理 --check 退出码 0、V3 索引退出码 2 未改写、离线包 --help 与 check.ps1 语法解析通过、依赖 pin 一致、archive 索引存在 |
+| D31 | PASS | UNIT | 持续死代码与依赖门禁 | artifacts/v4/d-evidence/D31/manifest.json · `6c1b23d376d0` | `ee4d1c540420` | 持续死代码与依赖门禁注入已知未用符号/无引用依赖/坏链/模块环均拦截，动态路由/装饰器/迁移保护不误删，豁免到期失效，CI 实跑 0 退出 |
+| D32 | PASS | REAL_ARTIFACT | 用户成功/失败/拒绝、安全与业务审计 | artifacts/v4/d-evidence/D32/manifest.json · `5f069d5957d3` | `ee4d1c540420` | 登录失败/角色变更/成员移除/跨项目拒绝/REST 与 WS 断开终端关闭/导出完成与下载均有真实审计记录；失败登录独立审计，回滚无假成功；终端审计不含按键回显 |
+| D33 | PASS | REAL_KVM | 真实 KVM 大包 Docker / 原生 / 手工回放的全链路 | artifacts/v4/e2e/d33_chain/manifest.json · `5fae0dbb5f02`<br>artifacts/v4/e2e/docker/manifest.json · `08296d2ae6e9` | `ee4d1c540420` | 真 KVM 专项全链路追溯：HTTP orchestrate 响应 trace_id 串起 orchestrator/worker/host-agent(agent.rpc.request 含 node_id) 事件与 task/attempt/job/sandbox 关联；deploy 步骤 exit 0；endpoint object_id 事件可查；签验报告与 retry-check(同 attempt 新 job 新代次、旧报告哈希不变) 及 new-attempt(新 attempt 不串链) 实测 |
+| D34 | PASS | REAL_ARTIFACT | 多维联合过滤、UTC 自定义范围、等时戳、关键词、统计 | artifacts/v4/d-evidence/D34/manifest.json · `6878d6a44e9c` | `ee4d1c540420` | 多维联合过滤/UTC 自定义 [from,to)/等时戳 cursor/关键词/summary 与预期 fixture 精确核对，无重复漏项且聚合分母一致 |
+| D35 | PASS | REAL_ARTIFACT | 任务导出：一个 task 两次 attempt、活动任务持续写入 | artifacts/v4/d-evidence/D35/manifest.json · `400ac7adf66b` | `ee4d1c540420` | 一个 task 两次 attempt 的默认导出与指定 attempt 导出，冻结高水位不混入导出期间新写入或无关项目事件，因果链包含版本/阶段/日志/结果 |
+| D36 | PASS | REAL_ARTIFACT | 时间段导出、项目与管理员系统范围 | artifacts/v4/d-evidence/D36/manifest.json · `89714eea20bf` | `ee4d1c540420` | 时间段导出与项目/管理员系统范围导出按约定范围过滤，不同角色只能导出各自合法范围，跨项目与系统范围隔离 |
+| D37 | PASS | REAL_ARTIFACT | 导出 ZIP/CSV/JSONL + manifest | artifacts/v4/d-evidence/D37/manifest.json · `955e68689686` | `ee4d1c540420` | 导出 ZIP/CSV/JSONL+manifest 离线验证每文件 SHA-256/计数/schema/范围/高水位通过；缺失/截断/过期显式展示；CSV 公式注入与 ZIP 路径安全、无宿主目录与完整制品 |
+| D38 | PASS | REAL_ARTIFACT | 脱敏 canary、安全导出、日志注入 | artifacts/v4/d-evidence/D38/manifest.json · `60c3823a7321` | `ee4d1c540420` | 随机 canary 密钥/Token/Cookie/URL token/多行私钥/DB URI/ANSI/CRLF/CSV 公式在 API/DB/安全日志/SSE/终端元数据/文件/ZIP/UI 零可见泄漏且保留错误码与关联 ID |
+| D39 | PASS | REAL_ARTIFACT | 角色变更、跨项目越权、缓存、猜 ID、系统范围 | artifacts/v4/d-evidence/D39/manifest.json · `fb06d1977d0c` | `ee4d1c540420` | 角色变更/成员移除后 list/detail/summary/live/export/get/download 全部立即 404 且 Cache-Control no-store，导出后权限撤销下载失效，系统范围非管理员 403 并记录拒绝审计 |
+| D40 | PASS | REAL_ARTIFACT | DB 不可用、进程 kill、节点断连、spool 重放、重复 event、磁盘满 | artifacts/v4/d-evidence/D40/manifest.json · `9c7927bb8125` | `ee4d1c540420` | DB 不可用/进程故障/节点断连/spool 重放幂等/重复 event/磁盘满与导出预算阻断取消配额 L1 与故障注入实测：审计不与业务分裂、关键事件 fail-closed、worker 恢复不重复副作用 |
+| D41 | PASS | L1_POSTGRES | 100k 与 1m 事件基准、大量实时输出、并行导出 | artifacts/v4/d-evidence/D41/manifest.json · `ccdf13d9ac84` | `ee4d1c540420` | 100k 与 1m 事件规模查询/过滤/summary/EXPLAIN ANALYZE/导出 P95 基准与并发导出、配额和取消边界实测，游标正确且有界压缩输出 |
+| D42 | PASS | L1_POSTGRES | 日志轮转、历史项目/对象删除、保留期限、签验证据、过期导出 | artifacts/v4/d-evidence/D42/manifest.json · `b2a9bb4d0b0a` | `ee4d1c540420` | 日志保留/项目删除 FK SET NULL 后历史 scope 与哈希链完整/受控保留清理审计与 GUC 门控/签验证据 GC 保护/过期导出下载拒绝实测通过 |
+| D43 | BLOCKED | L2_BROWSER_SIMULATED | 真实用户诊断/AI 可读性验收 | artifacts/v4/l2-evidence/l2_diagnostics_acl_live_export/manifest.json · `8f61fc52e3de` | — | 部分完成并附证据：失败卡→诊断入口→多维筛选/上下文查看→导出→离线 verify_diagnostic_export 工具链已在 L1/L2/真栈实测可用（见所附 L2 证据与 D37/D39 记录）；AI 排查指南与注入错误样本由导出包 guide/summary 生成（G19）。但任务书要求至少 3 位工程师真人从失败卡定位失败层级与错误原因做盲测验收，AGENTS.md 禁止 AI 自评冒充真人 PASS。补测前提：组织 3 位工程师在注入错误样本上独立完成诊断并记录准确率与路径。 |
+| D44 | PASS | REAL_KVM | 终端、网关与 Host Agent 边界 | artifacts/v4/d-evidence/D44/manifest.json · `37a12370a186`<br>artifacts/v4/e2e/proxy_boundary/manifest.json · `e7db1f0da4de` | `ee4d1c540420` | 终端正常/异常断开记录元数据不记录键盘密码回显；Host Agent 仅类型化 RPC 不开放任意 shell/日志/文件读取；网关摘要无凭据且应用访问业务回归通过 |
+| D45 | PASS | L1_POSTGRES | 从 V3 数据库升级、现有 audit API 与任务日志兼容 + 轻量离线复装 | artifacts/v4/d-evidence/D45/manifest.json · `8e12909ef5f7` | `ee4d1c540420` | V3→V4 升级演练产物真实通过且可索引；历史 audit API 兼容且未关联历史审计如实显示不伪造关联；无外网故障检测/离线复装/迁移回滚/备份恢复实测通过 |

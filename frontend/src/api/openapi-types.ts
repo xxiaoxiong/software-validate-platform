@@ -1436,34 +1436,6 @@ export interface GeneratedApiPaths {
     requestBody?: unknown;
     response?: Record<string, unknown>;
   };
-  "GET /{full_path}": {
-    requestBody?: unknown;
-    response?: unknown;
-  };
-  "POST /{full_path}": {
-    requestBody?: unknown;
-    response?: unknown;
-  };
-  "PUT /{full_path}": {
-    requestBody?: unknown;
-    response?: unknown;
-  };
-  "PATCH /{full_path}": {
-    requestBody?: unknown;
-    response?: unknown;
-  };
-  "DELETE /{full_path}": {
-    requestBody?: unknown;
-    response?: unknown;
-  };
-  "HEAD /{full_path}": {
-    requestBody?: unknown;
-    response?: unknown;
-  };
-  "OPTIONS /{full_path}": {
-    requestBody?: unknown;
-    response?: unknown;
-  };
 }
 
 export type ApiOperationMap = GeneratedApiPaths;
