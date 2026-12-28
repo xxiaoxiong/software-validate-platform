@@ -184,8 +184,20 @@ def run_D02(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], d
     })
     att1_id, att1_rev = r1["attempt_id"], r1["revision"]
     api.post(f"/projects/{pid}/validation-tasks/{tid}/actions", {"action": "cancel", "request_key": new_key("d02c1")})
-    time.sleep(3)
-    a1_before = api.get(f"/projects/{pid}/validation-tasks/{tid}/attempts/{att1_id}")
+
+    def wait_attempt_settled(aid: int, timeout_s: int = 60) -> dict:
+        deadline_s = time.time() + timeout_s
+        prev = None
+        cur = api.get(f"/projects/{pid}/validation-tasks/{tid}/attempts/{aid}")["attempt"]
+        while time.time() < deadline_s:
+            time.sleep(3)
+            prev, cur = cur, api.get(f"/projects/{pid}/validation-tasks/{tid}/attempts/{aid}")["attempt"]
+            jobs_done = all(j.get("status") in ("CANCELLED", "SUCCEEDED", "FAILED") for j in (cur.get("jobs") or []))
+            if jobs_done and prev == cur:
+                return cur
+        return cur
+
+    a1_before = wait_attempt_settled(att1_id)
     ws_before_b = api.get(f"/projects/{pid}/validation-tasks/{tid}/workspace")
 
     # 更换为客户环境 B（复用同一 bundle_id / deploy_mode / commands），重新预检并新建独立 attempt
@@ -198,9 +210,9 @@ def run_D02(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], d
     })
     att2_id = r2["attempt_id"]
     api.post(f"/projects/{pid}/validation-tasks/{tid}/actions", {"action": "cancel", "request_key": new_key("d02c2")})
-    time.sleep(2)
-    a1_after = api.get(f"/projects/{pid}/validation-tasks/{tid}/attempts/{att1_id}")
-    a2 = api.get(f"/projects/{pid}/validation-tasks/{tid}/attempts/{att2_id}")
+    wait_attempt_settled(att2_id)
+    a1_after = api.get(f"/projects/{pid}/validation-tasks/{tid}/attempts/{att1_id}")["attempt"]
+    a2 = api.get(f"/projects/{pid}/validation-tasks/{tid}/attempts/{att2_id}")["attempt"]
     cleanup = cleanup_project_sandboxes(api, pid)
 
     same_bundle_reused = a1_after["binding"].get("bundle_id") == a2["binding"].get("bundle_id") == bundle["id"]
@@ -478,7 +490,8 @@ def run_D13(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], d
     # 遍历该任务 attempts 找到 deploy 失败的运行
     run_detail = None
     for att_meta in (ws.get("attempts") or []):
-        att = api.get(f"/projects/{pid}/validation-tasks/{bad_t['id']}/attempts/{att_meta['id']}")
+        att_full = api.get(f"/projects/{pid}/validation-tasks/{bad_t['id']}/attempts/{att_meta['id']}")
+        att = att_full["attempt"] if isinstance(att_full.get("attempt"), dict) else att_full
         drid = att.get("deployment_run_id") or (att.get("binding") or {}).get("deployment_run_id")
         if drid:
             dr = api.get(f"/projects/{pid}/deployment-runs/{drid}")
@@ -628,7 +641,8 @@ def run_D17(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], d
 
         time.sleep(63)
         r_expired_redeem = httpx.get(share_local_url, headers={"Host": host_hdr}, timeout=15, trust_env=False, follow_redirects=False)
-        pa_url = creds["base"] + "/preview/authorize"
+        # 直连后端 preview_authorize：避免经 19288 Nginx `$host` 剥离 `:19290` 导致 expected_host_netloc 端口不一致
+        pa_url = "http://127.0.0.1:19200/api/v1/preview/authorize"
 
         def pa_status(cookie_val: str) -> int:
             return httpx.get(pa_url, headers={"Host": host_hdr, "Cookie": f"vvp_app_session={cookie_val}"}, timeout=10, trust_env=False).status_code
@@ -636,8 +650,12 @@ def run_D17(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], d
         r_expired_cookie_status = pa_status(share_cookie) if share_cookie else None
         user_still_ok_after_share_expire = pa_status(user_cookie)
 
-        # 撤销全部授权后本人 Cookie 也拒绝
-        api.request("DELETE", f"{ebase}/access", expected=(200, 204))
+        # 撤销该测试入口全部活动授权会话后本人 Cookie 也拒绝（真实 access-sessions revoke API）
+        sess_rows = _items(api.get(f"{ebase}/access-sessions"))
+        for sr in sess_rows:
+            if sr.get("active", not sr.get("revoked_at")):
+                sid_val = sr.get("session_id") or sr.get("id")
+                api.request("POST", f"{ebase}/access-sessions/{sid_val}/revoke", json_body={}, expected=(200,))
         user_after_all_revoke = pa_status(user_cookie)
 
         # 手工终端生命周期双路径实测（真实 Guest PTY）：1) REST 打开→REST 关闭；2) 打开→WS 连接→客户端断开→release_terminal 自动关闭并写 terminal.close 审计
@@ -660,10 +678,16 @@ def run_D17(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], d
         )
         ws_env = dict(os.environ, WS_URI=f"ws://127.0.0.1:19288/api/v1/ws/terminal/{tid2}", WS_TICKET=ticket2)
         ws_p = subprocess.run([L1_PY, "-c", ws_code], env=ws_env, capture_output=True, text=True, timeout=40)
-        # 等 release_terminal 异步关闭与审计落库
-        time.sleep(2)
-        term_open_rows = _items(api.get(f"/projects/{pid}/audit-logs", params={"action": "terminal.open", "page_size": 50}))
-        term_close_rows = _items(api.get(f"/projects/{pid}/audit-logs", params={"action": "terminal.close", "page_size": 50}))
+        # 轮询等待 release_terminal 异步关闭与 terminal.close 审计落库（最长 20s，不依赖固定 sleep）
+        term_open_rows: list[dict] = []
+        term_close_rows: list[dict] = []
+        ws_close_deadline = time.time() + 20
+        while True:
+            term_open_rows = _items(api.get(f"/projects/{pid}/audit-logs", params={"action": "terminal.open", "page_size": 50}))
+            term_close_rows = _items(api.get(f"/projects/{pid}/audit-logs", params={"action": "terminal.close", "page_size": 50}))
+            if any(str(r.get("object_id")) == str(tid2) for r in term_close_rows) or time.time() >= ws_close_deadline:
+                break
+            time.sleep(1.5)
         t1_close_ids = {str(r.get("object_id")) for r in term_close_rows}
         forbidden_tk = {"keys", "keystrokes", "input", "password", "stdout", "echo", "buffer", "raw"}
         term_meta_safe = all(not (set((r.get("detail") or {}).keys()) & forbidden_tk) for r in term_close_rows)
@@ -756,23 +780,176 @@ def run_D20(ctx: tuple) -> tuple[dict, list[Path], list[Path], str, list[str], d
     denied_items = _items(ev)
     denial_found = len(denied_items) > 0
 
-    # 实际节点并发上限与部署并发声明（从真实节点 API 与 worker 状态读取，不臆造）
-    nodes = _items(api.get("/execution-nodes", params={"page_size": 50}))
-    node_info = next((n for n in nodes if n.get("id") == bs["node_id"]), {})
-    caps = node_info.get("capabilities") or {}
-    cleanup = cleanup_project_sandboxes(api, pid)
-    detail = {
+    # 实测：两个不同项目在真实 KVM 节点并发发起非 Web 命令任务（队列并行/租约隔离/跨 Guest 标记不串写），
+    # 并同时发起一个超节点容量的资源不足任务预检（必须被阻断且不干扰在途 A/B）。
+    other_pid = other_proj["id"]
+    src_a = OUT_ROOT / "D20" / "bundle_a"
+    src_b = OUT_ROOT / "D20" / "bundle_b"
+    src_a.mkdir(parents=True, exist_ok=True)
+    src_b.mkdir(parents=True, exist_ok=True)
+    (src_a / "cmd.sh").write_text("#!/usr/bin/env bash\necho d20-a\n", encoding="utf-8")
+    (src_b / "cmd.sh").write_text("#!/usr/bin/env bash\necho d20-b\n", encoding="utf-8")
+    bundle_a = build_bundle_from_dir(
+        api, pid, src_a, product_name="D20并发软件A", version_name="1.0.0", bundle_name=f"d20-a-{uuid.uuid4().hex[:6]}",
+        cache_path=ROOT / "artifacts/v4/e2e/artifact-cache.json",
+    )
+    bundle_b = build_bundle_from_dir(
+        api, other_pid, src_b, product_name="D20并发软件B", version_name="1.0.0", bundle_name=f"d20-b-{uuid.uuid4().hex[:6]}",
+        cache_path=ROOT / "artifacts/v4/e2e/artifact-cache.json",
+    )
+    tag_hex = uuid.uuid4().hex[:8]
+    marker_a, marker_b = f"OWNER_A_{tag_hex}", f"OWNER_B_{tag_hex}"
+    tpl_id = bs["template_ids"]["ubuntu-22.04-kvm-2c4g"]
+    snap_id = bs["snapshot_ids"]["jammy_plain"]["id"]
+
+    def make_task(proj_id: int, tag: str, marker: str, bundle_id: int, template_id: int) -> dict:
+        draft = {
+            "snapshot_id": snap_id, "bundle_id": bundle_id, "deploy_mode": "commands",
+            "template_id": template_id, "node_id": bs["node_id"], "non_web": True, "endpoint_policy": "none",
+            "commands": [{"name": f"写入并驻留标记-{tag}", "command": f"echo {marker} > /tmp/d20_owner.txt && sleep 20 && cat /tmp/d20_owner.txt", "timeout_seconds": 90, "required": True}],
+            "checks": [{"name": f"核验本项目标记未被串改-{tag}", "type": "log", "command": f'test "$(cat /tmp/d20_owner.txt)" = "{marker}"', "required": True}],
+            "entrypoints": [], "ttl_hours": 2,
+        }
+        t = api.post(f"/projects/{proj_id}/validation-tasks", {
+            "title": f"D20双项目并行-{tag}-{tag_hex}", "request_key": new_key(f"d20{tag}"), "mode": "standard", "draft": draft,
+        })
+        api.post(f"/projects/{proj_id}/validation-tasks/{t['id']}/preflight", {"draft_revision": t["draft_revision"]}, timeout=180)
+        return t
+
+    ta = make_task(pid, "A", marker_a, bundle_a["id"], tpl_id)
+    tb = make_task(other_pid, "B", marker_b, bundle_b["id"], tpl_id)
+
+    # 资源不足临时模板（1800 GB 磁盘远超节点 200 GB 上限）放在项目 B
+    tpl_big = api.post(f"/projects/{other_pid}/sandbox-templates", {
+        "name": f"d20-oversize-{tag_hex}", "os_image_id": bs["image_ids"]["22.04"],
+        "backend": "kvm", "vcpu": 2, "memory_mb": 4096, "disk_gb": 1800,
+        "cpu_features": {"arch": "x86_64"}, "network": {"mode": "isolated"}, "tags": ["d20-cap-test-only"],
+    }, expected=(200, 201, 202)).json()
+
+    term_aggs = {"WAITING_ACCEPTANCE", "SIGNED", "COMPLETED", "FAILED", "CANCELLED", "BLOCKED", "NEEDS_MANUAL_RECOVERY", "NEEDS_REVIEW"}
+    max_nonterm_attempts = 0
+    max_active_sandboxes = 0
+    max_running_deploy_jobs = 0
+    launch_errors: list[str] = []
+    pf_c: dict = {}
+    sa = sb = "DRAFT"
+    detail: dict = {
         "cross_project_statuses": statuses, "cross_project_error_codes": codes, "response_cache_control": cache_controls,
-        "denial_audit_events_found": denial_found, "denial_sample_actions": sorted({str(x.get("action") or x.get("event_type")) for x in denied_items[:5]}),
-        "guest_coexistence_limit_max_domains": caps.get("max_domains"),
-        "deployment_concurrency_declared": {"orchestration_jobs_concurrent_per_worker": 1, "note": "worker 单循环 claim_next 串行领取执行 Job；Guest 并存数量由节点 max_domains 与 Reservation 并发配额共同控制"},
-        "nodes_online": len(nodes),
+        "denial_audit_events_found": denial_found,
+        "denial_sample_actions": sorted({str(x.get("action") or x.get("event_type")) for x in denied_items[:5]}),
     }
-    assert all(v == 404 for v in statuses.values()) and all(c in ("NOT_FOUND", "ACCESS_DENIED") for c in codes.values()), detail
-    assert all("no-store" in cc for cc in cache_controls.values()), cache_controls
-    assert denial_found, "未查到跨项目拒绝的 DENIED 审计事件"
-    assert detail["guest_coexistence_limit_max_domains"] is not None
-    return detail, [], [], "REAL_ARTIFACT", [], cleanup
+
+    def _stage_map(proj_id: int, task_id: int) -> dict[str, str]:
+        ws = api.get(f"/projects/{proj_id}/validation-tasks/{task_id}/workspace")
+        st_map: dict[str, str] = {}
+        raw = ws.get("stage_states")
+        if isinstance(raw, dict):
+            st_map.update({str(k): str(v) for k, v in raw.items()})
+        for s in (ws.get("stages") or []):
+            if isinstance(s, dict):
+                key = s.get("stage") or s.get("key") or s.get("name")
+                if key and key not in st_map:
+                    st_map[str(key)] = str(s.get("state"))
+        return st_map
+
+    try:
+        def launch(pair: tuple[int, dict]) -> str:
+            proj_id, task_row = pair
+            try:
+                r = api.request(
+                    "POST", f"/projects/{proj_id}/validation-tasks/{task_row['id']}/actions",
+                    json_body={"action": "orchestrate", "request_key": new_key(f"d20-run-{task_row['id']}")}, expected=(200, 202),
+                    timeout=60,
+                )
+                return f"{r.status_code}"
+            except Exception as exc:  # noqa: BLE001
+                return f"ERR:{exc}"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            launch_results = list(pool.map(launch, [(pid, ta), (other_pid, tb)]))
+
+        # 在 A/B 启动后立即验证项目 B 资源不足预检被阻断
+        tc_draft = {
+            "snapshot_id": snap_id, "bundle_id": bundle_b["id"], "deploy_mode": "commands",
+            "template_id": tpl_big["id"], "node_id": bs["node_id"], "non_web": True, "endpoint_policy": "none",
+            "commands": [{"name": "noop", "command": "echo cap-c", "timeout_seconds": 30, "required": True}],
+            "entrypoints": [], "ttl_hours": 1,
+        }
+        tc = api.post(f"/projects/{other_pid}/validation-tasks", {
+            "title": f"D20资源不足阻断-{tag_hex}", "request_key": new_key("d20c"), "mode": "standard", "draft": tc_draft,
+        })
+        pf_c = api.post(f"/projects/{other_pid}/validation-tasks/{tc['id']}/preflight", {"draft_revision": tc["draft_revision"]}, timeout=180)
+
+        deadline = time.time() + 420
+        while time.time() < deadline:
+            st_a = api.get(f"/projects/{pid}/validation-tasks/{ta['id']}/state")
+            st_b = api.get(f"/projects/{other_pid}/validation-tasks/{tb['id']}/state")
+            sa, sb = st_a.get("aggregate_state"), st_b.get("aggregate_state")
+            max_nonterm_attempts = max(max_nonterm_attempts, sum(1 for s in (sa, sb) if s not in term_aggs and s != "DRAFT"))
+            tick_active_sandboxes = 0
+            tick_running_deploy_jobs = 0
+            for p_id in (pid, other_pid):
+                sbx = api.get(f"/projects/{p_id}/sandboxes", params={"page_size": 50})
+                sbx_rows = sbx if isinstance(sbx, list) else (sbx.get("items") or [])
+                tick_active_sandboxes += sum(1 for s in sbx_rows if s.get("state") not in ("DELETED", "DELETING", "FAILED", "ERROR"))
+                jobs = api.get(f"/projects/{p_id}/jobs", params={"status": "RUNNING", "job_type": "deployment.execute", "page_size": 50})
+                jrows = jobs if isinstance(jobs, list) else (jobs.get("items") or [])
+                tick_running_deploy_jobs += len(jrows)
+            max_active_sandboxes = max(max_active_sandboxes, tick_active_sandboxes)
+            max_running_deploy_jobs = max(max_running_deploy_jobs, tick_running_deploy_jobs)
+            if sa in term_aggs and sb in term_aggs:
+                break
+            time.sleep(3)
+
+        map_a = _stage_map(pid, ta["id"])
+        map_b = _stage_map(other_pid, tb["id"])
+        a_detail = api.get(f"/projects/{pid}/validation-tasks/{ta['id']}/workspace")
+        b_detail = api.get(f"/projects/{other_pid}/validation-tasks/{tb['id']}/workspace")
+        sbx_a = (a_detail.get("attempt") or {}).get("sandbox_id")
+        sbx_b = (b_detail.get("attempt") or {}).get("sandbox_id")
+
+        nodes = _items(api.get("/execution-nodes", params={"page_size": 50}))
+        node_info = next((n for n in nodes if n.get("id") == bs["node_id"]), {})
+        caps = node_info.get("capabilities") or {}
+
+        detail.update({
+            "task_a_id": ta["id"], "task_b_id": tb["id"], "task_c_resource_block_id": tc["id"],
+            "launch_http_statuses": launch_results, "launch_errors": launch_errors,
+            "aggregate_states": {"project_a": sa, "project_b": sb},
+            "stage_states_a": map_a, "stage_states_b": map_b,
+            "sandbox_ids_distinct": bool(sbx_a and sbx_b and sbx_a != sbx_b),
+            "sandbox_id_a": sbx_a, "sandbox_id_b": sbx_b,
+            "cross_guest_marker_isolation_checks_passed": map_a.get("checks") == "SUCCEEDED" and map_b.get("checks") == "SUCCEEDED",
+            "resource_insufficient_preflight_blocked": pf_c.get("ready") is False and bool(pf_c.get("blockers")),
+            "resource_insufficient_blocker_codes": [b.get("code") for b in (pf_c.get("blockers") or [])],
+            "inflight_tasks_unaffected_by_oversize_c": map_a.get("deploy") == "SUCCEEDED" and map_b.get("deploy") == "SUCCEEDED",
+            "measured_concurrency": {
+                "max_simultaneous_nonterminal_attempts_queued_or_running": max_nonterm_attempts,
+                "max_simultaneous_active_sandboxes_sampled": max_active_sandboxes,
+                "max_simultaneous_running_deploy_jobs_sampled": max_running_deploy_jobs,
+                "node_max_domains_limit": caps.get("max_domains"),
+                "node_max_vcpu_limit": caps.get("max_vcpu"),
+                "node_max_memory_mb_limit": caps.get("max_memory_mb"),
+            },
+            "guest_coexistence_limit_max_domains": caps.get("max_domains"),
+            "deployment_concurrency_declaration": "实测采样：非终态尝试并存峰值反映队列/尝试并行度；活动沙箱并存峰值反映 Guest 并存；RUNNING deployment.execute 峰值反映部署执行并发（受 worker 并发度与节点 Reservation 配额共同约束，不臆造固定值）",
+            "nodes_online": len(nodes),
+        })
+        assert all(v == 404 for v in statuses.values()) and all(c in ("NOT_FOUND", "ACCESS_DENIED") for c in codes.values()), detail
+        assert all("no-store" in cc for cc in cache_controls.values()), cache_controls
+        assert denial_found, "未查到跨项目拒绝的 DENIED 审计事件"
+        assert detail["guest_coexistence_limit_max_domains"] is not None
+        assert all(str(s).startswith("2") for s in launch_results), f"双项目并发启动失败: {launch_results}"
+        assert detail["resource_insufficient_preflight_blocked"], f"资源不足模板未被阻断: {pf_c.get('ready')} {pf_c.get('blockers')}"
+        assert max_nonterm_attempts >= 2, f"未观测到两个项目尝试同时在队列/运行态: {max_nonterm_attempts}"
+        assert detail["sandbox_ids_distinct"], f"两个项目未各自拥有独立沙箱: {sbx_a} vs {sbx_b}"
+        assert detail["cross_guest_marker_isolation_checks_passed"], f"跨 Guest 标记隔离核验未双过: A={map_a} B={map_b} states=({sa},{sb})"
+        assert detail["inflight_tasks_unaffected_by_oversize_c"], f"资源不足任务干扰了在途 A/B 部署: {map_a} {map_b}"
+    finally:
+        cleanup_a = cleanup_project_sandboxes(api, pid)
+        cleanup_b = cleanup_project_sandboxes(api, other_pid)
+    cleanup = {"performed": True, "project_a": cleanup_a, "project_b": cleanup_b}
+    return detail, [], [], "REAL_KVM", [str(ta["id"]), str(tb["id"])], cleanup
 
 
 # ---------------------------------------------------------------- D24 迁移升降级 + 真实备份恢复 + 离线版本一致

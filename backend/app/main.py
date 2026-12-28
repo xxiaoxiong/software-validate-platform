@@ -164,9 +164,10 @@ def create_app() -> FastAPI:
 
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Trace-ID"] = trace_id
-        # 诊断与审计路由即使抛出 401/403/404 ApiError 也不得让浏览器/中间代理缓存响应或拒绝页
+        # 所有 /api/ 业务接口及诊断/审计路由即使抛出 401/403/404 ApiError 也默认禁止缓存；
+        # 路由显式声明的 Cache-Control（如 private, no-store）保持不变（D20/D39 缓存防泄露）。
         req_path = request.url.path
-        if ("/diagnostics" in req_path or "/audit" in req_path) and "cache-control" not in response.headers:
+        if (req_path.startswith("/api/") or "/diagnostics" in req_path or "/audit" in req_path) and "cache-control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
         return response
 
