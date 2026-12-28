@@ -1544,20 +1544,34 @@ def start_sandbox(sandbox_id: int) -> dict[str, Any]:
 
 
 def _revoke_sessions(session: Session, sandbox_id: int) -> None:
+    from app.models import AccessSession, AccessTicket
+
+    now = utcnow()
     for preview in session.scalars(
         select(PreviewSession).where(PreviewSession.sandbox_id == sandbox_id, PreviewSession.state == "ACTIVE")
     ):
         preview.state = "REVOKING"
-        preview.revoked_at = utcnow()
+        preview.revoked_at = now
+        preview.token_sealed = ""
     for endpoint in session.scalars(select(ApplicationEndpoint).where(
-        ApplicationEndpoint.sandbox_id == sandbox_id, ApplicationEndpoint.access_state == "active"
+        ApplicationEndpoint.sandbox_id == sandbox_id
     )):
-        endpoint.access_state = "revoked"
+        if endpoint.access_state == "active":
+            endpoint.access_state = "revoked"
     for term in session.scalars(select(TerminalSession).where(
         TerminalSession.sandbox_id == sandbox_id, TerminalSession.state == "ACTIVE"
     )):
         term.state = "CLOSED"
-        term.closed_at = utcnow()
+        term.closed_at = now
+    # 同步撤销该沙箱所有独立源 AccessSession 与未使用票据：沙箱停止/重置/删除后旧 Cookie 立即失效
+    for acc in session.scalars(select(AccessSession).where(
+        AccessSession.sandbox_id == sandbox_id, AccessSession.revoked_at.is_(None)
+    )):
+        acc.revoked_at = now
+    for ticket in session.scalars(select(AccessTicket).where(
+        AccessTicket.sandbox_id == sandbox_id, AccessTicket.revoked_at.is_(None)
+    )):
+        ticket.revoked_at = now
 
 
 def finish_preview_relay(session: Session, preview: PreviewSession) -> None:
@@ -1569,6 +1583,12 @@ def finish_preview_relay(session: Session, preview: PreviewSession) -> None:
         HostAgentClient(node).remove_relays(sandbox.domain_name, [preview.relay_port], timeout=5)
     preview.state = "REVOKED" if preview.revoked_at else "EXPIRED"
     preview.token_sealed = ""
+    from app.models import AccessSession
+
+    for acc in session.scalars(select(AccessSession).where(
+        AccessSession.preview_id == preview.id, AccessSession.revoked_at.is_(None)
+    )):
+        acc.revoked_at = utcnow()
     if preview.endpoint_id and preview.state == "EXPIRED":
         endpoint = session.get(ApplicationEndpoint, preview.endpoint_id)
         if endpoint is not None and endpoint.access_state == "active":

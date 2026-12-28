@@ -16,6 +16,7 @@ from app.models import (
     Sandbox,
     User,
     ValidationAttempt,
+    ValidationTask,
     utcnow,
 )
 
@@ -130,7 +131,14 @@ def verify_manual_session(session: Session, row: ManualInstallationSession, user
     except Exception as exc:  # 复采失败必须如实记录，不伪造成功
         collect_error = f"{type(exc).__name__}: {exc}"[:500]
     sandbox = session.get(Sandbox, row.sandbox_id, populate_existing=True)
-    reachable = all(item["probe_status"] == "REACHABLE" for item in endpoint_results) if endpoint_results else True
+    attempt = session.get(ValidationAttempt, row.attempt_id) if row.attempt_id else None
+    task = session.get(ValidationTask, attempt.task_id) if attempt and attempt.task_id else None
+    ep_stage_state = "SUCCEEDED"
+    if attempt is not None and task is not None:
+        from app.workbench.endpoints import sync_endpoints_stage
+
+        ep_stage_state = sync_endpoints_stage(session, attempt, task, user)
+    reachable = ep_stage_state == "SUCCEEDED"
     ok = sandbox.state == "RUNNING" and reachable and not collect_error
     row.state = "VERIFIED" if ok else "CHECK_FAILED"
     row.conclusion = {
@@ -139,9 +147,37 @@ def verify_manual_session(session: Session, row: ManualInstallationSession, user
         "endpoints": endpoint_results, "listening_ports": listening,
         "collect_error": collect_error, "discover_error": discover_error,
         "checked_by": user.username,
+        "exploratory": True,
+        "endpoints_stage": ep_stage_state,
         "scope_note": "手工安装结果仅作为探索/诊断记录；正式签验需经人工审阅后在干净 Guest 自动重放配方",
     }
     row.ended_at = utcnow()
+    if attempt is not None and task is not None:
+        from app.models import StageOperation
+        from app.workbench.state_contract import refresh_attempt_aggregate, transition_stage_row
+
+        if attempt.revision == task.revision:
+            checks_st = session.scalar(select(StageOperation).where(
+                StageOperation.attempt_id == attempt.id, StageOperation.stage == "checks").with_for_update())
+            if checks_st is not None and checks_st.state != "CANCELLED":
+                transition_stage_row(
+                    session, checks_st, "SUCCEEDED" if ok else "FAILED", allow_recheck=True,
+                    progress=100,
+                    counters={"manual_session_id": row.id, "manual_state": row.state},
+                    error={} if ok else {"error_code": "MANUAL_CHECK_FAILED", "message": "手工探索复检存在未通过项"},
+                    hint="手工探索复检通过（仅探索记录，正式结论需转配方在干净 Guest 重放）" if ok else "查看复检分层结论并修复应用后重新复检",
+                    task_id=task.id,
+                )
+            deploy_st = session.scalar(select(StageOperation).where(
+                StageOperation.attempt_id == attempt.id, StageOperation.stage == "deploy").with_for_update())
+            if ok and deploy_st is not None and deploy_st.state in {"WAITING_MANUAL", "PENDING", "RUNNING", "FAILED"}:
+                transition_stage_row(
+                    session, deploy_st, "SUCCEEDED", progress=100,
+                    counters={"manual_session_id": row.id, "manual_exploratory": True},
+                    error={}, task_id=task.id,
+                    hint="手工探索安装与复检完成；需转为配方并在干净 Guest 重放后才能形成正式签验结论",
+                )
+            refresh_attempt_aggregate(session, attempt, force_bump=True)
     record_audit(session, action="manual.session_verify", user=user, project_id=row.project_id,
                  object_type="manual_session", object_id=row.id, detail={"state": row.state, "snapshot_id": snapshot_id})
     session.commit()

@@ -443,11 +443,24 @@ def test_origin_access_authorization_and_revocation(client, auth, project_id, mo
         data = access.json()
         assert data["mode"] == "origin" and data["url"].startswith("http://") and data["app_host"].endswith(".verify-apps.localhost:8090")
         host = data["app_host"]
-        authorized = client.get("/api/v1/preview/authorize", headers={"Host": host})
+        label = host.split(".", 1)[0]
+        # ADR-0002：URL 与 Host 首标签只含非秘密 origin_key（20 hex），绝不包含 bearer token
+        assert label == (data.get("origin_key") or label) and len(label) == 20
+        assert "token=" not in data["url"] and "ticket=" not in data["url"]
+        # 仅有 Host/URL 泄露不足以授权：无会话 Cookie 必须 403
+        no_cookie = client.get("/api/v1/preview/authorize", headers={"Host": host})
+        assert no_cookie.status_code == 403
+        # 通过一次性 launch_url 兑换 host-only HttpOnly Cookie 后才允许访问
+        launch_path = data["launch_url"].split(".localhost:8090", 1)[1]
+        launch_resp = client.get(launch_path, headers={"Host": host}, follow_redirects=False)
+        assert launch_resp.status_code in (302, 303, 307), launch_resp.text
+        set_cookie = launch_resp.headers.get("set-cookie", "")
+        assert "httponly" in set_cookie.lower() and "domain=" not in set_cookie.lower()
+        cookie_val = set_cookie.split("vvp_app_session=", 1)[1].split(";", 1)[0]
+        authorized = client.get("/api/v1/preview/authorize", headers={"Host": host, "Cookie": f"vvp_app_session={cookie_val}"})
         assert authorized.status_code == 200 and authorized.headers["X-Preview-Upstream"].count(":") == 1
-        wrong_host = client.get("/api/v1/preview/authorize", headers={"Host": "other.verify-apps.localhost:8090"})
+        wrong_host = client.get("/api/v1/preview/authorize", headers={"Host": "other.verify-apps.localhost:8090", "Cookie": f"vvp_app_session={cookie_val}"})
         assert wrong_host.status_code == 403
-        # 路径令牌不能用于独立源授权，反之亦然
         with SessionLocal() as session:
             preview = session.get(PreviewSession, data["preview_id"])
             assert preview.access_mode == "origin" and preview.token_hash and not preview.app_host.startswith("http")
@@ -455,13 +468,15 @@ def test_origin_access_authorization_and_revocation(client, auth, project_id, mo
         assert revoked.status_code == 200 and revoked.json()["revoked"] >= 1
         denied = client.get("/api/v1/preview/authorize", headers={"Host": host})
         assert denied.status_code == 403
+        denied_with_old_cookie = client.get("/api/v1/preview/authorize", headers={"Host": host, "Cookie": f"vvp_app_session={cookie_val}"})
+        assert denied_with_old_cookie.status_code == 403
     finally:
         monkeypatch.delenv("VVP_APP_ACCESS_DOMAIN", raising=False)
         monkeypatch.delenv("VVP_APP_ACCESS_PUBLIC_BASE", raising=False)
         get_settings.cache_clear()
 
 
-def test_stable_application_access_url_reused_and_rotated_only_on_revoke(client, auth, project_id, monkeypatch):
+def test_stable_application_access_url_stable_across_reopen_and_revoke(client, auth, project_id, monkeypatch):
     platform = _seed_platform(project_id)
     with SessionLocal() as session:
         sandbox = Sandbox(
@@ -495,8 +510,14 @@ def test_stable_application_access_url_reused_and_rotated_only_on_revoke(client,
         listed = client.get(f"/api/v1/projects/{project_id}/application-endpoints", headers=auth,
                             params={"sandbox_id": sandbox_id}).json()
         assert len(listed) == 1 and listed[0]["access"]["url"] == first["url"] and listed[0]["access_state"] == "active"
+        assert "launch_url" not in listed[0]["access"] and "token=" not in listed[0]["access"]["url"]
         host = first["app_host"]
-        assert client.get("/api/v1/preview/authorize", headers={"Host": host}).status_code == 200
+        # 无 Cookie 泄露 URL 不授权；兑换本人会话后授权
+        assert client.get("/api/v1/preview/authorize", headers={"Host": host}).status_code == 403
+        lp = first["launch_url"].split(".localhost:8090", 1)[1]
+        lr = client.get(lp, headers={"Host": host}, follow_redirects=False)
+        old_cookie = lr.headers["set-cookie"].split("vvp_app_session=", 1)[1].split(";", 1)[0]
+        assert client.get("/api/v1/preview/authorize", headers={"Host": host, "Cookie": f"vvp_app_session={old_cookie}"}).status_code == 200
 
         with SessionLocal() as session:
             active_rows = session.scalars(select(PreviewSession).where(
@@ -506,14 +527,20 @@ def test_stable_application_access_url_reused_and_rotated_only_on_revoke(client,
 
         client.delete(f"/api/v1/projects/{project_id}/application-endpoints/{ep1['id']}/access", headers=auth)
         assert client.get("/api/v1/preview/authorize", headers={"Host": host}).status_code == 403
+        assert client.get("/api/v1/preview/authorize", headers={"Host": host, "Cookie": f"vvp_app_session={old_cookie}"}).status_code == 403
         listed_after = client.get(f"/api/v1/projects/{project_id}/application-endpoints", headers=auth,
                                   params={"sandbox_id": sandbox_id}).json()
-        assert listed_after[0]["access"]["url"] is None
+        assert listed_after[0]["access_state"] == "revoked" and not listed_after[0]["access"].get("authorized")
+        # ADR-0002：固定非秘密 origin URL 在撤销后重新开启仍保持不变，而旧 Cookie 不会复活
+        assert listed_after[0]["access"]["url"] == first["url"]
 
         fresh = client.post(f"/api/v1/projects/{project_id}/application-endpoints/{ep1['id']}/access", headers=auth, json={}).json()
-        assert fresh["url"] != first["url"]
-        assert client.get("/api/v1/preview/authorize", headers={"Host": host}).status_code == 403
-        assert client.get("/api/v1/preview/authorize", headers={"Host": fresh["app_host"]}).status_code == 200
+        assert fresh["url"] == first["url"] and fresh["app_host"] == host
+        assert client.get("/api/v1/preview/authorize", headers={"Host": host, "Cookie": f"vvp_app_session={old_cookie}"}).status_code == 403
+        lp2 = fresh["launch_url"].split(".localhost:8090", 1)[1]
+        lr2 = client.get(lp2, headers={"Host": host}, follow_redirects=False)
+        new_cookie = lr2.headers["set-cookie"].split("vvp_app_session=", 1)[1].split(";", 1)[0]
+        assert client.get("/api/v1/preview/authorize", headers={"Host": fresh["app_host"], "Cookie": f"vvp_app_session={new_cookie}"}).status_code == 200
     finally:
         monkeypatch.delenv("VVP_APP_ACCESS_DOMAIN", raising=False)
         monkeypatch.delenv("VVP_APP_ACCESS_PUBLIC_BASE", raising=False)
@@ -823,10 +850,14 @@ def test_access_denied_after_member_role_removed(client, auth, project_id, monke
             "sandbox_id": sandbox_id, "name": "成员入口", "port": 8080}).json()
         access = client.post(f"/api/v1/projects/{project_id}/application-endpoints/{endpoint['id']}/access", headers=member_auth, json={}).json()
         host = access["app_host"]
-        assert client.get("/api/v1/preview/authorize", headers={"Host": host}).status_code == 200
+        assert client.get("/api/v1/preview/authorize", headers={"Host": host}).status_code == 403
+        lp = access["launch_url"].split(".localhost:8090", 1)[1]
+        lr = client.get(lp, headers={"Host": host}, follow_redirects=False)
+        member_cookie = lr.headers["set-cookie"].split("vvp_app_session=", 1)[1].split(";", 1)[0]
+        assert client.get("/api/v1/preview/authorize", headers={"Host": host, "Cookie": f"vvp_app_session={member_cookie}"}).status_code == 200
         removed = client.delete(f"/api/v1/projects/{project_id}/members/{user_id}", headers=auth)
         assert removed.status_code in {200, 204}, removed.text
-        denied = client.get("/api/v1/preview/authorize", headers={"Host": host})
+        denied = client.get("/api/v1/preview/authorize", headers={"Host": host, "Cookie": f"vvp_app_session={member_cookie}"})
         assert denied.status_code == 403
         assert client.post(f"/api/v1/projects/{project_id}/application-endpoints/{endpoint['id']}/access", headers=member_auth, json={}).status_code in {403, 404}
     finally:

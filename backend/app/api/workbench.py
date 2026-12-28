@@ -5,7 +5,7 @@ import posixpath
 import shutil
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, or_, select
 
@@ -13,7 +13,7 @@ from app.api.deployment import get_deployment_run
 from app.api.validation import _attempt_extras, _attempt_out, _task
 from app.audit import record_audit
 from app.config import get_settings
-from app.deps import CurrentUser, DbSession, ensure_project_access
+from app.deps import CurrentUser, DbSession, ensure_project_access, ensure_project_capability
 from app.errors import ApiError
 from app.models import (
     ApplicationEndpoint,
@@ -39,12 +39,15 @@ from app.models import (
 from app.sandbox.service import sandbox_to_dict
 from app.storage.local import storage
 from app.validation import current_task_state
+from app.workbench import access_session as access_session_service
+from app.workbench import actions as action_service
 from app.workbench import bundles as bundle_service
 from app.workbench import endpoints as endpoint_service
 from app.workbench import manual as manual_service
 from app.workbench.drafts import task_out, validate_draft_references
-from app.workbench.orchestrator import orchestrate_task, resume_orchestration
+from app.workbench.orchestrator import orchestrate_task
 from app.workbench.planning import build_preflight, validate_draft
+from app.workbench.state_contract import compute_workspace_state, refresh_attempt_aggregate
 
 router = APIRouter(tags=["workbench"])
 ACTIVE_JOB = {"QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED"}
@@ -80,6 +83,19 @@ class OrchestrateBody(BaseModel):
 class ResumeBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    acknowledge_recovery: bool = False
+
+
+class TaskActionBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    action: str = Field(min_length=1, max_length=32)
+    request_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    draft_revision: int | None = None
+    expected_state_revision: int | None = None
+    acknowledge_risks: bool | None = None
+    acknowledge_recovery: bool = False
+    ttl_seconds: int | None = None
+    endpoint_id: int | None = None
 
 
 class BundleFileIn(BaseModel):
@@ -119,6 +135,11 @@ class EndpointDeclare(BaseModel):
     attempt_id: int | None = Field(default=None, gt=0)
     sandbox_id: int | None = Field(default=None, gt=0)
     deployment_run_id: int | None = Field(default=None, gt=0)
+    required: bool = True
+    entry_kind: str = Field(default="web", max_length=16)
+    expect_status: list[int] = Field(default_factory=list, max_length=20)
+    health_path: str = Field(default="", max_length=256)
+    tls_server_name: str = Field(default="", max_length=128)
 
 
 class EndpointAccessBody(BaseModel):
@@ -186,10 +207,39 @@ def orchestrate(project_id: int, task_id: int, payload: OrchestrateBody, user: C
 
 
 @router.post("/projects/{project_id}/validation-tasks/{task_id}/orchestrate/resume")
-def resume(project_id: int, task_id: int, payload: ResumeBody, user: CurrentUser, session: DbSession) -> dict:
-    ensure_project_access(session, user, project_id, "engineer")
+def resume(project_id: int, task_id: int, payload: ResumeBody, request: Request, user: CurrentUser, session: DbSession) -> dict:
+    # 旧 resume 路径委托统一动作服务，避免第二套状态机（state-contract §6）
+    return action_service.execute_task_action(
+        session, project_id, task_id, user,
+        {"action": "resume", "request_key": payload.request_key, "acknowledge_recovery": payload.acknowledge_recovery},
+        ip=(request.client.host if request.client else "")[:64],
+    )
+
+
+@router.get("/projects/{project_id}/validation-tasks/{task_id}/state")
+def task_state(project_id: int, task_id: int, request: Request, response: Response, user: CurrentUser, session: DbSession):
+    ensure_project_access(session, user, project_id)
     task = _task(session, project_id, task_id)
-    return resume_orchestration(session, project_id, task, user, payload.request_key)
+    state = compute_workspace_state(session, project_id, task)
+    etag = f'"state-{state["state_revision"]}"'
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "no-store"
+    inm = (request.headers.get("if-none-match") or "").strip()
+    if inm and inm != "*" and (inm == etag or inm.removeprefix("W/") == etag):
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-store"})
+    return state
+
+
+@router.post("/projects/{project_id}/validation-tasks/{task_id}/actions")
+def task_action(project_id: int, task_id: int, payload: TaskActionBody, request: Request, response: Response,
+                user: CurrentUser, session: DbSession) -> dict:
+    result = action_service.execute_task_action(
+        session, project_id, task_id, user, payload.model_dump(),
+        ip=(request.client.host if request.client else "")[:64],
+    )
+    if result.get("duplicate"):
+        response.headers["Idempotent-Replay"] = "true"
+    return result
 
 
 @router.get("/projects/{project_id}/validation-tasks/{task_id}/workspace")
@@ -214,6 +264,7 @@ def task_workspace(project_id: int, task_id: int, user: CurrentUser, session: Db
         reports = [{"id": r.id, "version": r.version, "verdict": r.verdict, "title": r.title,
                     "created_at": r.created_at.isoformat(), "sha256": r.sha256} for r in rows]
     sandbox = session.get(Sandbox, current.sandbox_id) if current is not None and current.sandbox_id else None
+    ws_state = compute_workspace_state(session, project_id, task, attempt=current)
     return {
         "task": task_out(task),
         "attempt": _attempt_out(session, current) if current else None,
@@ -223,27 +274,11 @@ def task_workspace(project_id: int, task_id: int, user: CurrentUser, session: Db
         "sandbox": sandbox_to_dict(sandbox) if sandbox and sandbox.project_id == project_id else None,
         "reports": reports,
         "access_mode": "origin" if get_settings().app_access_domain.strip() else "path",
-        "available_actions": _workspace_actions(current, extras, deployment),
+        "state": ws_state,
+        "signoff": ws_state["signoff"],
+        "endpoint_summary": ws_state["endpoint_summary"],
+        "available_actions": ws_state["allowed_actions"],
     }
-
-
-def _workspace_actions(attempt, extras: dict, deployment: dict | None) -> list[str]:
-    if attempt is None:
-        return ["preflight", "orchestrate"]
-    actions = []
-    stages = {row["stage"]: row for row in extras.get("stages") or []}
-    states = {row["state"] for row in stages.values()}
-    if states & {"FAILED", "BLOCKED", "NEEDS_MANUAL_RECOVERY"}:
-        actions.append("resume")
-    if stages.get("deploy", {}).get("state") == "WAITING_MANUAL" or extras.get("manual_session"):
-        actions.append("manual")
-    if deployment and deployment.get("state") in {"SUCCEEDED", "CHECKS_FAILED"}:
-        actions.append("checks")
-        actions.append("acceptance")
-        actions.append("report")
-    if deployment and deployment.get("acceptance_signed_at"):
-        actions.append("report")
-    return actions
 
 
 # --- 交付包 ----------------------------------------------------------------
@@ -580,8 +615,8 @@ def workbench_summary(project_id: int, user: CurrentUser, session: DbSession) ->
 
 
 # --- 应用入口 --------------------------------------------------------------
-def _endpoint_out(session: DbSession, endpoint: ApplicationEndpoint) -> dict:
-    return endpoint_service.endpoint_with_access(session, endpoint)
+def _endpoint_out(session: DbSession, endpoint: ApplicationEndpoint, user=None) -> dict:
+    return endpoint_service.endpoint_with_access(session, endpoint, user=user)
 
 
 @router.get("/projects/{project_id}/application-endpoints")
@@ -597,7 +632,7 @@ def list_endpoints(project_id: int, user: CurrentUser, session: DbSession,
             ApplicationEndpoint.sandbox_id == sandbox_id,
             ApplicationEndpoint.attempt_id.in_(select(ValidationAttempt.id).where(ValidationAttempt.sandbox_id == sandbox_id)),
         ))
-    return [_endpoint_out(session, row) for row in session.scalars(query.order_by(ApplicationEndpoint.id)).all()]
+    return [_endpoint_out(session, row, user) for row in session.scalars(query.order_by(ApplicationEndpoint.id)).all()]
 
 
 @router.post("/projects/{project_id}/application-endpoints", status_code=201)
@@ -616,12 +651,14 @@ def declare_endpoint(project_id: int, payload: EndpointDeclare, user: CurrentUse
         session, project_id=project_id, user=user, attempt=attempt, sandbox_id=sandbox_id,
         deployment_run_id=payload.deployment_run_id or (attempt.deployment_run_id if attempt else None),
         name=payload.name, port=payload.port, protocol=payload.protocol, path=payload.path,
-        guest_host=payload.guest_host, source="declared",
+        guest_host=payload.guest_host, source="declared", required=payload.required,
+        entry_kind=payload.entry_kind, expect_status=payload.expect_status,
+        health_path=payload.health_path, tls_server_name=payload.tls_server_name,
     )
     record_audit(session, action="endpoint.declare", user=user, project_id=project_id,
                  object_type="application_endpoint", object_id=endpoint.id, detail={"port": endpoint.port, "path": endpoint.path})
     session.commit()
-    return _endpoint_out(session, endpoint)
+    return _endpoint_out(session, endpoint, user)
 
 
 @router.post("/projects/{project_id}/application-endpoints/{endpoint_id}/probe")
@@ -631,47 +668,64 @@ def probe_endpoint_api(project_id: int, endpoint_id: int, user: CurrentUser, ses
     if endpoint is None or endpoint.project_id != project_id:
         raise ApiError("NOT_FOUND", "应用入口不存在", status_code=404)
     detail = endpoint_service.probe_endpoint(session, endpoint)
+    if endpoint.attempt_id:
+        att = session.get(ValidationAttempt, endpoint.attempt_id)
+        task = session.get(ValidationTask, att.task_id) if att else None
+        if att is not None and task is not None and att.revision == task.revision:
+            endpoint_service.sync_endpoints_stage(session, att, task, user)
+            refresh_attempt_aggregate(session, att, force_bump=False)
     record_audit(session, action="endpoint.probe", user=user, project_id=project_id,
                  object_type="application_endpoint", object_id=endpoint.id, detail={"status": endpoint.probe_status})
     session.commit()
-    return {**_endpoint_out(session, endpoint), "detail": detail}
+    return {**_endpoint_out(session, endpoint, user), "detail": detail}
 
 
 @router.post("/projects/{project_id}/application-endpoints/{endpoint_id}/access")
-def endpoint_access(project_id: int, endpoint_id: int, payload: EndpointAccessBody, user: CurrentUser,
-                    session: DbSession) -> dict:
-    ensure_project_access(session, user, project_id, "delivery")
+def endpoint_access(project_id: int, endpoint_id: int, user: CurrentUser,
+                    session: DbSession, request: Request, payload: EndpointAccessBody | None = None) -> dict:
+    ensure_project_capability(session, user, project_id, "endpoint.access")
     endpoint = session.get(ApplicationEndpoint, endpoint_id)
     if endpoint is None or endpoint.project_id != project_id:
         raise ApiError("NOT_FOUND", "应用入口不存在", status_code=404)
-    return endpoint_service.issue_access(session, endpoint, user, ttl_seconds=payload.ttl_seconds)
+    return access_session_service.issue_user_access(
+        session, endpoint, user, ttl_seconds=payload.ttl_seconds if payload else None,
+        ip=(request.client.host if request.client else "")[:64],
+    )
 
 
 @router.delete("/projects/{project_id}/application-endpoints/{endpoint_id}/access")
-def endpoint_access_revoke(project_id: int, endpoint_id: int, user: CurrentUser, session: DbSession) -> dict:
-    ensure_project_access(session, user, project_id, "delivery")
+def endpoint_access_revoke(project_id: int, endpoint_id: int, user: CurrentUser, session: DbSession,
+                           scope: str = Query(default="all")) -> dict:
+    if scope not in {"all", "mine"}:
+        raise ApiError("INVALID_REQUEST", "scope 仅支持 all 或 mine", status_code=422)
+    if scope == "mine":
+        ensure_project_capability(session, user, project_id, "endpoint.access")
+    else:
+        ensure_project_access(session, user, project_id, "delivery")
     endpoint = session.get(ApplicationEndpoint, endpoint_id)
     if endpoint is None or endpoint.project_id != project_id:
         raise ApiError("NOT_FOUND", "应用入口不存在", status_code=404)
-    revoked = endpoint_service.revoke_endpoint_access(session, endpoint, user)
-    return {"endpoint_id": endpoint.id, "revoked": revoked, "access_state": endpoint.access_state}
+    revoked = endpoint_service.revoke_endpoint_access(session, endpoint, user, scope=scope)
+    endpoint = session.get(ApplicationEndpoint, endpoint_id, populate_existing=True)
+    return {"endpoint_id": endpoint_id, "revoked": revoked,
+            "access_state": endpoint.access_state if endpoint else "revoked", "scope": scope}
 
 
 @router.delete("/projects/{project_id}/application-endpoints/{endpoint_id}")
 def delete_endpoint(project_id: int, endpoint_id: int, user: CurrentUser, session: DbSession) -> dict:
-    """删除应用入口：先停用访问并释放中继端口，再移除入口记录。"""
+    """删除应用入口：先撤销全部会话并释放中继，标记入口配置变更使签验需复核，再移除入口记录。"""
     ensure_project_access(session, user, project_id, "engineer")
     endpoint = session.scalar(select(ApplicationEndpoint).where(
         ApplicationEndpoint.id == endpoint_id, ApplicationEndpoint.project_id == project_id).with_for_update())
     if endpoint is None:
         raise ApiError("NOT_FOUND", "应用入口不存在", status_code=404)
-    endpoint_service.revoke_endpoint_access(session, endpoint, user)
-    endpoint = session.get(ApplicationEndpoint, endpoint_id)
-    if endpoint is not None:
-        record_audit(session, action="endpoint.delete", user=user, project_id=project_id,
-                     object_type="application_endpoint", object_id=endpoint_id, detail={"name": endpoint.name, "port": endpoint.port})
-        session.delete(endpoint)
-        session.commit()
+    dep_run_id = endpoint.deployment_run_id
+    endpoint_service.revoke_endpoint_access(session, endpoint, user, commit=False)
+    endpoint_service.mark_entry_config_changed(session, endpoint, user, run_id=dep_run_id)
+    record_audit(session, action="endpoint.delete", user=user, project_id=project_id,
+                 object_type="application_endpoint", object_id=endpoint_id, detail={"name": endpoint.name, "port": endpoint.port})
+    session.delete(endpoint)
+    session.commit()
     return {"deleted": endpoint_id}
 
 
@@ -733,19 +787,7 @@ def verify_manual_session(project_id: int, session_id: int, user: CurrentUser, s
     row = session.get(ManualInstallationSession, session_id, with_for_update=True)
     if row is None or row.project_id != project_id:
         raise ApiError("NOT_FOUND", "手工会话不存在", status_code=404)
-    data = manual_service.verify_manual_session(session, row, user)
-    if row.attempt_id:
-        attempt = session.get(ValidationAttempt, row.attempt_id)
-        task = session.get(ValidationTask, attempt.task_id) if attempt else None
-        if task is not None and attempt.revision == task.revision:
-            from app.workbench.orchestrator import _stage_row
-
-            stage_row = _stage_row(session, attempt.id, project_id, "checks")
-            stage_row.state = "SUCCEEDED" if row.state == "VERIFIED" else "FAILED"
-            stage_row.counters = {**(stage_row.counters or {}), "manual_session_id": row.id, "manual_state": row.state}
-            stage_row.recovery_hint = "手工结果仅作探索记录；正式结论需干净 Guest 重放配方" if row.state == "VERIFIED" else "查看复检分层结论并修复应用"
-            session.commit()
-    return data
+    return manual_service.verify_manual_session(session, row, user)
 
 
 @router.post("/projects/{project_id}/manual-sessions/{session_id}/convert")

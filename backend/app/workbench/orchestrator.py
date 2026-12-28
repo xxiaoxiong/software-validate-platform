@@ -48,8 +48,14 @@ from app.workbench.planning import (
     validate_draft,
     validate_generated_spec,
 )
+from app.workbench.state_contract import (
+    STAGE_ORDER,
+    active_jobs_for_attempt,
+    aggregate_endpoint_stage,
+    refresh_attempt_aggregate,
+    transition_stage_row,
+)
 
-STAGE_ORDER = ["precheck", "plan", "sandbox", "repro", "deploy", "checks", "endpoints"]
 TERMINAL_STATES = {"SUCCEEDED", "FAILED", "BLOCKED", "SKIPPED", "WAITING_MANUAL", "CANCELLED", "NEEDS_MANUAL_RECOVERY"}
 ACTIVE_JOB_STATES = {"QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED"}
 
@@ -88,14 +94,9 @@ def stage_to_dict(row: StageOperation) -> dict[str, Any]:
 
 
 def _active_attempt_jobs(session: Session, attempt: ValidationAttempt) -> list[int]:
-    job_ids = {attempt.sandbox_job_id, attempt.deployment_job_id}
-    stage_job_ids = session.scalars(select(StageOperation.job_id).where(
-        StageOperation.attempt_id == attempt.id, StageOperation.job_id.is_not(None)))
-    job_ids.update(stage_job_ids)
-    if not job_ids:
+    if attempt is None:
         return []
-    active = session.scalars(select(Job.id).where(Job.id.in_({j for j in job_ids if j}), Job.status.in_(ACTIVE_JOB_STATES))).all()
-    return list(active)
+    return [int(j.id) for j in active_jobs_for_attempt(session, attempt)]
 
 
 def _create_contract(session: Session, *, project_id: int, version_id: int, rules: list[dict[str, Any]], user: User) -> DeploymentContractVersion:
@@ -183,7 +184,9 @@ def _resolve_template_id(preflight: dict[str, Any], draft: dict[str, Any], plan_
     return None
 
 
-def orchestrate_task(session: Session, project_id: int, task: ValidationTask, user: User, payload: dict[str, Any]) -> dict[str, Any]:
+def orchestrate_task(
+    session: Session, project_id: int, task: ValidationTask, user: User, payload: dict[str, Any], *, commit: bool = True
+) -> dict[str, Any]:
     # 串行化同一任务的并发确认（多标签/重复点击）：同一 request_key 幂等返回，不同 request_key 见到活动尝试即明确拒绝。
     task = session.get(ValidationTask, task.id, with_for_update=True)
     if task is None or task.project_id != project_id:
@@ -394,6 +397,8 @@ def orchestrate_task(session: Session, project_id: int, task: ValidationTask, us
         "acknowledge_risks": acknowledge,
         "recipe_generated": True,
         "snapshot_alias": "",
+        "non_web": bool(draft.get("non_web")),
+        "endpoint_policy": "none" if draft.get("non_web") else (draft.get("endpoint_policy") or "required"),
     }
     if snapshot_id:
         from app.models import EnvironmentSnapshot
@@ -404,6 +409,7 @@ def orchestrate_task(session: Session, project_id: int, task: ValidationTask, us
     task.revision += 1
     attempt = ValidationAttempt(
         task_id=task.id, revision=task.revision, request_key=request_key, binding=binding,
+        aggregate_state="QUEUED", current_stage="precheck", last_transition_at=utcnow(),
     )
     session.add(attempt)
     session.flush()
@@ -411,7 +417,7 @@ def orchestrate_task(session: Session, project_id: int, task: ValidationTask, us
     job, created = enqueue(
         session, project_id=project_id, type="validation.orchestrate",
         payload={"attempt_id": attempt.id, "project_id": project_id, "user_id": user.id},
-        created_by=user.id, idempotency_key=f"validation.orchestrate:{attempt.id}:{request_key}",
+        created_by=user.id, idempotency_key=f"validation.orchestrate:{attempt.id}:g{attempt.run_generation or 1}",
         timeout_seconds=14400,
     )
     # 立即关联编排任务，工作台在 Worker 领取前即可显示排队状态并正确轮询。
@@ -422,33 +428,109 @@ def orchestrate_task(session: Session, project_id: int, task: ValidationTask, us
         detail={"revision": attempt.revision, "job_id": job.id, "deploy_mode": deploy_mode,
                 "bundle_id": bundle.id, "template_id": template_id, "diagnostic": diagnostic},
     )
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     return {"attempt_id": attempt.id, "revision": attempt.revision, "job_id": job.id, "duplicate": False,
             "idempotent_replay": not created, "binding": binding}
 
 
-def resume_orchestration(session: Session, project_id: int, task: ValidationTask, user: User, request_key: str) -> dict[str, Any]:
+def enqueue_resume_orchestration(
+    session: Session,
+    project_id: int,
+    task: ValidationTask,
+    user: User,
+    request_key: str,
+    *,
+    acknowledge_recovery: bool = False,
+    commit: bool = True,
+) -> dict[str, Any]:
+    """统一 resume 语义：任务行锁内校验互斥与人工确认，按 run_generation 幂等入队，不重放已完成安装。"""
+    task = session.get(ValidationTask, task.id, with_for_update=True, populate_existing=True)
+    if task is None or task.project_id != project_id:
+        raise ApiError("NOT_FOUND", "验证任务不存在", status_code=404)
     attempt = session.scalar(select(ValidationAttempt).where(
-        ValidationAttempt.task_id == task.id, ValidationAttempt.revision == task.revision))
+        ValidationAttempt.task_id == task.id, ValidationAttempt.revision == task.revision).with_for_update())
     if attempt is None:
-        raise ApiError("NO_ATTEMPT", "当前任务没有可恢复的验证尝试", status_code=409)
-    active = _active_attempt_jobs(session, attempt)
+        raise ApiError("NOTHING_TO_RESUME", "当前任务没有可恢复的验证尝试", status_code=409)
+    if attempt.aggregate_state in {"CANCELLED", "SIGNED", "COMPLETED"}:
+        raise ApiError("NOTHING_TO_RESUME", f"当前尝试状态为 {attempt.aggregate_state}，不能直接恢复；请新建尝试", status_code=409)
+    active = active_jobs_for_attempt(session, attempt)
     if active:
-        raise ApiError("ATTEMPT_RUNNING", "当前尝试仍有后台任务在执行", status_code=409, details={"job_ids": active})
-    stages = list(session.scalars(select(StageOperation).where(StageOperation.attempt_id == attempt.id)))
-    if any(row.state in {"RUNNING", "PENDING"} and row.stage not in {"endpoints"} for row in stages) and all(
-            row.state in {"SUCCEEDED", "SKIPPED", "WAITING_MANUAL"} for row in stages):
-        raise ApiError("NOTHING_TO_RESUME", "当前尝试已完成，无需恢复", status_code=409)
+        raise ApiError("ATTEMPT_RUNNING", "当前尝试仍有后台任务在执行", status_code=409,
+                       details={"job_ids": [j.id for j in active], "active_job_ids": [j.id for j in active]})
+    stages = list(session.scalars(select(StageOperation).where(StageOperation.attempt_id == attempt.id)).all())
+    states = {r.stage: r.state for r in stages}
+    non_recoverable_terminal = bool(stages) and all(r.state in {"SUCCEEDED", "SKIPPED"} for r in stages)
+    manual_waiting_only = states.get("deploy") == "WAITING_MANUAL" and not any(
+        r.state in {"FAILED", "BLOCKED", "NEEDS_MANUAL_RECOVERY"} for r in stages
+    )
+    if non_recoverable_terminal or manual_waiting_only or (not stages and attempt.deployment_run_id):
+        raise ApiError("NOTHING_TO_RESUME", "当前尝试已完成或处于手工安装等待中，无需恢复（复检请使用手工复检/重新检查）", status_code=409)
+
+    needs_ack = [
+        r.stage for r in stages
+        if r.state == "NEEDS_MANUAL_RECOVERY"
+        or (r.stage == "deploy" and r.error and str((r.error or {}).get("error_code") or "") == "DEPLOYMENT_RECOVERY_REQUIRED")
+    ]
+    if needs_ack and not acknowledge_recovery:
+        raise ApiError(
+            "ACKNOWLEDGE_RECOVERY_REQUIRED",
+            f"阶段 {', '.join(needs_ack)} 执行结果不确定，请核对 Guest 现场后以 acknowledge_recovery=true 显式确认",
+            status_code=409,
+            details={"stages": needs_ack, "action": "resume"},
+        )
+
+    deploy_row = next((r for r in stages if r.stage == "deploy"), None)
+    run = session.get(DeploymentRun, attempt.deployment_run_id) if attempt.deployment_run_id else None
+    if deploy_row is not None and deploy_row.state == "FAILED" and run is not None and run.state == "FAILED":
+        raise ApiError(
+            "RERUN_INSTALL_REQUIRES_NEW_ATTEMPT",
+            "安装步骤已执行并失败，不能在原环境盲目重放安装；请修复配置/脚本后新建尝试（new-attempt）",
+            status_code=409,
+            details={"suggested_action": "new-attempt"},
+        )
+
+    attempt.run_generation = int(attempt.run_generation or 1) + 1
     job, created = enqueue(
         session, project_id=project_id, type="validation.orchestrate",
-        payload={"attempt_id": attempt.id, "project_id": project_id, "user_id": user.id, "resume": True},
-        created_by=user.id, idempotency_key=f"validation.orchestrate.resume:{attempt.id}:{request_key}",
+        payload={"attempt_id": attempt.id, "project_id": project_id, "user_id": user.id, "resume": True,
+                 "acknowledge_recovery": bool(acknowledge_recovery), "run_generation": attempt.run_generation},
+        created_by=user.id, idempotency_key=f"validation.orchestrate:{attempt.id}:g{attempt.run_generation}",
         timeout_seconds=14400,
     )
+    attempt.sandbox_job_id = job.id
+    attempt.aggregate_state = "QUEUED"
+    for row in stages:
+        if row.state in {"FAILED", "BLOCKED", "NEEDS_MANUAL_RECOVERY"}:
+            transition_stage_row(
+                session, row, "RUNNING", message="已显式受理恢复动作，等待 Worker 按持久状态继续（不重复已完成安装）",
+                progress=min(int(row.progress or 0), 95), error={}, task_id=task.id,
+            )
+        if row.state in {"RUNNING", "PENDING"}:
+            row.job_id = job.id
+    attempt.state_revision = int(attempt.state_revision or 1) + 1
+    attempt.last_transition_at = utcnow()
     record_audit(session, action="validation.orchestrate_resume", user=user, project_id=project_id,
-                 object_type="validation_attempt", object_id=attempt.id, detail={"job_id": job.id})
-    session.commit()
-    return {"attempt_id": attempt.id, "job_id": job.id, "duplicate": not created}
+                 object_type="validation_attempt", object_id=attempt.id,
+                 detail={"job_id": job.id, "run_generation": attempt.run_generation, "acknowledge_recovery": bool(acknowledge_recovery)})
+    session.flush()
+    refresh_attempt_aggregate(session, attempt, force_bump=True)
+    if commit:
+        session.commit()
+    else:
+        session.flush()
+    return {"attempt_id": attempt.id, "job_id": job.id, "run_generation": attempt.run_generation, "duplicate": not created}
+
+
+def resume_orchestration(
+    session: Session, project_id: int, task: ValidationTask, user: User, request_key: str,
+    *, acknowledge_recovery: bool = False,
+) -> dict[str, Any]:
+    return enqueue_resume_orchestration(
+        session, project_id, task, user, request_key, acknowledge_recovery=acknowledge_recovery, commit=True
+    )
 
 
 # --- Worker 处理器 ----------------------------------------------------------
@@ -458,6 +540,7 @@ class OrchestrationContext:
         self.project_id = project_id
         self.user_id = user_id
         self.job = job
+        self.resume_mode = bool((job.payload or {}).get("resume"))
 
     def mark(self, stage: str, state: str, message: str = "", *, progress: int | None = None,
              counters: dict | None = None, error: dict | None = None, hint: str | None = None,
@@ -471,25 +554,29 @@ class OrchestrationContext:
             if current.cancel_requested and not allow_cancelled:
                 raise ApiError("CANCELLED", "收到取消请求，停止后续阶段", status_code=409)
             row = _stage_row(session, self.attempt_id, self.project_id, stage)
-            row.state = state
+            old_state = row.state
             row.job_id = self.job.id
+            transition_stage_row(
+                session, row, state, message=message, progress=progress, counters=counters,
+                error=error, hint=hint, allow_recheck=(self.resume_mode or stage in {"checks", "endpoints"}),
+                emit=True,
+            )
             if state == "RUNNING" and row.started_at is None:
                 row.started_at = utcnow()
             if state in TERMINAL_STATES:
                 row.finished_at = utcnow()
             if progress is not None:
-                row.progress = max(0, min(100, progress))
                 current.progress = row.progress
-            if counters:
-                row.counters = {**(row.counters or {}), **counters}
-            if error is not None:
-                row.error = error
+            if error is not None and error:
                 current.error = error
-            if hint is not None:
-                row.recovery_hint = hint
             current.stage = stage
+            attempt_row = session.get(ValidationAttempt, self.attempt_id, with_for_update=True)
+            if attempt_row is not None:
+                attempt_row.current_stage = stage
+                attempt_row.last_transition_at = utcnow()
+                refresh_attempt_aggregate(session, attempt_row, force_bump=(old_state != state))
             append_event(session, current, "stage", message[:2000],
-                         {"stage": stage, "state": state, "attempt_id": self.attempt_id, **(counters or {})})
+                         {"stage": stage, "state": state, "previous_state": old_state, "attempt_id": self.attempt_id, **(counters or {})})
             session.commit()
 
     def actor(self, session: Session) -> User:
@@ -700,6 +787,10 @@ def handle_validation_orchestrate(payload: dict[str, Any], job: Job) -> dict[str
                 deployment_run_id=None, name=str(ep.get("name") or f"应用 {ep['port']}"), port=int(ep["port"]),
                 protocol=str(ep.get("protocol") or "http"), path=str(ep.get("path") or "/"),
                 guest_host=str(ep.get("guest_host") or "127.0.0.1"), source=str(ep.get("source") or "declared"),
+                required=bool(ep.get("required", True)),
+                entry_kind=str(ep.get("entry_kind") or ("non_web" if binding.get("non_web") else "web")),
+                expect_status=list(ep.get("expect_status") or []),
+                health_path=str(ep.get("health_path") or ""),
             )
         session.commit()
 
@@ -864,6 +955,8 @@ def handle_validation_orchestrate(payload: dict[str, Any], job: Job) -> dict[str
                 ctx.mark("deploy", "FAILED" if code not in {"FENCED", "TIMED_OUT"} else "NEEDS_MANUAL_RECOVERY",
                          f"部署执行失败：{message}", error={"error_code": code, "message": message},
                          hint="查看安装与日志标签；已上传文件保留，修复后新建尝试或重新检查")
+                ctx.mark("checks", "SKIPPED", "部署未成功，未执行自动检查")
+                ctx.mark("endpoints", "SKIPPED", "部署未成功，入口探测未执行")
             raise
     elif state in {"RUNNING", "UNKNOWN"}:
         message = f"检测到上次部署运行状态 {state}，禁止盲目重放安装"
@@ -878,6 +971,19 @@ def handle_validation_orchestrate(payload: dict[str, Any], job: Job) -> dict[str
         checks_summary = result.get("checks_summary") or {}
         failed_step = result.get("failed_step") or ""
     if run_state in {"SUCCEEDED", "CHECKS_FAILED"}:
+        from app.execution.runner import rerun_checks
+
+        with SessionLocal() as session:
+            checks_st = session.scalar(select(StageOperation.state).where(
+                StageOperation.attempt_id == attempt_id, StageOperation.stage == "checks"))
+        if payload.get("resume") and (run_state == "CHECKS_FAILED" or checks_st == "FAILED"):
+            ctx.mark("checks", "RUNNING", "恢复动作触发：仅重新执行自动检查，不重跑部署", progress=82)
+            rerun_checks(run_id, job)
+            with SessionLocal() as session:
+                fresh_run = session.get(DeploymentRun, run_id, populate_existing=True)
+                run_state = fresh_run.state if fresh_run else run_state
+                result = dict(fresh_run.result or {}) if fresh_run else result
+                checks_summary = result.get("checks_summary") or {}
         ctx.mark("deploy", "SUCCEEDED", f"部署运行 #{run_id} 完成（{run_state}）", progress=80,
                  counters={"deployment_run_id": run_id, "deployment_state": run_state})
         if run_state == "SUCCEEDED":
@@ -893,38 +999,73 @@ def handle_validation_orchestrate(payload: dict[str, Any], job: Job) -> dict[str
                  counters={"deployment_run_id": run_id, "failed_step": failed_step},
                  hint=f"失败步骤 {failed_step}；查看日志，修复后新建尝试（保留现场）" if failed_step else "查看日志后处理")
         ctx.mark("checks", "SKIPPED", "部署未完成，未执行自动检查")
+        ctx.mark("endpoints", "SKIPPED", "部署未完成，入口探测未执行")
         raise ApiError("DEPLOYMENT_FAILED", message, status_code=409)
     else:
         message = f"部署运行状态 {run_state} 未完成"
         ctx.mark("deploy", "FAILED", message, error={"error_code": "DEPLOYMENT_FAILED", "message": message})
         ctx.mark("checks", "SKIPPED", "部署未完成")
+        ctx.mark("endpoints", "SKIPPED", "部署未完成，入口探测未执行")
         raise ApiError("DEPLOYMENT_FAILED", message, status_code=409)
 
-    # 6. 应用入口探测
-    ctx.mark("endpoints", "RUNNING", "正在探测应用入口（Guest 监听 → Guest HTTP → 中继）", progress=92)
+    # 6. 应用入口探测（严格按必选/可选/非 Web 策略聚合，HTTP 500/404、访问签发失败绝不报 SUCCEEDED）
+    non_web = bool(binding.get("non_web")) or str(binding.get("endpoint_policy") or "") == "none"
+    policy = "none" if non_web else str(binding.get("endpoint_policy") or "required")
+    if policy == "none":
+        ctx.mark("endpoints", "SUCCEEDED", "非 Web 入口策略：无需暴露 HTTP 应用入口", progress=100,
+                 counters={"endpoint_outcome": "NOT_APPLICABLE", "no_web": True, "can_access": False})
+        return {"attempt_id": attempt_id, "sandbox_id": sandbox_id, "deployment_run_id": run_id,
+                "deployment_state": run_state, "endpoints": [], "endpoints_stage": "SUCCEEDED",
+                "can_access": False, "manual": False}
+
+    ctx.mark("endpoints", "RUNNING", "正在探测应用入口（Guest 监听 → Guest HTTP 健康 → 中继与访问授权）", progress=92)
     summaries = []
     with SessionLocal() as session:
         actor = ctx.actor(session)
         endpoints = list(session.scalars(select(ApplicationEndpoint).where(
-            ApplicationEndpoint.attempt_id == attempt_id).order_by(ApplicationEndpoint.id)))
+            ApplicationEndpoint.attempt_id == attempt_id, ApplicationEndpoint.entry_kind != "non_web"
+        ).order_by(ApplicationEndpoint.id)))
         for endpoint in endpoints:
             detail = probe_endpoint(session, endpoint)
             endpoint.deployment_run_id = run_id
             access_ready = False
+            access_err = ""
             if endpoint.probe_status == "REACHABLE" and actor is not None:
                 try:
                     issue_access(session, endpoint, actor)
                     access_ready = True
                 except Exception as exc:
-                    endpoint.probe_detail = {**detail, "access_error": str(getattr(exc, "message", exc))[:300]}
-            summaries.append({"endpoint_id": endpoint.id, "name": endpoint.name, "port": endpoint.port,
-                              "probe_status": endpoint.probe_status, "access_ready": access_ready,
-                              "next_step": detail.get("next_step", "")})
+                    access_err = str(getattr(exc, "message", exc))[:300]
+                    endpoint.probe_detail = {**detail, "access_error": access_err}
+            summaries.append({
+                "endpoint_id": endpoint.id, "name": endpoint.name, "port": endpoint.port, "path": endpoint.path,
+                "probe_status": endpoint.probe_status, "required": bool(endpoint.required),
+                "access_ready": access_ready, "entry_ready": endpoint.probe_status == "REACHABLE" and access_ready,
+                "next_step": detail.get("next_step", ""),
+            })
+        ep_rows_for_agg = endpoints
+        stage_state, counters, error, hint = aggregate_endpoint_stage(
+            ep_rows_for_agg, policy=policy, non_web=False, probe_summaries=summaries
+        )
+        emit_endpoint_diag(stage_state, len(summaries), project_id, attempt_id, run_id)
         session.commit()
-    problems = [row for row in summaries if row["probe_status"] not in {"REACHABLE"}]
-    ctx.mark("endpoints", "SUCCEEDED",
-             f"已探测 {len(summaries)} 个应用入口" + (f"，{len(problems)} 个未就绪" if problems else ""),
-             progress=98, counters={"endpoints": summaries},
-             hint="；".join(f"{row['name']}：{row['next_step']}" for row in problems if row.get("next_step"))[:2000])
+    ctx.mark("endpoints", stage_state,
+             f"已探测 {len(summaries)} 个应用入口：" + ("全部必选入口就绪" if stage_state == "SUCCEEDED" else (hint or "入口未就绪"))[:200],
+             progress=100, counters=counters, error=error, hint=hint)
     return {"attempt_id": attempt_id, "sandbox_id": sandbox_id, "deployment_run_id": run_id,
-            "deployment_state": run_state, "endpoints": summaries, "manual": False}
+            "deployment_state": run_state, "endpoints": summaries, "endpoints_stage": stage_state,
+            "can_access": counters.get("can_access", False), "manual": False}
+
+
+def emit_endpoint_diag(stage_state: str, count: int, project_id: int, attempt_id: int, run_id: int | None) -> None:
+    from app.diagnostics.emit import emit_event
+
+    emit_event(
+        "endpoint.probe.finished",
+        f"编排入口探测完成：{count} 个入口，阶段 {stage_state}",
+        category="timeline", source="orchestrator", origin="domain",
+        outcome="SUCCEEDED" if stage_state == "SUCCEEDED" else ("BLOCKED" if stage_state == "BLOCKED" else "FAILED"),
+        error_code="" if stage_state == "SUCCEEDED" else "ENDPOINT_NOT_READY",
+        project_id=project_id, attempt_id=attempt_id, deployment_run_id=run_id, stage="endpoints",
+        attributes={"endpoint_stage": stage_state, "total": count},
+    )
