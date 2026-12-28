@@ -604,15 +604,19 @@ def probe_endpoint(session: Session, endpoint: ApplicationEndpoint) -> dict[str,
     error_code = ""
     try:
         connector = _ssh_connector(session, sandbox)
-    except ApiError as exc:
+        detail = None
+    except Exception as exc:  # noqa: BLE001 - SSH 连接错误需映射为探测分层结果，绝不冒泡成 500
+        connector = None
+        err_msg = str(getattr(exc, "message", "") or exc)[:400]
+        err_code = str(getattr(exc, "error_code", "") or type(exc).__name__)
         detail = {
             "checked_at": now.isoformat(), "http_status": None, "health_state": "FAIL",
             "health": {"state": "FAIL", "http_status": None}, "entry_ready": False,
             "layers": [
-                {"layer": "ssh", "status": "FAIL", "detail": exc.message},
-                {"layer": "sandbox", "status": "PASS", "detail": "沙箱处于运行状态"},
+                {"layer": "ssh", "status": "FAIL", "detail": f"SSH 通道不可用：{err_msg}"},
+                {"layer": "sandbox", "status": "PASS", "detail": "沙箱处于运行状态（数据库状态）"},
             ] + [{"layer": name, "status": "SKIP", "detail": "SSH 通道不可用，后续层未探测"} for name in ("guest_listen", "guest_http", "health", "relay", "gateway")],
-            "next_step": f"Guest SSH 通道异常（{exc.error_code}）：检查执行节点与 Guest SSH 通道",
+            "next_step": f"Guest SSH 通道异常（{err_code}）：检查执行节点与 Guest SSH 通道，待 sshd 就绪后重新探测",
         }
         endpoint.probe_status = "GATEWAY_ERROR"
         endpoint.probe_detail = detail
@@ -750,8 +754,30 @@ def probe_endpoint(session: Session, endpoint: ApplicationEndpoint) -> dict[str,
 
         layers.append({"layer": "gateway", "status": "PENDING", "detail": "独立源网关经 app_proxy 按会话 Cookie 逐请求鉴权转发"})
         layers.append({"layer": "browser", "status": "UNVERIFIED", "detail": "浏览器实际打开与业务登录结果需在用户会话中观察验证"})
+    except Exception as exc:  # noqa: BLE001 - 沙箱重启后 sshd 尚未就绪/exec 断连：返回可诊断分层而非 500
+        err_msg = str(getattr(exc, "message", "") or exc)[:400]
+        err_code = str(getattr(exc, "error_code", "") or type(exc).__name__)
+        detail = {
+            "checked_at": now.isoformat(), "http_status": None, "health_state": "FAIL",
+            "health": {"state": "FAIL", "http_status": None}, "entry_ready": False,
+            "layers": [
+                {"layer": "ssh", "status": "FAIL", "detail": f"Guest SSH 执行通道失败：{err_msg}"},
+                {"layer": "sandbox", "status": "PASS", "detail": "沙箱处于运行状态"},
+            ] + [{"layer": name, "status": "SKIP", "detail": "SSH 通道中断，后续层未完成探测"} for name in ("guest_listen", "guest_http", "health", "relay", "gateway")],
+            "next_step": f"Guest SSH 通道不可用（{err_code}）：沙箱可能刚重启 sshd 尚未就绪，请稍后重新探测或查看终端",
+            "duration_ms": int((time.monotonic() - started) * 1000),
+        }
+        endpoint.probe_status = "GATEWAY_ERROR"
+        endpoint.probe_detail = detail
+        endpoint.last_probe_at = now
+        session.flush()
+        return detail
     finally:
-        connector.close()
+        if connector is not None:
+            try:
+                connector.close()
+            except Exception:
+                pass
 
     detail = {
         "checked_at": now.isoformat(),
