@@ -141,7 +141,7 @@ def test_checksum_mismatch_aborts_cleans_and_stale_generation_skips(client, auth
         assert job.status == "FAILED" and job.error.get("error_code") == "CHECKSUM_MISMATCH"
 
     status = client.get(f"/api/v1/projects/{project_id}/artifacts/upload-sessions/{sid}", headers=auth).json()
-    assert status["state"] == "ABORTED"
+    assert status["state"] == "FAILED"
     assert status["error"]["error_code"] == "CHECKSUM_MISMATCH"
     assert status["artifact"] is None and status["artifact_id"] is None
     assert status["sha256_actual"] == actual_sha
@@ -150,7 +150,7 @@ def test_checksum_mismatch_aborts_cleans_and_stale_generation_skips(client, auth
     with SessionLocal() as session:
         upload = session.get(UploadSession, sid)
         assert upload.temp_path == ""
-        assert upload.state == "ABORTED"
+        assert upload.state == "FAILED"
         assert not storage.object_path(f"uploads/{sid}.part").exists()
         assert session.scalar(select(func.count(Artifact.id)).where(Artifact.sha256 == actual_sha)) == 0
     assert _audit_count("artifact.upload_complete", upload_id=sid) == 0
@@ -167,7 +167,7 @@ def test_checksum_mismatch_aborts_cleans_and_stale_generation_skips(client, auth
         handle_artifact_finalize({"upload_id": sid, "generation": generation}, None)
     assert exc_info.value.error_code == "CHECKSUM_MISMATCH" and exc_info.value.status_code == 422
     with SessionLocal() as session:
-        assert session.get(UploadSession, sid).state == "ABORTED"
+        assert session.get(UploadSession, sid).state == "FAILED"
 
 
 def test_transient_failure_retries_without_reupload(client, auth, project_id, monkeypatch):

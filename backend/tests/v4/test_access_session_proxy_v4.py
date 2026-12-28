@@ -622,6 +622,24 @@ def test_probe_health_layers_and_tls_no_insecure_flag(client, auth, project_id, 
     curl_cmds = [c for c in commands_seen if "curl" in c]
     assert curl_cmds and all(" -k" not in c and " --insecure" not in c for c in curl_cmds), curl_cmds
 
+    # 回归（recovery 实测抓到）：沙箱刚重启 SSH TCP 拒绝时 probe 不得冒泡 500，必须返回 GATEWAY_ERROR 分层
+    import paramiko
+
+    class RefusedConn:
+        def exec(self, command, timeout=30):
+            raise paramiko.ssh_exception.NoValidConnectionsError({("127.0.0.1", 22): "Connection refused"})
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sandbox_service, "_ssh_connector", lambda session, sandbox: RefusedConn())
+    with SessionLocal() as session:
+        detail_ref = probe_endpoint(session, session.get(ApplicationEndpoint, eid))
+        row_ref = session.get(ApplicationEndpoint, eid)
+        assert row_ref.probe_status == "GATEWAY_ERROR"
+        assert detail_ref["layers"][0]["layer"] == "ssh" and "SSH" in detail_ref["next_step"]
+        session.commit()
+
 
 def test_entry_config_change_invalidates_signed_run_and_static_with_policy_route(client, auth, project_id, origin_env):
     with SessionLocal() as session:

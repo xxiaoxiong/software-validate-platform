@@ -121,6 +121,27 @@ def test_check_guest_free_space_parsing_and_thresholds():
     assert broken["unknown"] is True and broken["available_bytes"] is None
 
 
+def test_check_guest_free_space_pk_fallback_units_and_missing_dir():
+    # 回归：/opt/vvp-app 首次部署尚不存在时回退 df -Pk 输出 1024-blocks，绝不可把 ~38GiB 误读为 38MiB
+    pk_out = (
+        "Filesystem     1024-blocks     Used Available Capacity Mounted on\n"
+        "/dev/vda1       39845888 1048576  38719092       3% /\n"
+    )
+
+    class Conn:
+        def __init__(self):
+            self.last_cmd = ""
+
+        def exec(self, command, timeout=20):
+            self.last_cmd = command
+            return types.SimpleNamespace(exit_code=0, stdout=pk_out, stderr="")
+
+    conn = Conn()
+    res = check_guest_free_space(conn, 512 * 1024**2)
+    assert res["ok"] is True and res["available_bytes"] == 38719092 * 1024
+    assert 'while [ ! -d "$P" ]' in conn.last_cmd and "df -B1" in conn.last_cmd
+
+
 @pytest.fixture(autouse=True)
 def _cleanup_global_nodes_created_here():
     # ExecutionNode 为全局表：测试后把本测试新增的节点移出候选池，避免影响同会话后续测试的项目无关计划选择

@@ -54,6 +54,7 @@ def job_to_dict(job: Job) -> dict[str, Any]:
         "timeout_seconds": job.timeout_seconds,
         "result": redact_value(job.result or {}),
         "error": redact_value(job.error or {}),
+        "context": redact_value(job.context or {}),
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "started_at": job.started_at.isoformat() if job.started_at else None,
         "finished_at": job.finished_at.isoformat() if job.finished_at else None,

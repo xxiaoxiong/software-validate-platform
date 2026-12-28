@@ -164,6 +164,10 @@ def create_app() -> FastAPI:
 
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Trace-ID"] = trace_id
+        # 诊断与审计路由即使抛出 401/403/404 ApiError 也不得让浏览器/中间代理缓存响应或拒绝页
+        req_path = request.url.path
+        if ("/diagnostics" in req_path or "/audit" in req_path) and "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     install_error_handlers(app)

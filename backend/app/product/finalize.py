@@ -249,7 +249,7 @@ def finalize_upload(upload_id: str, generation: int | None, job: Job | None = No
     if declared and declared != actual_sha:
         _fail_upload(
             upload_id, generation, code="CHECKSUM_MISMATCH", message="SHA-256 校验失败，已丢弃上传内容",
-            abort=True, cleanup_temp=True,
+            abort=False, cleanup_temp=True,
             phase_patches={
                 "hash": {"status": "SUCCEEDED", "percent": 100, "sha256": actual_sha},
                 "verify": {"status": "FAILED"},
@@ -299,7 +299,7 @@ def finalize_upload(upload_id: str, generation: int | None, job: Job | None = No
             upload = session.get(UploadSession, upload_id, with_for_update=True, populate_existing=True)
             if upload is not None and (upload.finalization_generation or 0) == generation and upload.state == "FINALIZING":
                 _delete_unreferenced_target(session, target_rel)
-                upload.state = "ABORTED"
+                upload.state = "FAILED"
                 upload.finalize_error = {"error_code": "UNSAFE_ARCHIVE", "message": rejection[:1000]}
                 upload.phases = _merge_phases(upload.phases, analysis={"status": "FAILED"}, verify={"status": "SUCCEEDED", "percent": 100})
                 upload.updated_at = utcnow()

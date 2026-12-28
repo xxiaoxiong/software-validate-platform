@@ -135,7 +135,7 @@ def test_checksum_mismatch_rejected(client, auth, project_id):
     status = client.get(
         f"/api/v1/projects/{project_id}/artifacts/upload-sessions/{session['id']}", headers=auth
     ).json()
-    assert status["state"] == "ABORTED"
+    assert status["state"] == "FAILED"
     assert status["error"]["error_code"] == "CHECKSUM_MISMATCH"
     assert status["artifact"] is None and status["artifact_id"] is None
 

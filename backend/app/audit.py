@@ -59,12 +59,24 @@ def _project_scope_key(session: Session, project_id: int | None, scope: str) -> 
     return f"project:{project_id}:{key or ''}"
 
 
+def _effective_v1_project_id(entry: AuditLog) -> int | None:
+    pid = entry.project_id
+    if pid is None and entry.scope == "project" and str(entry.project_scope_key or "").startswith("project:"):
+        parts = str(entry.project_scope_key).split(":", 2)
+        if len(parts) >= 2 and parts[1].isdigit():
+            return int(parts[1])
+    return pid
+
+
 def _canonical_audit_fields(entry: AuditLog) -> dict[str, Any]:
     ts = entry.created_at or utcnow()
+    is_v2 = str(entry.schema_version or "1.0") == "2.0"
     return {
         "event_id": entry.event_id,
         "action": entry.action,
-        "project_id": entry.project_id,
+        # v2 哈希不可变 project_scope_key（内嵌 project:{id}:key），项目删除 FK SET NULL 置空 project_id 后哈希仍稳定；
+        # v1 兼容历史行哈希；若旧行已 FK SET NULL 则通过 project_scope_key 恢复原 project_id 验算。
+        **({"project_scope_key": entry.project_scope_key or ""} if is_v2 else {"project_id": _effective_v1_project_id(entry)}),
         "scope": entry.scope,
         "user_id": entry.user_id,
         "username": entry.username,
@@ -222,7 +234,7 @@ class AuditWriter:
             request_id=req_id,
             created_at=utcnow(),
             event_id=str(uuid.uuid4()),
-            schema_version="1.0",
+            schema_version="2.0",
             scope=resolved_scope,
             project_scope_key=project_scope_key or "",
             source=(source or str(ctx.get("source") or "api"))[:32],
@@ -257,9 +269,9 @@ class AuditWriter:
             text("SELECT row_hash FROM audit_logs WHERE row_hash <> '' ORDER BY id DESC LIMIT 1")
         ) or ""
         entry.prev_hash = prev_row_hash
-        entry.row_hash = compute_row_hash(entry, prev_row_hash)
         if not entry.project_scope_key or force_scope_key:
             entry.project_scope_key = force_scope_key or _project_scope_key(session, entry.project_id, scope)
+        entry.row_hash = compute_row_hash(entry, prev_row_hash)
         session.add(entry)
         session.flush()
         _project_insert_stmt(session, _audit_projection(entry, scope))

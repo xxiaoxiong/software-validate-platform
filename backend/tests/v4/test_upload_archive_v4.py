@@ -145,7 +145,7 @@ def test_finalize_rejects_zip_slip_via_async_job(client, auth, project_id):
     raw = _write_zip([("../escape.txt", b"pwn")])
     sid = _upload_raw(client, auth, project_id, filename, raw)
     upload = complete_and_finalize(client, auth, project_id, sid, {}, expect_success=False)
-    assert upload["state"] == "ABORTED"
+    assert upload["state"] == "FAILED"
     assert upload["error"]["error_code"] == "UNSAFE_ARCHIVE"
     assert upload["artifact"] is None and upload["artifact_id"] is None
     assert upload["phases"]["analysis"]["status"] == "FAILED"
@@ -168,7 +168,7 @@ def test_finalize_rejects_tar_slip_and_escaping_symlink(client, auth, project_id
         filename = f"bad-tar-{idx}-{uuid.uuid4().hex[:6]}.tar"
         sid = _upload_raw(client, auth, project_id, filename, raw)
         upload = complete_and_finalize(client, auth, project_id, sid, {"kind": "offline-bundle"}, expect_success=False)
-        assert upload["state"] == "ABORTED" and upload["error"]["error_code"] == "UNSAFE_ARCHIVE"
+        assert upload["state"] == "FAILED" and upload["error"]["error_code"] == "UNSAFE_ARCHIVE"
         assert upload["artifact"] is None
         assert not storage.object_path(storage.artifact_relative(project_id, filename, upload_id=sid)).exists()
 

@@ -1067,6 +1067,12 @@ async def terminal_ws(websocket: WebSocket, session_id: str) -> None:
                 if term and term.state == "ACTIVE":
                     term.state = "CLOSED"
                     term.closed_at = utcnow()
+                    actor = db.get(User, term.user_id) if term.user_id else None
+                    record_audit(
+                        db, action="terminal.close", user=actor, project_id=term.project_id,
+                        object_type="terminal_session", object_id=term.id,
+                        detail={"close_reason": "ws_disconnected", "sandbox_id": term.sandbox_id},
+                    )
                     db.commit()
 
     # Terminal row locks can be held by HTTP routes whose finalizers need the event loop.

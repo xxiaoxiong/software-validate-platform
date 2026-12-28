@@ -606,6 +606,15 @@ def primary_artifact(deploy_mode: str, draft: dict[str, Any], bundle_pairs: list
         compose = find_bundle_entry(bundle_pairs, draft.get("compose_file") or "")
         if compose is not None:
             return compose
+    if deploy_mode == "commands":
+        # 命令模式主证据文件优先取脚本/入口脚本（解释器脚本不属 ELF 二进制，避免误挑无架构元数据的 .py helper）
+        if draft.get("script_path"):
+            declared_script = find_bundle_entry(bundle_pairs, draft.get("script_path") or "")
+            if declared_script is not None:
+                return declared_script
+        for artifact, _ in bundle_pairs:
+            if artifact.kind == "script":
+                return artifact
     if deploy_mode == "script":
         script = find_bundle_entry(bundle_pairs, draft.get("script_path") or "")
         if script is not None:
@@ -1235,20 +1244,75 @@ def build_preflight(session: Session, project_id: int, task: ValidationTask, use
     chosen_template_id = draft.get("template_id")
     candidate_templates = (plan_info or {}).get("template_candidates") or []
     if plan_info and candidate_templates:
+        online_by_id = {int(n.id): n for n in online}
+        plan_spec = plan_info.get("environment_spec") or (plan_info.get("plan") or {}).get("environment_spec") or {}
+        plan_data_disk = plan_spec.get("filesystem") or None
+
+        def fit_row(row: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+            t_obj = session.get(SandboxTemplate, int(row["id"]))
+            data_disk = (dict(t_obj.init or {}).get("data_disk") if t_obj is not None else None) or plan_data_disk
+            data_disk_gib = int(data_disk.get("gib", 5)) if data_disk else 0
+            t_vcpu = int(getattr(t_obj, "vcpu", 0) or row.get("vcpu") or 0)
+            t_mem = int(getattr(t_obj, "memory_mb", 0) or row.get("memory_mb") or 0)
+            t_disk_total = int(getattr(t_obj, "disk_gb", 0) or row.get("disk_gb") or 0) + data_disk_gib
+            ok_nodes: list[int] = []
+            for nid in row.get("node_ids") or []:
+                n_obj = online_by_id.get(int(nid))
+                if n_obj is None:
+                    continue
+                caps = n_obj.capabilities or {}
+                lim = caps.get("limits") or {}
+                max_vcpu = int(caps.get("max_vcpu") or lim.get("max_vcpu") or 0)
+                max_mem = int(caps.get("max_memory_mib") or lim.get("max_memory_mib") or lim.get("max_memory_mb") or 0)
+                max_disk = int(caps.get("max_disk_gib") or lim.get("max_disk_gib") or lim.get("max_disk_gb") or 0)
+                fits = not (
+                    (max_vcpu and t_vcpu > max_vcpu)
+                    or (max_mem and t_mem > max_mem)
+                    or (max_disk and t_disk_total > max_disk)
+                )
+                if fits:
+                    ok_nodes.append(int(nid))
+            info = {
+                "vcpu": t_vcpu, "memory_mb": t_mem, "data_disk_gib": data_disk_gib,
+                "total_disk_gb_with_data": t_disk_total, "per_instance_fit_node_ids": ok_nodes,
+            }
+            return bool(ok_nodes), info
+
+        fit_cache: dict[int, tuple[bool, dict[str, Any]]] = {}
+
+        def row_fit(row: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+            rid = int(row["id"])
+            if rid not in fit_cache:
+                fit_cache[rid] = fit_row(row)
+            return fit_cache[rid]
+
         def eligible_template(row: dict[str, Any]) -> bool:
-            return bool(row.get("node_ids")) and (row.get("backend") != "tcg" or diagnostic)
+            return bool(row.get("node_ids")) and (row.get("backend") != "tcg" or diagnostic) and row_fit(row)[0]
+
         eligible_rows = [row for row in candidate_templates if eligible_template(row)
                          and int(row.get("disk_gb") or 0) * 1024**3 >= estimate["estimated_guest_need_bytes"]]
         estimate["template_candidates"] = [
             {**row, "eligible": eligible_template(row),
-             "disk_ok": int(row.get("disk_gb") or 0) * 1024**3 >= estimate["estimated_guest_need_bytes"]}
+             "disk_ok": int(row.get("disk_gb") or 0) * 1024**3 >= estimate["estimated_guest_need_bytes"],
+             "per_instance_ok": row_fit(row)[0], "per_instance_detail": row_fit(row)[1]}
             for row in candidate_templates
         ]
+        estimate["per_instance_limits_note"] = "模板资源加计划数据盘必须同时不超过所选节点单实例 max_vcpu/max_memory_mib/max_disk_gib 上限"
         if chosen_template_id:
             chosen = next((row for row in eligible_rows if row["id"] == chosen_template_id), None)
             if chosen is None:
-                blockers.append(_blocker("disk_insufficient", "所选环境模板不满足推荐条件或磁盘容量不足", action="adjust_template"))
-                items.append(_item("capacity", "容量估算", "blocked", "所选模板不可用或容量不足", "adjust_template"))
+                sel_row = next((row for row in candidate_templates if int(row["id"]) == int(chosen_template_id)), None)
+                fit_info = row_fit(sel_row)[1] if sel_row else {}
+                detail = {**estimate, "chosen_template_per_instance": fit_info}
+                if sel_row and not row_fit(sel_row)[0]:
+                    msg = (
+                        f"所选模板含数据盘总盘 {fit_info.get('total_disk_gb_with_data')}GiB / 内存 {fit_info.get('memory_mb')}MiB"
+                        f" / vCPU {fit_info.get('vcpu')} 超出节点单实例上限（含数据盘 {fit_info.get('data_disk_gib')}GiB）"
+                    )
+                else:
+                    msg = "所选环境模板不满足推荐条件或磁盘容量不足"
+                blockers.append(_blocker("disk_insufficient", msg, action="adjust_template", detail=detail))
+                items.append(_item("capacity", "容量估算", "blocked", "所选模板不可用、容量不足或超节点单实例上限", "adjust_template"))
             else:
                 estimate["selected_template_id"] = chosen["id"]
         elif eligible_rows:
@@ -1418,7 +1482,10 @@ def _parse_df_available_bytes(output: str) -> int | None:
     lines = [line.strip() for line in (output or "").splitlines() if line.strip()]
     if not lines:
         return None
+    header_text = " ".join(line.lower() for line in lines if "filesystem" in line.lower() or "avail" in line.lower())
     has_avail_header = any("avail" in line.lower() for line in lines)
+    # df -Pk 回退输出为 1024 字节块；df -B1 为 1 字节块——按表头块单位换算成字节，避免把 38GiB 误读成 37MiB。
+    block_multiplier = 1024 if ("1024-blocks" in header_text or "1k-blocks" in header_text) else 1
     for line in reversed(lines):
         lower = line.lower()
         if "avail" in lower or "filesystem" in lower:
@@ -1426,9 +1493,9 @@ def _parse_df_available_bytes(output: str) -> int | None:
         tokens = line.split()
         for idx, token in enumerate(tokens):
             if token.endswith("%") and idx >= 1 and tokens[idx - 1].isdigit():
-                return int(tokens[idx - 1])
+                return int(tokens[idx - 1]) * block_multiplier
         if has_avail_header and tokens and tokens[-1].isdigit():
-            return int(tokens[-1])
+            return int(tokens[-1]) * block_multiplier
     return None
 
 
@@ -1440,9 +1507,11 @@ def check_guest_free_space(
 ) -> dict[str, Any]:
     """启动/传输前实测 Guest 可用空间；仅明确解析到字节数且不足时阻断，解析失败标 unknown 不误伤。"""
     target = path if isinstance(path, str) and path.startswith("/") and ".." not in path.split("/") else "/opt/vvp-app"
+    qtarget = shlex.quote(target)
+    # 首次部署 /opt/vvp-app 可能尚不存在：向上回溯最近存在的父目录再测其所在文件系统；优先 1B 块输出。
     command = (
-        f"df -B1 --output=avail {shlex.quote(target)} 2>/dev/null || "
-        f"df -B1 {shlex.quote(target)} 2>/dev/null || df -Pk /"
+        f'P={qtarget}; while [ ! -d "$P" ] && [ "$P" != "/" ]; do P=$(dirname "$P"); done; '
+        'df -B1 --output=avail "$P" 2>/dev/null || df -B1 "$P" 2>/dev/null || df -Pk "$P"'
     )
     try:
         result = connector.exec(command, timeout=20)

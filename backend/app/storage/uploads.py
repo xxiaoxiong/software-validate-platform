@@ -14,7 +14,7 @@ from app.storage.local import safe_filename, storage
 
 logger = logging.getLogger(__name__)
 _ACTIVE = ("INIT", "UPLOADING")
-_FINAL = ("ABORTED", "EXPIRED", "COMPLETED")
+_FINAL = ("ABORTED", "EXPIRED", "COMPLETED", "FAILED")
 _FINALIZE_TERMINAL_FAILURES = ("FAILED", "TIMED_OUT", "CANCELLED", "NEEDS_MANUAL_RECOVERY")
 
 
