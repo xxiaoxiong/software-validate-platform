@@ -1,0 +1,55 @@
+{
+  "decision_id": "CG04-D28-D29-WIZARD-RETIREMENT",
+  "recorded_at": "2026-12-28T08:25:00Z",
+  "task_ids": ["CG03", "CG04", "CG06", "CG12", "B03"],
+  "scenario_ids": ["D28", "D29"],
+  "baseline_commit_before_removal": "见 git 历史（首次 S0 提交后工作区）",
+  "removed_files": [
+    {
+      "path": "frontend/src/views/Wizard.vue",
+      "sha256": "5ef984890d290e75b0893a53c0827d19af91fdd0b9ef27193566ec665239600c",
+      "bytes": 59240,
+      "lines": 1212,
+      "replacement": "三步新建流程 frontend/src/views/NewValidation.vue + 任务工作区 frontend/src/views/TaskWorkspace.vue；旧路由 /wizard/:taskId 在 frontend/src/app/router.js 以薄层 redirect 保留并透传 taskId/query/hash",
+      "six_category_review": {
+        "source_and_cli": "frontend/src 全量检索 0 import；无 CLI 直接引用 Vue 文件",
+        "dynamic_calls": "router.js 已改为 redirect，无 import('../views/Wizard.vue') 动态导入；Vite 构建产物无 Wizard chunk（隔离 build 验证 0 个 Wizard 文件）",
+        "doc_links": "无 README/specs 链接指向该源码文件",
+        "api_compat": "旧后端 API 均未改动；新流程使用统一 preflight/orchestrate/taskAction 幂等接口，历史任务状态不受影响",
+        "offline_packaging": "离线前端包为 Vite dist，已不包含该组件；脚本离线包 scripts/p8/package_offline.py 按打包清单不受影响",
+        "tests_and_platform": "router.spec.ts 与 TaskWorkspaceV4/NewValidationFlow 组件测试通过（50 项 Vitest 全绿）；L2 浏览器深链重定向与键盘操作在 S4 D29/D21 复验，Git 历史保留回滚"
+      }
+    },
+    {
+      "path": "frontend/src/components/domain/ValidationSteps.vue",
+      "sha256": "51c0554fff44a0d4baefa500ceb2f518dc1d36f33a2927a163d5c3199569e295",
+      "bytes": 1620,
+      "lines": 35,
+      "replacement": "旧 9 步导航被 CG04 目标 3 步流程步骤栏（NewValidation.vue）与 7 段业务阶段带（features/workspace/WorkspaceStageStrip.vue）替代；外部引用方仅 Wizard.vue",
+      "six_category_review": "仅 Wizard.vue 静态 import，样式非 scoped 但被替代步骤栏/阶段带替代，0 外部引用"
+    },
+    {
+      "path": "frontend/src/components/domain/CompatibilityPrecheck.vue",
+      "sha256": "ca6cd6799b7abeee42d59bc9d4a59dbfc6ab9bbc82c924f0fed83258a3a049dd",
+      "bytes": 6191,
+      "lines": 114,
+      "replacement": "Compatibility.vue 自带详情弹窗完整渲染结论 counts（PASS/FAIL/RISK/UNVERIFIED/NOT_APPLICABLE）、blocker_failed/blocker_unverified、期望/实际/说明/整改建议全字段；新建预检由 preflightModel.ts + DeployConfirmStep.vue 展示阻断/风险（含未验证兜底）/建议",
+      "six_category_review": "外部引用方仅 Wizard.vue；静态扫描报告确认的独占引用组件；独立兼容矩阵页功能更完整，不丢信息"
+    },
+    {
+      "path": "frontend/src/components/domain/ReproductionControls.vue",
+      "sha256": "6edbacbea354143b8e335354604b64e39fcf4c5ac44391c6d5117a42ef1285a3",
+      "bytes": 6208,
+      "lines": 94,
+      "replacement": "节点选择（DeployConfirmStep.vue 新增 data-testid=aside-node-select → draft.node_id → OrchestrateBody.node_id）+ 模板候选选择（aside-template-select → template_id）+ 时区/swappiness 由模板 system_profile 与 planning.py 受控 profile 承接 + 调整理由 confirm_note（写入审计）",
+      "six_category_review": "外部引用方仅 Wizard.vue；planning.py 预检/编排使用 draft node_id/template_id/confirm_note 统一入口，不再维护旧 revision plan API 双流程"
+    }
+  ],
+  "explicitly_preserved_live_files": [
+    {"path": "frontend/src/views/ValidationTasks.vue", "reason": "CG04 明令保留的有效任务列表，Workbench.vue 列表视图复用，禁止删除"},
+    {"path": "frontend/src/views/ValidationAttemptDetail.vue", "reason": "router.js 命名路由 validation-attempt-modern 与工作台链接仍引用，LIVE"},
+    {"path": "frontend/src/components/domain/AcceptancePanel.vue", "reason": "Deployments.vue 有效引用（LIVE）"},
+    {"path": "frontend/src/components/domain/DeploymentSteps.vue", "reason": "Deployments.vue 有效引用（LIVE）"}
+  ],
+  "rollback": "git restore <commit> -- frontend/src/views/Wizard.vue frontend/src/components/domain/ValidationSteps.vue frontend/src/components/domain/CompatibilityPrecheck.vue frontend/src/components/domain/ReproductionControls.vue 并恢复 router 旧 import（仅在浏览器深链回归失败时执行）"
+}

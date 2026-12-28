@@ -1,0 +1,4910 @@
+{
+  "meta": {
+    "scanner_version": "1.0.0",
+    "scanned_at": "2026-12-28T08:24:49.096524Z",
+    "commit": "2c919474e94effc8a49c517ef61be43366ca3d04",
+    "dirty": true,
+    "root": "D:\\MyPersonalFile\\MyStudyFile\\AI\\MyCode\\SoftwareValidatePlatform",
+    "git_tracked_files": 510,
+    "scanned_files": 632,
+    "directory_nodes": 89,
+    "files_by_top_dir": {
+      ".": 6,
+      ".github": 3,
+      "agents": 23,
+      "backend": 161,
+      "deploy": 11,
+      "docker": 4,
+      "docs": 36,
+      "frontend": 122,
+      "scripts": 197,
+      "shared": 10,
+      "specs": 28,
+      "testdata": 31
+    },
+    "physical_lines_by_language": {
+      "go": 5483,
+      "js": 1466,
+      "md": 6106,
+      "other": 38562,
+      "ps1": 1195,
+      "py": 78163,
+      "sh": 3110,
+      "ts": 4347,
+      "vue": 17383
+    }
+  },
+  "entries": {
+    "frontend_routes": [],
+    "router_dynamic_imports": [
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/Admin.vue",
+        "target": "frontend/src/views/Admin.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/AppAuthRedirect.vue",
+        "target": "frontend/src/views/AppAuthRedirect.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/Compatibility.vue",
+        "target": "frontend/src/views/Compatibility.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/Deployments.vue",
+        "target": "frontend/src/views/Deployments.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/DiagnosticsCenter.vue",
+        "target": "frontend/src/views/DiagnosticsCenter.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/Environments.vue",
+        "target": "frontend/src/views/Environments.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/NewValidation.vue",
+        "target": "frontend/src/views/NewValidation.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/Products.vue",
+        "target": "frontend/src/views/Products.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/Reports.vue",
+        "target": "frontend/src/views/Reports.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/SandboxDetail.vue",
+        "target": "frontend/src/views/SandboxDetail.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/Sandboxes.vue",
+        "target": "frontend/src/views/Sandboxes.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/TaskWorkspace.vue",
+        "target": "frontend/src/views/TaskWorkspace.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/ValidationAttemptDetail.vue",
+        "target": "frontend/src/views/ValidationAttemptDetail.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/ValidationAttemptDetail.vue",
+        "target": "frontend/src/views/ValidationAttemptDetail.vue",
+        "exists": true,
+        "router": true
+      },
+      {
+        "from_file": "frontend/src/app/router.js",
+        "specifier": "../views/Workbench.vue",
+        "target": "frontend/src/views/Workbench.vue",
+        "exists": true,
+        "router": true
+      }
+    ],
+    "backend_api_routes_count": 201,
+    "backend_api_routes": [
+      {
+        "method": "POST",
+        "path": "/auth/login",
+        "handler": "login",
+        "file": "backend/app/api/auth.py",
+        "decorator": "router.post('/auth/login', response_model=LoginResponse)"
+      },
+      {
+        "method": "POST",
+        "path": "/auth/logout",
+        "handler": "logout",
+        "file": "backend/app/api/auth.py",
+        "decorator": "router.post('/auth/logout')"
+      },
+      {
+        "method": "POST",
+        "path": "/auth/password",
+        "handler": "change_password",
+        "file": "backend/app/api/auth.py",
+        "decorator": "router.post('/auth/password')"
+      },
+      {
+        "method": "GET",
+        "path": "/dashboard",
+        "handler": "dashboard",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.get('/dashboard')"
+      },
+      {
+        "method": "GET",
+        "path": "/execution-nodes",
+        "handler": "list_nodes",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.get('/execution-nodes')"
+      },
+      {
+        "method": "POST",
+        "path": "/execution-nodes",
+        "handler": "create_node",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.post('/execution-nodes', status_code=201)"
+      },
+      {
+        "method": "PATCH",
+        "path": "/execution-nodes/{node_id}/admission",
+        "handler": "update_node_admission",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.patch('/execution-nodes/{node_id}/admission')"
+      },
+      {
+        "method": "POST",
+        "path": "/execution-nodes/{node_id}/reconcile",
+        "handler": "reconcile",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.post('/execution-nodes/{node_id}/reconcile', status_code=202)"
+      },
+      {
+        "method": "POST",
+        "path": "/execution-nodes/{node_id}/sync",
+        "handler": "sync_node",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.post('/execution-nodes/{node_id}/sync')"
+      },
+      {
+        "method": "GET",
+        "path": "/healthz",
+        "handler": "healthz",
+        "file": "backend/app/main.py",
+        "decorator": "app.get('/healthz', response_class=PlainTextResponse)"
+      },
+      {
+        "method": "GET",
+        "path": "/jobs/{job_id}",
+        "handler": "get_job",
+        "file": "backend/app/api/jobs.py",
+        "decorator": "router.get('/jobs/{job_id}')"
+      },
+      {
+        "method": "POST",
+        "path": "/jobs/{job_id}/cancel",
+        "handler": "cancel_job",
+        "file": "backend/app/api/jobs.py",
+        "decorator": "router.post('/jobs/{job_id}/cancel')"
+      },
+      {
+        "method": "GET",
+        "path": "/jobs/{job_id}/events",
+        "handler": "list_events",
+        "file": "backend/app/api/jobs.py",
+        "decorator": "router.get('/jobs/{job_id}/events')"
+      },
+      {
+        "method": "GET",
+        "path": "/jobs/{job_id}/stream",
+        "handler": "stream_events",
+        "file": "backend/app/api/jobs.py",
+        "decorator": "router.get('/jobs/{job_id}/stream')"
+      },
+      {
+        "method": "GET",
+        "path": "/me",
+        "handler": "me",
+        "file": "backend/app/api/auth.py",
+        "decorator": "router.get('/me', response_model=UserOut)"
+      },
+      {
+        "method": "GET",
+        "path": "/metrics",
+        "handler": "metrics",
+        "file": "backend/app/main.py",
+        "decorator": "app.get('/metrics', response_class=PlainTextResponse)"
+      },
+      {
+        "method": "GET",
+        "path": "/preview/authorize",
+        "handler": "preview_authorize",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.get('/preview/authorize')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects",
+        "handler": "list_projects",
+        "file": "backend/app/api/projects.py",
+        "decorator": "router.get('/projects', response_model=list[ProjectOut])"
+      },
+      {
+        "method": "POST",
+        "path": "/projects",
+        "handler": "create_project",
+        "file": "backend/app/api/projects.py",
+        "decorator": "router.post('/projects', response_model=ProjectOut, status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}",
+        "handler": "get_project_detail",
+        "file": "backend/app/api/projects.py",
+        "decorator": "router.get('/projects/{project_id}', response_model=ProjectOut)"
+      },
+      {
+        "method": "PATCH",
+        "path": "/projects/{project_id}",
+        "handler": "update_project",
+        "file": "backend/app/api/projects.py",
+        "decorator": "router.patch('/projects/{project_id}', response_model=ProjectOut)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/application-endpoints",
+        "handler": "list_endpoints",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.get('/projects/{project_id}/application-endpoints')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/application-endpoints",
+        "handler": "declare_endpoint",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.post('/projects/{project_id}/application-endpoints', status_code=201)"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/application-endpoints/suggest",
+        "handler": "suggest_endpoints_api",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.post('/projects/{project_id}/application-endpoints/suggest')"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/application-endpoints/{endpoint_id}",
+        "handler": "delete_endpoint",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.delete('/projects/{project_id}/application-endpoints/{endpoint_id}')"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/application-endpoints/{endpoint_id}/access",
+        "handler": "endpoint_access_revoke",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.delete('/projects/{project_id}/application-endpoints/{endpoint_id}/access')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/application-endpoints/{endpoint_id}/access",
+        "handler": "endpoint_access",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.post('/projects/{project_id}/application-endpoints/{endpoint_id}/access')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/application-endpoints/{endpoint_id}/probe",
+        "handler": "probe_endpoint_api",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.post('/projects/{project_id}/application-endpoints/{endpoint_id}/probe')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/artifacts",
+        "handler": "list_artifacts",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.get('/projects/{project_id}/artifacts')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/artifacts/upload-sessions",
+        "handler": "create_upload_session",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.post('/projects/{project_id}/artifacts/upload-sessions', status_code=201)"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/artifacts/upload-sessions/{session_id}",
+        "handler": "abort_upload_session",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.delete('/projects/{project_id}/artifacts/upload-sessions/{session_id}', status_code=204)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/artifacts/upload-sessions/{session_id}",
+        "handler": "get_upload_session",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.get('/projects/{project_id}/artifacts/upload-sessions/{session_id}')"
+      },
+      {
+        "method": "PUT",
+        "path": "/projects/{project_id}/artifacts/upload-sessions/{session_id}/chunks/{index}",
+        "handler": "upload_chunk",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.put('/projects/{project_id}/artifacts/upload-sessions/{session_id}/chunks/{index}')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/artifacts/upload-sessions/{session_id}/complete",
+        "handler": "complete_upload",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.post('/projects/{project_id}/artifacts/upload-sessions/{session_id}/complete', status_code=202)"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/artifacts/{artifact_id}",
+        "handler": "delete_artifact",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.delete('/projects/{project_id}/artifacts/{artifact_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/artifacts/{artifact_id}",
+        "handler": "get_artifact",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.get('/projects/{project_id}/artifacts/{artifact_id}')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/artifacts/{artifact_id}/analyze",
+        "handler": "reanalyze_artifact",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.post('/projects/{project_id}/artifacts/{artifact_id}/analyze')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/artifacts/{artifact_id}/download",
+        "handler": "download_artifact",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.get('/projects/{project_id}/artifacts/{artifact_id}/download')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/artifacts/{artifact_id}/preview",
+        "handler": "preview_artifact_text",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.get('/projects/{project_id}/artifacts/{artifact_id}/preview')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/audit-logs",
+        "handler": "audit_logs",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.get('/projects/{project_id}/audit-logs')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/collectors",
+        "handler": "collectors",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.get('/projects/{project_id}/collectors')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/collectors/{architecture}/download",
+        "handler": "download_collector",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.get('/projects/{project_id}/collectors/{architecture}/download')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/compatibility-matrix",
+        "handler": "compatibility_matrix",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.get('/projects/{project_id}/compatibility-matrix')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/compatibility-matrix/grid",
+        "handler": "compatibility_grid",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.get('/projects/{project_id}/compatibility-matrix/grid')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/compatibility-runs",
+        "handler": "list_runs",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.get('/projects/{project_id}/compatibility-runs')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/compatibility-runs",
+        "handler": "create_compatibility_run",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.post('/projects/{project_id}/compatibility-runs', status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/compatibility-runs/{run_id}",
+        "handler": "get_run",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.get('/projects/{project_id}/compatibility-runs/{run_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/contracts/{contract_id}",
+        "handler": "get_contract",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.get('/projects/{project_id}/contracts/{contract_id}')"
+      },
+      {
+        "method": "PUT",
+        "path": "/projects/{project_id}/contracts/{contract_id}",
+        "handler": "update_contract",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.put('/projects/{project_id}/contracts/{contract_id}')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/contracts/{contract_id}/publish",
+        "handler": "publish_contract",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.post('/projects/{project_id}/contracts/{contract_id}/publish')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/customers",
+        "handler": "list_customers",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.get('/projects/{project_id}/customers')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/customers",
+        "handler": "create_customer",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.post('/projects/{project_id}/customers', status_code=201)"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/customers/{customer_id}",
+        "handler": "delete_customer",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.delete('/projects/{project_id}/customers/{customer_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/delivery-bundles",
+        "handler": "list_bundles",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.get('/projects/{project_id}/delivery-bundles')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/delivery-bundles",
+        "handler": "create_bundle",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.post('/projects/{project_id}/delivery-bundles', status_code=201)"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/delivery-bundles/{bundle_id}",
+        "handler": "delete_bundle",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.delete('/projects/{project_id}/delivery-bundles/{bundle_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/delivery-bundles/{bundle_id}",
+        "handler": "get_bundle",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.get('/projects/{project_id}/delivery-bundles/{bundle_id}')"
+      },
+      {
+        "method": "PUT",
+        "path": "/projects/{project_id}/delivery-bundles/{bundle_id}",
+        "handler": "update_bundle",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.put('/projects/{project_id}/delivery-bundles/{bundle_id}')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/delivery-bundles/{bundle_id}/publish",
+        "handler": "publish_bundle",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.post('/projects/{project_id}/delivery-bundles/{bundle_id}/publish')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/delivery-bundles/{bundle_id}/revise",
+        "handler": "revise_bundle",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.post('/projects/{project_id}/delivery-bundles/{bundle_id}/revise', status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/deployment-runs",
+        "handler": "list_deployment_runs",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.get('/projects/{project_id}/deployment-runs')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/deployment-runs",
+        "handler": "create_deployment_run",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.post('/projects/{project_id}/deployment-runs', status_code=202)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/deployment-runs/{run_id}",
+        "handler": "get_deployment_run",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.get('/projects/{project_id}/deployment-runs/{run_id}')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/deployment-runs/{run_id}/acceptance",
+        "handler": "submit_acceptance",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.post('/projects/{project_id}/deployment-runs/{run_id}/acceptance', status_code=201)"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/deployment-runs/{run_id}/checks",
+        "handler": "trigger_checks",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.post('/projects/{project_id}/deployment-runs/{run_id}/checks', status_code=202)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/deployment-runs/{run_id}/recovery",
+        "handler": "inspect_deployment_recovery",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.get('/projects/{project_id}/deployment-runs/{run_id}/recovery')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/deployment-runs/{run_id}/reports",
+        "handler": "create_report",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.post('/projects/{project_id}/deployment-runs/{run_id}/reports', status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/deployment-runs/{run_id}/steps/{step_id}/log",
+        "handler": "get_step_log",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.get('/projects/{project_id}/deployment-runs/{run_id}/steps/{step_id}/log')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/diagnostics/event-catalog",
+        "handler": "project_event_catalog",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/projects/{project_id}/diagnostics/event-catalog')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/diagnostics/events",
+        "handler": "project_events",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/projects/{project_id}/diagnostics/events')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/diagnostics/events/{event_id}",
+        "handler": "project_event_detail",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/projects/{project_id}/diagnostics/events/{event_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/diagnostics/exports",
+        "handler": "list_project_exports",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/projects/{project_id}/diagnostics/exports')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/diagnostics/exports",
+        "handler": "create_project_export",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.post('/projects/{project_id}/diagnostics/exports')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/diagnostics/exports/preview",
+        "handler": "preview_project_export",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.post('/projects/{project_id}/diagnostics/exports/preview')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/diagnostics/exports/{export_id}",
+        "handler": "get_project_export",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/projects/{project_id}/diagnostics/exports/{export_id}')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/diagnostics/exports/{export_id}/cancel",
+        "handler": "cancel_project_export",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.post('/projects/{project_id}/diagnostics/exports/{export_id}/cancel')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/diagnostics/exports/{export_id}/download",
+        "handler": "download_project_export",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/projects/{project_id}/diagnostics/exports/{export_id}/download')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/diagnostics/logs/{log_id}",
+        "handler": "project_log_segment",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/projects/{project_id}/diagnostics/logs/{log_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/diagnostics/stream",
+        "handler": "project_stream",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/projects/{project_id}/diagnostics/stream')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/diagnostics/summary",
+        "handler": "project_summary",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/projects/{project_id}/diagnostics/summary')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/environment-diffs",
+        "handler": "diff_snapshots",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.post('/projects/{project_id}/environment-diffs')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/environment-profiles",
+        "handler": "list_profiles",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.get('/projects/{project_id}/environment-profiles')"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/environment-profiles/{profile_id}",
+        "handler": "delete_profile",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.delete('/projects/{project_id}/environment-profiles/{profile_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/environment-profiles/{profile_id}",
+        "handler": "get_profile",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.get('/projects/{project_id}/environment-profiles/{profile_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/environment-profiles/{profile_id}/snapshots",
+        "handler": "list_profile_snapshots",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.get('/projects/{project_id}/environment-profiles/{profile_id}/snapshots')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/environment-reports/import",
+        "handler": "import_report",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.post('/projects/{project_id}/environment-reports/import', status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/environment-snapshots",
+        "handler": "list_snapshots",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.get('/projects/{project_id}/environment-snapshots')"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/environment-snapshots/{snapshot_id}",
+        "handler": "delete_snapshot",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.delete('/projects/{project_id}/environment-snapshots/{snapshot_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/environment-snapshots/{snapshot_id}",
+        "handler": "get_snapshot",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.get('/projects/{project_id}/environment-snapshots/{snapshot_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/environment-snapshots/{snapshot_id}/raw",
+        "handler": "download_raw_report",
+        "file": "backend/app/api/environment.py",
+        "decorator": "router.get('/projects/{project_id}/environment-snapshots/{snapshot_id}/raw')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/jobs",
+        "handler": "list_jobs",
+        "file": "backend/app/api/jobs.py",
+        "decorator": "router.get('/projects/{project_id}/jobs')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/jobs/{job_id}",
+        "handler": "get_project_job",
+        "file": "backend/app/api/jobs.py",
+        "decorator": "router.get('/projects/{project_id}/jobs/{job_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/knowledge-notes",
+        "handler": "list_notes",
+        "file": "backend/app/api/knowledge.py",
+        "decorator": "router.get('/projects/{project_id}/knowledge-notes')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/knowledge-notes",
+        "handler": "create_note",
+        "file": "backend/app/api/knowledge.py",
+        "decorator": "router.post('/projects/{project_id}/knowledge-notes', status_code=201)"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/knowledge-notes/{note_id}",
+        "handler": "delete_note",
+        "file": "backend/app/api/knowledge.py",
+        "decorator": "router.delete('/projects/{project_id}/knowledge-notes/{note_id}', status_code=204)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/knowledge-notes/{note_id}",
+        "handler": "get_note",
+        "file": "backend/app/api/knowledge.py",
+        "decorator": "router.get('/projects/{project_id}/knowledge-notes/{note_id}')"
+      },
+      {
+        "method": "PATCH",
+        "path": "/projects/{project_id}/knowledge-notes/{note_id}",
+        "handler": "update_note",
+        "file": "backend/app/api/knowledge.py",
+        "decorator": "router.patch('/projects/{project_id}/knowledge-notes/{note_id}')"
+      },
+      {
+        "method": "PATCH",
+        "path": "/projects/{project_id}/manual-sessions/{session_id}",
+        "handler": "patch_manual_session",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.patch('/projects/{project_id}/manual-sessions/{session_id}')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/manual-sessions/{session_id}/convert",
+        "handler": "convert_manual_session",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.post('/projects/{project_id}/manual-sessions/{session_id}/convert')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/manual-sessions/{session_id}/verify",
+        "handler": "verify_manual_session",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.post('/projects/{project_id}/manual-sessions/{session_id}/verify')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/member-candidates",
+        "handler": "list_member_candidates",
+        "file": "backend/app/api/projects.py",
+        "decorator": "router.get('/projects/{project_id}/member-candidates')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/members",
+        "handler": "list_members",
+        "file": "backend/app/api/projects.py",
+        "decorator": "router.get('/projects/{project_id}/members')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/members",
+        "handler": "add_member",
+        "file": "backend/app/api/projects.py",
+        "decorator": "router.post('/projects/{project_id}/members', status_code=201)"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/members/{user_id}",
+        "handler": "remove_member",
+        "file": "backend/app/api/projects.py",
+        "decorator": "router.delete('/projects/{project_id}/members/{user_id}', status_code=204)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/os-images",
+        "handler": "list_images",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.get('/projects/{project_id}/os-images')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/os-images",
+        "handler": "create_image",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/os-images', status_code=201)"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/os-images/{image_id}/probe",
+        "handler": "probe_image_endpoint",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/os-images/{image_id}/probe', status_code=202)"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/os-images/{image_id}/verify",
+        "handler": "verify_image",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/os-images/{image_id}/verify')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/preview-sessions",
+        "handler": "list_previews",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.get('/projects/{project_id}/preview-sessions')"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/preview-sessions/{preview_id}",
+        "handler": "revoke_preview",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.delete('/projects/{project_id}/preview-sessions/{preview_id}', status_code=204)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/product-versions/{version_id}/acceptance-checklists",
+        "handler": "list_checklists",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.get('/projects/{project_id}/product-versions/{version_id}/acceptance-checklists')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/product-versions/{version_id}/acceptance-checklists",
+        "handler": "publish_checklist",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.post('/projects/{project_id}/product-versions/{version_id}/acceptance-checklists', status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/product-versions/{version_id}/contracts",
+        "handler": "list_contracts",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.get('/projects/{project_id}/product-versions/{version_id}/contracts')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/product-versions/{version_id}/contracts",
+        "handler": "create_contract",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.post('/projects/{project_id}/product-versions/{version_id}/contracts', status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/product-versions/{version_id}/recipes",
+        "handler": "list_recipes",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.get('/projects/{project_id}/product-versions/{version_id}/recipes')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/product-versions/{version_id}/recipes",
+        "handler": "create_recipe",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.post('/projects/{project_id}/product-versions/{version_id}/recipes', status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/products",
+        "handler": "list_products",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.get('/projects/{project_id}/products')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/products",
+        "handler": "create_product",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.post('/projects/{project_id}/products', status_code=201)"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/products/resolve",
+        "handler": "resolve_product",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.post('/projects/{project_id}/products/resolve')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/products/suggest",
+        "handler": "suggest_product",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.post('/projects/{project_id}/products/suggest')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/products/{product_id}",
+        "handler": "get_product",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.get('/projects/{project_id}/products/{product_id}')"
+      },
+      {
+        "method": "PUT",
+        "path": "/projects/{project_id}/products/{product_id}",
+        "handler": "edit_product",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.put('/projects/{project_id}/products/{product_id}')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/products/{product_id}/versions",
+        "handler": "create_version",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.post('/projects/{project_id}/products/{product_id}/versions', status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/products/{product_id}/versions/{version_id}/validation-history",
+        "handler": "product_validation_history",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.get('/projects/{project_id}/products/{product_id}/versions/{version_id}/validation-history')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/read-tickets",
+        "handler": "issue_read_ticket",
+        "file": "backend/app/api/read_tickets.py",
+        "decorator": "router.post('/projects/{project_id}/read-tickets', status_code=201)"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/read-tickets/{ticket_id}",
+        "handler": "revoke_read_ticket",
+        "file": "backend/app/api/read_tickets.py",
+        "decorator": "router.delete('/projects/{project_id}/read-tickets/{ticket_id}', status_code=204)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/recipes/{recipe_id}",
+        "handler": "get_recipe",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.get('/projects/{project_id}/recipes/{recipe_id}')"
+      },
+      {
+        "method": "PUT",
+        "path": "/projects/{project_id}/recipes/{recipe_id}",
+        "handler": "update_recipe",
+        "file": "backend/app/api/products.py",
+        "decorator": "router.put('/projects/{project_id}/recipes/{recipe_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/reports",
+        "handler": "list_reports",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.get('/projects/{project_id}/reports')"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/reports/{report_id}",
+        "handler": "delete_report",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.delete('/projects/{project_id}/reports/{report_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/reports/{report_id}",
+        "handler": "get_report",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.get('/projects/{project_id}/reports/{report_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/reports/{report_id}/download",
+        "handler": "download_report",
+        "file": "backend/app/api/deployment.py",
+        "decorator": "router.get('/projects/{project_id}/reports/{report_id}/download')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/reproduction-plans",
+        "handler": "list_plans",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.get('/projects/{project_id}/reproduction-plans')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/reproduction-plans",
+        "handler": "create_plan",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.post('/projects/{project_id}/reproduction-plans', status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/reproduction-plans/{plan_id}",
+        "handler": "get_plan",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.get('/projects/{project_id}/reproduction-plans/{plan_id}')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/reproduction-plans/{plan_id}/confirm",
+        "handler": "confirm_plan",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.post('/projects/{project_id}/reproduction-plans/{plan_id}/confirm')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/reproduction-plans/{plan_id}/revise",
+        "handler": "revise_plan",
+        "file": "backend/app/api/compatibility.py",
+        "decorator": "router.post('/projects/{project_id}/reproduction-plans/{plan_id}/revise', status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/resources",
+        "handler": "project_resources",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.get('/projects/{project_id}/resources')"
+      },
+      {
+        "method": "PUT",
+        "path": "/projects/{project_id}/sandbox-quota",
+        "handler": "update_sandbox_quota",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.put('/projects/{project_id}/sandbox-quota')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/sandbox-templates",
+        "handler": "list_templates",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.get('/projects/{project_id}/sandbox-templates')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandbox-templates",
+        "handler": "create_template",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandbox-templates', status_code=201)"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandbox-templates/{template_id}/duplicate",
+        "handler": "duplicate_template",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandbox-templates/{template_id}/duplicate', status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/sandboxes",
+        "handler": "list_sandboxes",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.get('/projects/{project_id}/sandboxes')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandboxes",
+        "handler": "create_sandbox_endpoint",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandboxes', status_code=202)"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}",
+        "handler": "delete_sandbox_endpoint",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.delete('/projects/{project_id}/sandboxes/{sandbox_id}', status_code=202)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}",
+        "handler": "get_sandbox",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.get('/projects/{project_id}/sandboxes/{sandbox_id}')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/egress/revoke",
+        "handler": "revoke_sandbox_egress",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandboxes/{sandbox_id}/egress/revoke')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/extend",
+        "handler": "extend_sandbox_endpoint",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandboxes/{sandbox_id}/extend')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/files",
+        "handler": "list_files",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.get('/projects/{project_id}/sandboxes/{sandbox_id}/files')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/files/content",
+        "handler": "read_file",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.get('/projects/{project_id}/sandboxes/{sandbox_id}/files/content')"
+      },
+      {
+        "method": "PUT",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/files/content",
+        "handler": "write_file",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.put('/projects/{project_id}/sandboxes/{sandbox_id}/files/content')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/files/download",
+        "handler": "download_file",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.get('/projects/{project_id}/sandboxes/{sandbox_id}/files/download')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/files/from-artifact",
+        "handler": "copy_artifact_to_guest",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandboxes/{sandbox_id}/files/from-artifact')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/files/upload",
+        "handler": "upload_file",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandboxes/{sandbox_id}/files/upload')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/preview-sessions",
+        "handler": "create_preview",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandboxes/{sandbox_id}/preview-sessions', status_code=201)"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/reset",
+        "handler": "reset_sandbox_endpoint",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandboxes/{sandbox_id}/reset', status_code=202)"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/snapshots",
+        "handler": "snapshot_endpoint",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandboxes/{sandbox_id}/snapshots')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/start",
+        "handler": "start_sandbox_endpoint",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandboxes/{sandbox_id}/start', status_code=202)"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/stop",
+        "handler": "stop_sandbox_endpoint",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandboxes/{sandbox_id}/stop', status_code=202)"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/sandboxes/{sandbox_id}/terminal-sessions",
+        "handler": "create_terminal_session",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/sandboxes/{sandbox_id}/terminal-sessions', status_code=201)"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/terminal-sessions/{session_id}/close",
+        "handler": "close_terminal_session",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.post('/projects/{project_id}/terminal-sessions/{session_id}/close')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/validation-tasks",
+        "handler": "list_tasks",
+        "file": "backend/app/api/validation.py",
+        "decorator": "router.get('/projects/{project_id}/validation-tasks')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/validation-tasks",
+        "handler": "create_task",
+        "file": "backend/app/api/validation.py",
+        "decorator": "router.post('/projects/{project_id}/validation-tasks', status_code=201)"
+      },
+      {
+        "method": "DELETE",
+        "path": "/projects/{project_id}/validation-tasks/{task_id}",
+        "handler": "delete_task",
+        "file": "backend/app/api/validation.py",
+        "decorator": "router.delete('/projects/{project_id}/validation-tasks/{task_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/validation-tasks/{task_id}",
+        "handler": "get_task",
+        "file": "backend/app/api/validation.py",
+        "decorator": "router.get('/projects/{project_id}/validation-tasks/{task_id}')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/validation-tasks/{task_id}/attempts",
+        "handler": "create_attempt",
+        "file": "backend/app/api/validation.py",
+        "decorator": "router.post('/projects/{project_id}/validation-tasks/{task_id}/attempts', status_code=201)"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/validation-tasks/{task_id}/attempts/{attempt_id}",
+        "handler": "get_attempt",
+        "file": "backend/app/api/validation.py",
+        "decorator": "router.get('/projects/{project_id}/validation-tasks/{task_id}/attempts/{attempt_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/validation-tasks/{task_id}/diagnostics",
+        "handler": "project_task_diagnostics",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/projects/{project_id}/validation-tasks/{task_id}/diagnostics')"
+      },
+      {
+        "method": "PATCH",
+        "path": "/projects/{project_id}/validation-tasks/{task_id}/draft",
+        "handler": "patch_draft",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.patch('/projects/{project_id}/validation-tasks/{task_id}/draft')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/validation-tasks/{task_id}/manual-session",
+        "handler": "get_manual_session",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.get('/projects/{project_id}/validation-tasks/{task_id}/manual-session')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/validation-tasks/{task_id}/orchestrate",
+        "handler": "orchestrate",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.post('/projects/{project_id}/validation-tasks/{task_id}/orchestrate')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/validation-tasks/{task_id}/orchestrate/resume",
+        "handler": "resume",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.post('/projects/{project_id}/validation-tasks/{task_id}/orchestrate/resume')"
+      },
+      {
+        "method": "POST",
+        "path": "/projects/{project_id}/validation-tasks/{task_id}/preflight",
+        "handler": "preflight",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.post('/projects/{project_id}/validation-tasks/{task_id}/preflight')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/validation-tasks/{task_id}/workspace",
+        "handler": "task_workspace",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.get('/projects/{project_id}/validation-tasks/{task_id}/workspace')"
+      },
+      {
+        "method": "GET",
+        "path": "/projects/{project_id}/workbench",
+        "handler": "workbench_summary",
+        "file": "backend/app/api/workbench.py",
+        "decorator": "router.get('/projects/{project_id}/workbench')"
+      },
+      {
+        "method": "GET",
+        "path": "/readyz",
+        "handler": "readyz",
+        "file": "backend/app/main.py",
+        "decorator": "app.get('/readyz')"
+      },
+      {
+        "method": "GET",
+        "path": "/system/audit-policy",
+        "handler": "get_audit_policy",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/system/audit-policy')"
+      },
+      {
+        "method": "PUT",
+        "path": "/system/audit-policy",
+        "handler": "put_audit_policy",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.put('/system/audit-policy')"
+      },
+      {
+        "method": "POST",
+        "path": "/system/audit-policy/cleanup",
+        "handler": "cleanup_audit_policy",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.post('/system/audit-policy/cleanup')"
+      },
+      {
+        "method": "GET",
+        "path": "/system/diagnostics/events",
+        "handler": "system_events",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/system/diagnostics/events')"
+      },
+      {
+        "method": "GET",
+        "path": "/system/diagnostics/events/{event_id}",
+        "handler": "system_event_detail",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/system/diagnostics/events/{event_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/system/diagnostics/exports",
+        "handler": "list_system_exports",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/system/diagnostics/exports')"
+      },
+      {
+        "method": "POST",
+        "path": "/system/diagnostics/exports",
+        "handler": "create_system_export",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.post('/system/diagnostics/exports')"
+      },
+      {
+        "method": "POST",
+        "path": "/system/diagnostics/exports/preview",
+        "handler": "preview_system_export",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.post('/system/diagnostics/exports/preview')"
+      },
+      {
+        "method": "GET",
+        "path": "/system/diagnostics/exports/{export_id}",
+        "handler": "get_system_export",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/system/diagnostics/exports/{export_id}')"
+      },
+      {
+        "method": "POST",
+        "path": "/system/diagnostics/exports/{export_id}/cancel",
+        "handler": "cancel_system_export",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.post('/system/diagnostics/exports/{export_id}/cancel')"
+      },
+      {
+        "method": "GET",
+        "path": "/system/diagnostics/exports/{export_id}/download",
+        "handler": "download_system_export",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/system/diagnostics/exports/{export_id}/download')"
+      },
+      {
+        "method": "GET",
+        "path": "/system/diagnostics/logs/{log_id}",
+        "handler": "system_log_segment",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/system/diagnostics/logs/{log_id}')"
+      },
+      {
+        "method": "GET",
+        "path": "/system/diagnostics/self-check",
+        "handler": "system_self_check",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/system/diagnostics/self-check')"
+      },
+      {
+        "method": "GET",
+        "path": "/system/diagnostics/stream",
+        "handler": "system_stream",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/system/diagnostics/stream')"
+      },
+      {
+        "method": "GET",
+        "path": "/system/diagnostics/summary",
+        "handler": "system_summary",
+        "file": "backend/app/api/diagnostics.py",
+        "decorator": "router.get('/system/diagnostics/summary')"
+      },
+      {
+        "method": "POST",
+        "path": "/system/reap",
+        "handler": "trigger_reap",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.post('/system/reap', status_code=202)"
+      },
+      {
+        "method": "GET",
+        "path": "/system/settings",
+        "handler": "platform_settings",
+        "file": "backend/app/api/admin.py",
+        "decorator": "router.get('/system/settings')"
+      },
+      {
+        "method": "GET",
+        "path": "/users",
+        "handler": "list_users",
+        "file": "backend/app/api/auth.py",
+        "decorator": "router.get('/users', response_model=list[UserOut] | UserPage)"
+      },
+      {
+        "method": "POST",
+        "path": "/users",
+        "handler": "create_user",
+        "file": "backend/app/api/auth.py",
+        "decorator": "router.post('/users', response_model=UserOut, status_code=201)"
+      },
+      {
+        "method": "PATCH",
+        "path": "/users/{user_id}",
+        "handler": "update_user",
+        "file": "backend/app/api/auth.py",
+        "decorator": "router.patch('/users/{user_id}', response_model=UserOut)"
+      },
+      {
+        "method": "GET",
+        "path": "/version",
+        "handler": "version",
+        "file": "backend/app/main.py",
+        "decorator": "app.get('/version')"
+      },
+      {
+        "method": "WEBSOCKET",
+        "path": "/ws/terminal/{session_id}",
+        "handler": "terminal_ws",
+        "file": "backend/app/api/sandbox.py",
+        "decorator": "router.websocket('/ws/terminal/{session_id}')"
+      },
+      {
+        "method": "GET",
+        "path": null,
+        "handler": "guest_upload_status",
+        "file": "backend/app/api/guest_uploads.py",
+        "decorator": "router.get(PATH + '/{session_id}')"
+      },
+      {
+        "method": "POST",
+        "path": null,
+        "handler": "complete_guest_upload",
+        "file": "backend/app/api/guest_uploads.py",
+        "decorator": "router.post(PATH + '/{session_id}/complete', status_code=201)"
+      },
+      {
+        "method": "POST",
+        "path": null,
+        "handler": "create_guest_upload",
+        "file": "backend/app/api/guest_uploads.py",
+        "decorator": "router.post(PATH, status_code=201)"
+      }
+    ],
+    "task_types": [
+      "artifact.finalize",
+      "audit.retention",
+      "deployment.checks",
+      "deployment.execute",
+      "diagnostic.export",
+      "image.validate",
+      "node.reconcile",
+      "report.generate",
+      "sandbox.collect",
+      "sandbox.create",
+      "sandbox.delete",
+      "sandbox.reap",
+      "sandbox.reset",
+      "sandbox.start",
+      "sandbox.stop",
+      "validation.orchestrate"
+    ],
+    "handlers_count": 16,
+    "cli_python_main_scripts": [
+      "backend/app/cli.py",
+      "backend/app/worker.py",
+      "backend/app/worker_health.py"
+    ],
+    "argparse_commands": [
+      "create-admin",
+      "create-project",
+      "init-db"
+    ],
+    "script_entry_files_count": 196,
+    "sqlalchemy_tables": [
+      "acceptance_checklists",
+      "acceptance_records",
+      "acceptance_signoffs",
+      "access_sessions",
+      "access_tickets",
+      "application_endpoints",
+      "artifacts",
+      "audit_logs",
+      "check_items",
+      "check_runs",
+      "compatibility_items",
+      "compatibility_runs",
+      "contract_versions",
+      "customers",
+      "delivery_bundles",
+      "deployment_recipes",
+      "deployment_runs",
+      "deployment_steps",
+      "diagnostic_events",
+      "diagnostic_exports",
+      "environment_facts",
+      "environment_profiles",
+      "environment_snapshots",
+      "execution_nodes",
+      "job_attempts",
+      "job_events",
+      "jobs",
+      "knowledge_notes",
+      "log_files",
+      "manual_installation_sessions",
+      "os_images",
+      "preview_sessions",
+      "product_versions",
+      "products",
+      "project_members",
+      "projects",
+      "read_tickets",
+      "reports",
+      "reproduction_plans",
+      "reservations",
+      "resource_settings",
+      "sandbox_operations",
+      "sandbox_templates",
+      "sandboxes",
+      "stage_operations",
+      "task_action_records",
+      "terminal_sessions",
+      "upload_sessions",
+      "users",
+      "validation_attempts",
+      "validation_tasks",
+      "worker_heartbeats"
+    ],
+    "pydantic_models_count": 59,
+    "migrations": {
+      "present": true,
+      "valid": true,
+      "heads": [
+        "e7f8a9b0c1d2"
+      ],
+      "revisions": {
+        "2ab7f360c239": {
+          "down_revision": [
+            "f1a84ce30d7b"
+          ],
+          "file": "2ab7f360c239_add_project_sandbox_quota.py"
+        },
+        "a1f2c3d4e5f6": {
+          "down_revision": [
+            "b4864077e8ce"
+          ],
+          "file": "a1f2c3d4e5f6_widen_reproduction_plan_state.py"
+        },
+        "a61fb2d539e4": {
+          "down_revision": [
+            "2ab7f360c239"
+          ],
+          "file": "a61fb2d539e4_widen_job_attempt_status.py"
+        },
+        "b4864077e8ce": {
+          "down_revision": [],
+          "file": "b4864077e8ce_initial_schema.py"
+        },
+        "b709a64fd812": {
+          "down_revision": [
+            "a61fb2d539e4"
+          ],
+          "file": "b709a64fd812_add_read_tickets.py"
+        },
+        "c3d4e5f6a7b8": {
+          "down_revision": [
+            "e1b72af937c4"
+          ],
+          "file": "c3d4e5f6a7b8_v3_workbench_delivery.py"
+        },
+        "c7d9e1f2a3b4": {
+          "down_revision": [
+            "a1f2c3d4e5f6"
+          ],
+          "file": "c7d9e1f2a3b4_add_worker_heartbeats.py"
+        },
+        "d4e6f8a1b2c3": {
+          "down_revision": [
+            "c7d9e1f2a3b4"
+          ],
+          "file": "d4e6f8a1b2c3_add_knowledge_notes.py"
+        },
+        "d5e6f7a8b9c0": {
+          "down_revision": [
+            "c3d4e5f6a7b8"
+          ],
+          "file": "d5e6f7a8b9c0_stable_preview_sessions.py"
+        },
+        "e1b72af937c4": {
+          "down_revision": [
+            "b709a64fd812"
+          ],
+          "file": "e1b72af937c4_bind_guest_upload_sessions.py"
+        },
+        "e6c39af8b4d2": {
+          "down_revision": [
+            "d4e6f8a1b2c3"
+          ],
+          "file": "e6c39af8b4d2_add_acceptance_checklists.py"
+        },
+        "e7f8a9b0c1d2": {
+          "down_revision": [
+            "d5e6f7a8b9c0"
+          ],
+          "file": "e7f8a9b0c1d2_v4_audit_diagnostics_reliability.py"
+        },
+        "f1a84ce30d7b": {
+          "down_revision": [
+            "e6c39af8b4d2"
+          ],
+          "file": "f1a84ce30d7b_add_validation_work.py"
+        }
+      },
+      "files_count": 13,
+      "errors": []
+    },
+    "python_parse_errors": []
+  },
+  "complexity": {
+    "python_files": [
+      {
+        "path": "backend/app/diagnostics/export.py",
+        "lines": 2749,
+        "max_function_lines": 725,
+        "max_cyclomatic": 220,
+        "avg_cyclomatic": 14.44
+      },
+      {
+        "path": "backend/app/sandbox/service.py",
+        "lines": 1933,
+        "max_function_lines": 243,
+        "max_cyclomatic": 110,
+        "avg_cyclomatic": 13.84
+      },
+      {
+        "path": "backend/app/workbench/planning.py",
+        "lines": 1484,
+        "max_function_lines": 481,
+        "max_cyclomatic": 232,
+        "avg_cyclomatic": 17.3
+      },
+      {
+        "path": "backend/app/api/sandbox.py",
+        "lines": 1276,
+        "max_function_lines": 115,
+        "max_cyclomatic": 42,
+        "avg_cyclomatic": 6.71
+      },
+      {
+        "path": "backend/app/diagnostics/query.py",
+        "lines": 1245,
+        "max_function_lines": 205,
+        "max_cyclomatic": 53,
+        "avg_cyclomatic": 13.64
+      },
+      {
+        "path": "backend/app/models.py",
+        "lines": 1185,
+        "max_function_lines": 2,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 1.0
+      },
+      {
+        "path": "backend/app/api/products.py",
+        "lines": 964,
+        "max_function_lines": 116,
+        "max_cyclomatic": 58,
+        "avg_cyclomatic": 9.38
+      },
+      {
+        "path": "backend/app/workbench/orchestrator.py",
+        "lines": 930,
+        "max_function_lines": 421,
+        "max_cyclomatic": 105,
+        "avg_cyclomatic": 20.83
+      },
+      {
+        "path": "backend/app/product/analysis.py",
+        "lines": 853,
+        "max_function_lines": 84,
+        "max_cyclomatic": 36,
+        "avg_cyclomatic": 14.68
+      },
+      {
+        "path": "backend/app/api/deployment.py",
+        "lines": 771,
+        "max_function_lines": 132,
+        "max_cyclomatic": 80,
+        "avg_cyclomatic": 12.42
+      },
+      {
+        "path": "backend/app/api/workbench.py",
+        "lines": 758,
+        "max_function_lines": 165,
+        "max_cyclomatic": 75,
+        "avg_cyclomatic": 8.63
+      },
+      {
+        "path": "backend/app/execution/runner.py",
+        "lines": 753,
+        "max_function_lines": 330,
+        "max_cyclomatic": 103,
+        "avg_cyclomatic": 15.0
+      },
+      {
+        "path": "backend/app/diagnostics/retention.py",
+        "lines": 678,
+        "max_function_lines": 201,
+        "max_cyclomatic": 54,
+        "avg_cyclomatic": 15.1
+      },
+      {
+        "path": "backend/app/audit.py",
+        "lines": 630,
+        "max_function_lines": 54,
+        "max_cyclomatic": 25,
+        "avg_cyclomatic": 5.8
+      },
+      {
+        "path": "backend/app/compatibility/plan.py",
+        "lines": 614,
+        "max_function_lines": 235,
+        "max_cyclomatic": 84,
+        "avg_cyclomatic": 13.11
+      },
+      {
+        "path": "backend/app/sandbox/guest.py",
+        "lines": 606,
+        "max_function_lines": 19,
+        "max_cyclomatic": 8,
+        "avg_cyclomatic": 4.12
+      },
+      {
+        "path": "backend/app/api/admin.py",
+        "lines": 590,
+        "max_function_lines": 91,
+        "max_cyclomatic": 18,
+        "avg_cyclomatic": 5.25
+      },
+      {
+        "path": "backend/app/compatibility/engine.py",
+        "lines": 557,
+        "max_function_lines": 160,
+        "max_cyclomatic": 65,
+        "avg_cyclomatic": 15.11
+      },
+      {
+        "path": "backend/app/diagnostics/guide.py",
+        "lines": 551,
+        "max_function_lines": 413,
+        "max_cyclomatic": 188,
+        "avg_cyclomatic": 33.67
+      },
+      {
+        "path": "backend/app/api/diagnostics.py",
+        "lines": 539,
+        "max_function_lines": 64,
+        "max_cyclomatic": 24,
+        "avg_cyclomatic": 3.41
+      },
+      {
+        "path": "backend/app/product/finalize.py",
+        "lines": 515,
+        "max_function_lines": 275,
+        "max_cyclomatic": 67,
+        "avg_cyclomatic": 13.36
+      },
+      {
+        "path": "backend/app/jobs/queue.py",
+        "lines": 502,
+        "max_function_lines": 60,
+        "max_cyclomatic": 22,
+        "avg_cyclomatic": 9.38
+      },
+      {
+        "path": "backend/app/api/compatibility.py",
+        "lines": 475,
+        "max_function_lines": 47,
+        "max_cyclomatic": 16,
+        "avg_cyclomatic": 6.12
+      },
+      {
+        "path": "backend/app/workbench/endpoints.py",
+        "lines": 455,
+        "max_function_lines": 108,
+        "max_cyclomatic": 40,
+        "avg_cyclomatic": 11.77
+      },
+      {
+        "path": "backend/app/reports/render.py",
+        "lines": 448,
+        "max_function_lines": 245,
+        "max_cyclomatic": 126,
+        "avg_cyclomatic": 45.0
+      },
+      {
+        "path": "backend/app/diagnostics/catalog.py",
+        "lines": 438,
+        "max_function_lines": 59,
+        "max_cyclomatic": 29,
+        "avg_cyclomatic": 11.17
+      },
+      {
+        "path": "backend/app/observability.py",
+        "lines": 394,
+        "max_function_lines": 44,
+        "max_cyclomatic": 8,
+        "avg_cyclomatic": 3.0
+      },
+      {
+        "path": "backend/app/environment/normalize.py",
+        "lines": 391,
+        "max_function_lines": 136,
+        "max_cyclomatic": 30,
+        "avg_cyclomatic": 6.46
+      },
+      {
+        "path": "backend/app/worker.py",
+        "lines": 384,
+        "max_function_lines": 113,
+        "max_cyclomatic": 33,
+        "avg_cyclomatic": 12.71
+      },
+      {
+        "path": "backend/app/api/environment.py",
+        "lines": 381,
+        "max_function_lines": 54,
+        "max_cyclomatic": 18,
+        "avg_cyclomatic": 5.53
+      },
+      {
+        "path": "backend/app/execution/recheck.py",
+        "lines": 350,
+        "max_function_lines": 94,
+        "max_cyclomatic": 30,
+        "avg_cyclomatic": 12.29
+      },
+      {
+        "path": "backend/app/execution/adapters.py",
+        "lines": 345,
+        "max_function_lines": 6,
+        "max_cyclomatic": 5,
+        "avg_cyclomatic": 3.25
+      },
+      {
+        "path": "backend/app/workbench/bundles.py",
+        "lines": 337,
+        "max_function_lines": 50,
+        "max_cyclomatic": 25,
+        "avg_cyclomatic": 10.21
+      },
+      {
+        "path": "backend/app/main.py",
+        "lines": 336,
+        "max_function_lines": 241,
+        "max_cyclomatic": 40,
+        "avg_cyclomatic": 9.83
+      },
+      {
+        "path": "backend/app/compatibility/comparators.py",
+        "lines": 313,
+        "max_function_lines": 78,
+        "max_cyclomatic": 33,
+        "avg_cyclomatic": 11.5
+      },
+      {
+        "path": "backend/app/api/validation.py",
+        "lines": 312,
+        "max_function_lines": 48,
+        "max_cyclomatic": 23,
+        "avg_cyclomatic": 10.3
+      },
+      {
+        "path": "backend/app/execution/checks.py",
+        "lines": 312,
+        "max_function_lines": 89,
+        "max_cyclomatic": 44,
+        "avg_cyclomatic": 15.0
+      },
+      {
+        "path": "backend/app/diagnostics/emit.py",
+        "lines": 271,
+        "max_function_lines": 78,
+        "max_cyclomatic": 59,
+        "avg_cyclomatic": 15.71
+      },
+      {
+        "path": "backend/app/sandbox/backend.py",
+        "lines": 261,
+        "max_function_lines": 6,
+        "max_cyclomatic": 3,
+        "avg_cyclomatic": 3.0
+      },
+      {
+        "path": "backend/app/api/jobs.py",
+        "lines": 248,
+        "max_function_lines": 49,
+        "max_cyclomatic": 19,
+        "avg_cyclomatic": 6.9
+      },
+      {
+        "path": "backend/app/sandbox/offline_packages.py",
+        "lines": 234,
+        "max_function_lines": 60,
+        "max_cyclomatic": 34,
+        "avg_cyclomatic": 14.6
+      },
+      {
+        "path": "backend/app/api/auth.py",
+        "lines": 232,
+        "max_function_lines": 31,
+        "max_cyclomatic": 11,
+        "avg_cyclomatic": 5.43
+      },
+      {
+        "path": "backend/app/api/knowledge.py",
+        "lines": 231,
+        "max_function_lines": 35,
+        "max_cyclomatic": 14,
+        "avg_cyclomatic": 6.75
+      },
+      {
+        "path": "backend/app/sandbox/agent_client.py",
+        "lines": 223,
+        "max_function_lines": 2,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 1.0
+      },
+      {
+        "path": "backend/app/workbench/manual.py",
+        "lines": 213,
+        "max_function_lines": 63,
+        "max_cyclomatic": 34,
+        "avg_cyclomatic": 12.33
+      },
+      {
+        "path": "backend/app/api/projects.py",
+        "lines": 206,
+        "max_function_lines": 29,
+        "max_cyclomatic": 13,
+        "avg_cyclomatic": 4.88
+      },
+      {
+        "path": "backend/app/diagnostics/logs.py",
+        "lines": 195,
+        "max_function_lines": 121,
+        "max_cyclomatic": 28,
+        "avg_cyclomatic": 11.25
+      },
+      {
+        "path": "backend/app/environment/import_service.py",
+        "lines": 186,
+        "max_function_lines": 101,
+        "max_cyclomatic": 10,
+        "avg_cyclomatic": 4.6
+      },
+      {
+        "path": "backend/app/jobs/handlers.py",
+        "lines": 183,
+        "max_function_lines": 30,
+        "max_cyclomatic": 12,
+        "avg_cyclomatic": 2.12
+      },
+      {
+        "path": "backend/app/redaction.py",
+        "lines": 180,
+        "max_function_lines": 25,
+        "max_cyclomatic": 12,
+        "avg_cyclomatic": 6.12
+      },
+      {
+        "path": "backend/app/sandbox/image_probe.py",
+        "lines": 154,
+        "max_function_lines": 106,
+        "max_cyclomatic": 31,
+        "avg_cyclomatic": 15.0
+      },
+      {
+        "path": "backend/app/deps.py",
+        "lines": 145,
+        "max_function_lines": 21,
+        "max_cyclomatic": 8,
+        "avg_cyclomatic": 2.91
+      },
+      {
+        "path": "backend/app/compatibility/cpu.py",
+        "lines": 143,
+        "max_function_lines": 48,
+        "max_cyclomatic": 14,
+        "avg_cyclomatic": 2.58
+      },
+      {
+        "path": "backend/app/storage/uploads.py",
+        "lines": 140,
+        "max_function_lines": 35,
+        "max_cyclomatic": 29,
+        "avg_cyclomatic": 8.67
+      },
+      {
+        "path": "backend/app/environment/diff.py",
+        "lines": 134,
+        "max_function_lines": 67,
+        "max_cyclomatic": 15,
+        "avg_cyclomatic": 4.86
+      },
+      {
+        "path": "backend/app/storage/local.py",
+        "lines": 133,
+        "max_function_lines": 5,
+        "max_cyclomatic": 2,
+        "avg_cyclomatic": 2.0
+      },
+      {
+        "path": "backend/app/product/catalog.py",
+        "lines": 132,
+        "max_function_lines": 44,
+        "max_cyclomatic": 22,
+        "avg_cyclomatic": 9.0
+      },
+      {
+        "path": "backend/app/api/guest_uploads.py",
+        "lines": 128,
+        "max_function_lines": 50,
+        "max_cyclomatic": 11,
+        "avg_cyclomatic": 3.83
+      },
+      {
+        "path": "backend/app/config.py",
+        "lines": 127,
+        "max_function_lines": 2,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 1.0
+      },
+      {
+        "path": "backend/app/execution/recipe_inputs.py",
+        "lines": 103,
+        "max_function_lines": 37,
+        "max_cyclomatic": 14,
+        "avg_cyclomatic": 9.75
+      },
+      {
+        "path": "backend/app/compatibility/knowledge.py",
+        "lines": 99,
+        "max_function_lines": 32,
+        "max_cyclomatic": 16,
+        "avg_cyclomatic": 6.75
+      },
+      {
+        "path": "backend/app/errors.py",
+        "lines": 97,
+        "max_function_lines": 45,
+        "max_cyclomatic": 3,
+        "avg_cyclomatic": 2.0
+      },
+      {
+        "path": "backend/app/validation.py",
+        "lines": 97,
+        "max_function_lines": 34,
+        "max_cyclomatic": 17,
+        "avg_cyclomatic": 4.33
+      },
+      {
+        "path": "backend/app/security.py",
+        "lines": 96,
+        "max_function_lines": 12,
+        "max_cyclomatic": 3,
+        "avg_cyclomatic": 1.4
+      },
+      {
+        "path": "backend/app/cli.py",
+        "lines": 84,
+        "max_function_lines": 22,
+        "max_cyclomatic": 4,
+        "avg_cyclomatic": 2.5
+      },
+      {
+        "path": "backend/app/acceptance.py",
+        "lines": 83,
+        "max_function_lines": 19,
+        "max_cyclomatic": 10,
+        "avg_cyclomatic": 3.8
+      },
+      {
+        "path": "backend/app/diagnostics/agent_logs.py",
+        "lines": 81,
+        "max_function_lines": 53,
+        "max_cyclomatic": 17,
+        "avg_cyclomatic": 10.5
+      },
+      {
+        "path": "backend/app/audit_immutable.py",
+        "lines": 80,
+        "max_function_lines": 15,
+        "max_cyclomatic": 7,
+        "avg_cyclomatic": 6.0
+      },
+      {
+        "path": "backend/app/api/read_tickets.py",
+        "lines": 76,
+        "max_function_lines": 31,
+        "max_cyclomatic": 10,
+        "avg_cyclomatic": 7.5
+      },
+      {
+        "path": "backend/app/diagnostics/runtime_index.py",
+        "lines": 76,
+        "max_function_lines": 49,
+        "max_cyclomatic": 18,
+        "avg_cyclomatic": 7.33
+      },
+      {
+        "path": "backend/app/product/history.py",
+        "lines": 74,
+        "max_function_lines": 42,
+        "max_cyclomatic": 10,
+        "avg_cyclomatic": 5.5
+      },
+      {
+        "path": "backend/app/execution/live_output.py",
+        "lines": 72,
+        "max_function_lines": 5,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 1.0
+      },
+      {
+        "path": "backend/app/sandbox/provisioning.py",
+        "lines": 63,
+        "max_function_lines": 23,
+        "max_cyclomatic": 6,
+        "avg_cyclomatic": 4.33
+      },
+      {
+        "path": "backend/app/workbench/drafts.py",
+        "lines": 63,
+        "max_function_lines": 31,
+        "max_cyclomatic": 19,
+        "avg_cyclomatic": 7.67
+      },
+      {
+        "path": "backend/app/access_tickets.py",
+        "lines": 52,
+        "max_function_lines": 19,
+        "max_cyclomatic": 4,
+        "avg_cyclomatic": 2.5
+      },
+      {
+        "path": "backend/app/environment/collector_release.py",
+        "lines": 50,
+        "max_function_lines": 23,
+        "max_cyclomatic": 12,
+        "avg_cyclomatic": 5.67
+      },
+      {
+        "path": "backend/app/jobs/node_reconcile.py",
+        "lines": 34,
+        "max_function_lines": 22,
+        "max_cyclomatic": 5,
+        "avg_cyclomatic": 5.0
+      },
+      {
+        "path": "backend/app/db.py",
+        "lines": 31,
+        "max_function_lines": 6,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 1.0
+      },
+      {
+        "path": "backend/app/worker_health.py",
+        "lines": 17,
+        "max_function_lines": 5,
+        "max_cyclomatic": 2,
+        "avg_cyclomatic": 2.0
+      },
+      {
+        "path": "backend/app/user_directory.py",
+        "lines": 16,
+        "max_function_lines": 11,
+        "max_cyclomatic": 7,
+        "avg_cyclomatic": 7.0
+      },
+      {
+        "path": "backend/app/api/app_proxy.py",
+        "lines": 4,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/api/endpoints_v4.py",
+        "lines": 4,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/diagnostics/__init__.py",
+        "lines": 1,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/workbench/__init__.py",
+        "lines": 1,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/__init__.py",
+        "lines": 0,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/api/__init__.py",
+        "lines": 0,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/compatibility/__init__.py",
+        "lines": 0,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/environment/__init__.py",
+        "lines": 0,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/execution/__init__.py",
+        "lines": 0,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/jobs/__init__.py",
+        "lines": 0,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/product/__init__.py",
+        "lines": 0,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/reports/__init__.py",
+        "lines": 0,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/sandbox/__init__.py",
+        "lines": 0,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      },
+      {
+        "path": "backend/app/storage/__init__.py",
+        "lines": 0,
+        "max_function_lines": 0,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 0.0
+      }
+    ],
+    "python_max_lines": 2749,
+    "vue_files": [
+      {
+        "path": "frontend/src/views/SandboxDetail.vue",
+        "lines": 1005
+      },
+      {
+        "path": "frontend/src/views/Products.vue",
+        "lines": 978
+      },
+      {
+        "path": "frontend/src/components/domain/ApplicationAccessPanel.vue",
+        "lines": 977
+      },
+      {
+        "path": "frontend/src/views/Environments.vue",
+        "lines": 977
+      },
+      {
+        "path": "frontend/src/views/Admin.vue",
+        "lines": 931
+      },
+      {
+        "path": "frontend/src/views/DiagnosticsCenter.vue",
+        "lines": 765
+      },
+      {
+        "path": "frontend/src/features/validation/DeliveryStep.vue",
+        "lines": 714
+      },
+      {
+        "path": "frontend/src/views/NewValidation.vue",
+        "lines": 669
+      },
+      {
+        "path": "frontend/src/features/validation/DeployConfirmStep.vue",
+        "lines": 508
+      },
+      {
+        "path": "frontend/src/features/workspace/WorkspaceFiles.vue",
+        "lines": 485
+      },
+      {
+        "path": "frontend/src/views/Compatibility.vue",
+        "lines": 442
+      },
+      {
+        "path": "frontend/src/views/TaskWorkspace.vue",
+        "lines": 436
+      },
+      {
+        "path": "frontend/src/views/Reports.vue",
+        "lines": 434
+      },
+      {
+        "path": "frontend/src/features/diagnostics/ExportPanel.vue",
+        "lines": 417
+      },
+      {
+        "path": "frontend/src/features/workspace/WorkspaceAcceptance.vue",
+        "lines": 395
+      },
+      {
+        "path": "frontend/src/features/workspace/WorkspaceLogs.vue",
+        "lines": 386
+      },
+      {
+        "path": "frontend/src/views/Deployments.vue",
+        "lines": 370
+      },
+      {
+        "path": "frontend/src/components/domain/ProjectAdministration.vue",
+        "lines": 338
+      },
+      {
+        "path": "frontend/src/views/Sandboxes.vue",
+        "lines": 327
+      },
+      {
+        "path": "frontend/src/views/Workbench.vue",
+        "lines": 316
+      },
+      {
+        "path": "frontend/src/features/validation/EnvTargetStep.vue",
+        "lines": 256
+      },
+      {
+        "path": "frontend/src/views/ValidationTasks.vue",
+        "lines": 256
+      },
+      {
+        "path": "frontend/src/components/domain/DeploymentSteps.vue",
+        "lines": 244
+      },
+      {
+        "path": "frontend/src/app/AppShell.vue",
+        "lines": 241
+      },
+      {
+        "path": "frontend/src/components/domain/AccountDirectory.vue",
+        "lines": 239
+      },
+      {
+        "path": "frontend/src/components/domain/CompatibilityGrid.vue",
+        "lines": 222
+      },
+      {
+        "path": "frontend/src/components/domain/ContractEditor.vue",
+        "lines": 219
+      },
+      {
+        "path": "frontend/src/components/domain/RecipeEditor.vue",
+        "lines": 218
+      },
+      {
+        "path": "frontend/src/components/ui/Pagination.vue",
+        "lines": 212
+      },
+      {
+        "path": "frontend/src/features/diagnostics/EventTable.vue",
+        "lines": 207
+      },
+      {
+        "path": "frontend/src/components/domain/GuestTerminal.vue",
+        "lines": 197
+      },
+      {
+        "path": "frontend/src/features/diagnostics/EventDetailDrawer.vue",
+        "lines": 189
+      },
+      {
+        "path": "frontend/src/features/workspace/WorkspaceManual.vue",
+        "lines": 186
+      },
+      {
+        "path": "frontend/src/features/diagnostics/FilterBar.vue",
+        "lines": 178
+      },
+      {
+        "path": "frontend/src/features/workspace/WorkspaceEvidence.vue",
+        "lines": 146
+      },
+      {
+        "path": "frontend/src/components/domain/EnvironmentSnapshotFacts.vue",
+        "lines": 139
+      },
+      {
+        "path": "frontend/src/components/domain/AcceptancePanel.vue",
+        "lines": 132
+      },
+      {
+        "path": "frontend/src/features/workspace/WorkspaceOverview.vue",
+        "lines": 131
+      },
+      {
+        "path": "frontend/src/features/diagnostics/SelfDiagnosisPanel.vue",
+        "lines": 120
+      },
+      {
+        "path": "frontend/src/components/domain/ContractVersionDiff.vue",
+        "lines": 113
+      },
+      {
+        "path": "frontend/src/features/diagnostics/SummaryCharts.vue",
+        "lines": 113
+      },
+      {
+        "path": "frontend/src/App.vue",
+        "lines": 108
+      },
+      {
+        "path": "frontend/src/components/domain/ImageRegistrationDialog.vue",
+        "lines": 105
+      },
+      {
+        "path": "frontend/src/views/AppAuthRedirect.vue",
+        "lines": 103
+      },
+      {
+        "path": "frontend/src/components/domain/ChecklistEditor.vue",
+        "lines": 102
+      },
+      {
+        "path": "frontend/src/features/diagnostics/LogViewerDialog.vue",
+        "lines": 100
+      },
+      {
+        "path": "frontend/src/views/ValidationAttemptDetail.vue",
+        "lines": 97
+      },
+      {
+        "path": "frontend/src/components/domain/ArtifactEvidencePicker.vue",
+        "lines": 95
+      },
+      {
+        "path": "frontend/src/components/domain/CollectorDownload.vue",
+        "lines": 95
+      },
+      {
+        "path": "frontend/src/components/domain/ProductValidationHistory.vue",
+        "lines": 89
+      },
+      {
+        "path": "frontend/src/components/domain/ArtifactAnalysis.vue",
+        "lines": 86
+      },
+      {
+        "path": "frontend/src/components/domain/DeploymentChecks.vue",
+        "lines": 75
+      },
+      {
+        "path": "frontend/src/components/domain/JobActivity.vue",
+        "lines": 57
+      },
+      {
+        "path": "frontend/src/components/domain/ArtifactFilePicker.vue",
+        "lines": 54
+      },
+      {
+        "path": "frontend/src/features/workspace/WorkspaceFailureCard.vue",
+        "lines": 52
+      },
+      {
+        "path": "frontend/src/app/LoginView.vue",
+        "lines": 49
+      },
+      {
+        "path": "frontend/src/components/ui/DiagnosticId.vue",
+        "lines": 46
+      },
+      {
+        "path": "frontend/src/components/ui/PageHeader.vue",
+        "lines": 46
+      },
+      {
+        "path": "frontend/src/components/ui/FreshnessBar.vue",
+        "lines": 44
+      },
+      {
+        "path": "frontend/src/components/ui/StatusBadge.vue",
+        "lines": 40
+      },
+      {
+        "path": "frontend/src/features/workspace/WorkspaceStageStrip.vue",
+        "lines": 32
+      },
+      {
+        "path": "frontend/src/components/domain/DeploymentDrift.vue",
+        "lines": 27
+      },
+      {
+        "path": "frontend/src/components/ui/ConfirmDialog.vue",
+        "lines": 23
+      },
+      {
+        "path": "frontend/src/components/ui/StatePanel.vue",
+        "lines": 13
+      },
+      {
+        "path": "frontend/src/components/ui/Skeleton.vue",
+        "lines": 10
+      },
+      {
+        "path": "frontend/src/components/ui/DataTable.vue",
+        "lines": 7
+      }
+    ],
+    "files_over_800_lines": [
+      {
+        "path": "backend/app/diagnostics/export.py",
+        "lines": 2749,
+        "max_function_lines": 725,
+        "max_cyclomatic": 220,
+        "avg_cyclomatic": 14.44
+      },
+      {
+        "path": "backend/app/sandbox/service.py",
+        "lines": 1933,
+        "max_function_lines": 243,
+        "max_cyclomatic": 110,
+        "avg_cyclomatic": 13.84
+      },
+      {
+        "path": "backend/app/workbench/planning.py",
+        "lines": 1484,
+        "max_function_lines": 481,
+        "max_cyclomatic": 232,
+        "avg_cyclomatic": 17.3
+      },
+      {
+        "path": "backend/app/api/sandbox.py",
+        "lines": 1276,
+        "max_function_lines": 115,
+        "max_cyclomatic": 42,
+        "avg_cyclomatic": 6.71
+      },
+      {
+        "path": "backend/app/diagnostics/query.py",
+        "lines": 1245,
+        "max_function_lines": 205,
+        "max_cyclomatic": 53,
+        "avg_cyclomatic": 13.64
+      },
+      {
+        "path": "backend/app/models.py",
+        "lines": 1185,
+        "max_function_lines": 2,
+        "max_cyclomatic": 1,
+        "avg_cyclomatic": 1.0
+      },
+      {
+        "path": "backend/app/api/products.py",
+        "lines": 964,
+        "max_function_lines": 116,
+        "max_cyclomatic": 58,
+        "avg_cyclomatic": 9.38
+      },
+      {
+        "path": "backend/app/workbench/orchestrator.py",
+        "lines": 930,
+        "max_function_lines": 421,
+        "max_cyclomatic": 105,
+        "avg_cyclomatic": 20.83
+      },
+      {
+        "path": "backend/app/product/analysis.py",
+        "lines": 853,
+        "max_function_lines": 84,
+        "max_cyclomatic": 36,
+        "avg_cyclomatic": 14.68
+      }
+    ],
+    "vue_over_500_lines": [
+      {
+        "path": "frontend/src/views/SandboxDetail.vue",
+        "lines": 1005
+      },
+      {
+        "path": "frontend/src/views/Products.vue",
+        "lines": 978
+      },
+      {
+        "path": "frontend/src/components/domain/ApplicationAccessPanel.vue",
+        "lines": 977
+      },
+      {
+        "path": "frontend/src/views/Environments.vue",
+        "lines": 977
+      },
+      {
+        "path": "frontend/src/views/Admin.vue",
+        "lines": 931
+      },
+      {
+        "path": "frontend/src/views/DiagnosticsCenter.vue",
+        "lines": 765
+      },
+      {
+        "path": "frontend/src/features/validation/DeliveryStep.vue",
+        "lines": 714
+      },
+      {
+        "path": "frontend/src/views/NewValidation.vue",
+        "lines": 669
+      },
+      {
+        "path": "frontend/src/features/validation/DeployConfirmStep.vue",
+        "lines": 508
+      }
+    ],
+    "largest_files_top20": [
+      {
+        "path": "docs/history/软件交付环境仿真与兼容性验证平台_详细设计说明书_v1.0.docx",
+        "lines": 18336
+      },
+      {
+        "path": "frontend/package-lock.json",
+        "lines": 4947
+      },
+      {
+        "path": "specs/governance/scan-report.json",
+        "lines": 4830
+      },
+      {
+        "path": "backend/app/diagnostics/export.py",
+        "lines": 2749
+      },
+      {
+        "path": "scripts/ci/governance_scan.py",
+        "lines": 2575
+      },
+      {
+        "path": "docs/history/软件交付环境仿真与兼容性验证平台_产品需求规格说明书_v1.0.docx",
+        "lines": 2103
+      },
+      {
+        "path": "backend/app/sandbox/service.py",
+        "lines": 1933
+      },
+      {
+        "path": "backend/app/workbench/planning.py",
+        "lines": 1484
+      },
+      {
+        "path": "backend/app/api/sandbox.py",
+        "lines": 1276
+      },
+      {
+        "path": "backend/app/diagnostics/query.py",
+        "lines": 1245
+      },
+      {
+        "path": "backend/requirements-container.lock",
+        "lines": 1225
+      },
+      {
+        "path": "backend/app/models.py",
+        "lines": 1185
+      },
+      {
+        "path": "testdata/v3/environment/customer-a-ubuntu2204-docker.json",
+        "lines": 1172
+      },
+      {
+        "path": "scripts/e2e/v4_real_kvm_suite.py",
+        "lines": 1166
+      },
+      {
+        "path": "agents/collector/collect_linux.go",
+        "lines": 1111
+      },
+      {
+        "path": "scripts/p8/at14_clean_guest_deploy.py",
+        "lines": 1041
+      },
+      {
+        "path": "frontend/src/views/SandboxDetail.vue",
+        "lines": 1005
+      },
+      {
+        "path": "backend/tests/test_workbench_v3.py",
+        "lines": 985
+      },
+      {
+        "path": "frontend/src/views/Products.vue",
+        "lines": 978
+      },
+      {
+        "path": "frontend/src/components/domain/ApplicationAccessPanel.vue",
+        "lines": 977
+      }
+    ],
+    "import_cycles": {
+      "cycles": [
+        [
+          "app.diagnostics.emit",
+          "app.observability"
+        ],
+        [
+          "app.jobs.handlers",
+          "app.workbench.orchestrator"
+        ],
+        [
+          "app.product.finalize",
+          "app.storage.uploads"
+        ],
+        [
+          "app.sandbox.service",
+          "app.workbench.endpoints"
+        ]
+      ],
+      "fingerprints": [
+        "cycle:1c9569fcf5f174a7c414",
+        "cycle:5ae5bd0d727a62330ec5",
+        "cycle:ddeb862e924526d69224",
+        "cycle:26df6982885903dd3ed3"
+      ],
+      "count": 4
+    }
+  },
+  "dead_code": {
+    "ast_builtin": {
+      "candidate_count": 15,
+      "candidates": [
+        {
+          "file": "backend/app/compatibility/cpu.py",
+          "name": "missing_flags_for_baseline",
+          "line": 82,
+          "fingerprint": "ast:backend/app/compatibility/cpu.py::missing_flags_for_baseline"
+        },
+        {
+          "file": "backend/app/compatibility/cpu.py",
+          "name": "parse_hwcap",
+          "line": 137,
+          "fingerprint": "ast:backend/app/compatibility/cpu.py::parse_hwcap"
+        },
+        {
+          "file": "backend/app/compatibility/cpu.py",
+          "name": "probe_definitions",
+          "line": 141,
+          "fingerprint": "ast:backend/app/compatibility/cpu.py::probe_definitions"
+        },
+        {
+          "file": "backend/app/deps.py",
+          "name": "has_project_capability",
+          "line": 35,
+          "fingerprint": "ast:backend/app/deps.py::has_project_capability"
+        },
+        {
+          "file": "backend/app/deps.py",
+          "name": "ensure_project_role",
+          "line": 118,
+          "fingerprint": "ast:backend/app/deps.py::ensure_project_role"
+        },
+        {
+          "file": "backend/app/diagnostics/export.py",
+          "name": "create_export",
+          "line": 1059,
+          "fingerprint": "ast:backend/app/diagnostics/export.py::create_export"
+        },
+        {
+          "file": "backend/app/diagnostics/runtime_index.py",
+          "name": "cleanup_runtime_segment_index_row",
+          "line": 74,
+          "fingerprint": "ast:backend/app/diagnostics/runtime_index.py::cleanup_runtime_segment_index_row"
+        },
+        {
+          "file": "backend/app/jobs/queue.py",
+          "name": "is_cancel_requested",
+          "line": 362,
+          "fingerprint": "ast:backend/app/jobs/queue.py::is_cancel_requested"
+        },
+        {
+          "file": "backend/app/observability.py",
+          "name": "bind_trace",
+          "line": 177,
+          "fingerprint": "ast:backend/app/observability.py::bind_trace"
+        },
+        {
+          "file": "backend/app/observability.py",
+          "name": "clear_job",
+          "line": 186,
+          "fingerprint": "ast:backend/app/observability.py::clear_job"
+        },
+        {
+          "file": "backend/app/sandbox/service.py",
+          "name": "build_cloud_init",
+          "line": 131,
+          "fingerprint": "ast:backend/app/sandbox/service.py::build_cloud_init"
+        },
+        {
+          "file": "backend/app/workbench/manual.py",
+          "name": "ensure_manual_session",
+          "line": 36,
+          "fingerprint": "ast:backend/app/workbench/manual.py::ensure_manual_session"
+        },
+        {
+          "file": "backend/app/workbench/orchestrator.py",
+          "name": "stage_to_dict",
+          "line": 81,
+          "fingerprint": "ast:backend/app/workbench/orchestrator.py::stage_to_dict"
+        },
+        {
+          "file": "backend/app/workbench/orchestrator.py",
+          "name": "_resolve_template_id",
+          "line": 170,
+          "fingerprint": "ast:backend/app/workbench/orchestrator.py::_resolve_template_id"
+        },
+        {
+          "file": "backend/app/workbench/planning.py",
+          "name": "candidate_recipe_for_reverify",
+          "line": 1479,
+          "fingerprint": "ast:backend/app/workbench/planning.py::candidate_recipe_for_reverify"
+        }
+      ],
+      "description": "模块级函数无装饰器、非 dunder/框架钩子、全仓定义行外文本引用为 0（离线内置门禁源）"
+    },
+    "ast_candidate_fingerprints": [
+      "ast:backend/app/compatibility/cpu.py::missing_flags_for_baseline",
+      "ast:backend/app/compatibility/cpu.py::parse_hwcap",
+      "ast:backend/app/compatibility/cpu.py::probe_definitions",
+      "ast:backend/app/deps.py::has_project_capability",
+      "ast:backend/app/deps.py::ensure_project_role",
+      "ast:backend/app/diagnostics/export.py::create_export",
+      "ast:backend/app/diagnostics/runtime_index.py::cleanup_runtime_segment_index_row",
+      "ast:backend/app/jobs/queue.py::is_cancel_requested",
+      "ast:backend/app/observability.py::bind_trace",
+      "ast:backend/app/observability.py::clear_job",
+      "ast:backend/app/sandbox/service.py::build_cloud_init",
+      "ast:backend/app/workbench/manual.py::ensure_manual_session",
+      "ast:backend/app/workbench/orchestrator.py::stage_to_dict",
+      "ast:backend/app/workbench/orchestrator.py::_resolve_template_id",
+      "ast:backend/app/workbench/planning.py::candidate_recipe_for_reverify"
+    ],
+    "vulture": {
+      "tool_available": true,
+      "command": [
+        "D:\\MyPersonalFile\\MyStudyFile\\AI\\MyCode\\SoftwareValidatePlatform\\var\\v4-venv\\Scripts\\python.exe",
+        "-m",
+        "vulture",
+        "backend/app",
+        "--min-confidence",
+        "80"
+      ],
+      "exit_code": 3,
+      "raw_count": 5,
+      "stderr": "",
+      "items": [
+        {
+          "path": "backend/app/audit_immutable.py",
+          "line": 54,
+          "symbol": "flush_context",
+          "message": "unused variable 'flush_context'",
+          "confidence": 100,
+          "category": "UNKNOWN",
+          "candidate_type": "dead_candidate_vulture_zero_ref",
+          "review_label": "DEAD_CONFIRMED 静态候选（未人工六类复核，禁止自动删除）",
+          "protected": false,
+          "protected_reasons": [],
+          "reference_count_outside_def": 0,
+          "reference_files_sample": [],
+          "requires_review": true,
+          "fingerprint": "vulture:backend/app/audit_immutable.py::flush_context",
+          "gate_candidate": true
+        },
+        {
+          "path": "backend/app/audit_immutable.py",
+          "line": 54,
+          "symbol": "instances",
+          "message": "unused variable 'instances'",
+          "confidence": 100,
+          "category": "UNKNOWN",
+          "candidate_type": "dead_candidate_vulture_zero_ref",
+          "review_label": "DEAD_CONFIRMED 静态候选（未人工六类复核，禁止自动删除）",
+          "protected": false,
+          "protected_reasons": [],
+          "reference_count_outside_def": 0,
+          "reference_files_sample": [],
+          "requires_review": true,
+          "fingerprint": "vulture:backend/app/audit_immutable.py::instances",
+          "gate_candidate": true
+        },
+        {
+          "path": "backend/app/jobs/queue.py",
+          "line": 413,
+          "symbol": "backoff_seconds",
+          "message": "unused variable 'backoff_seconds'",
+          "confidence": 100,
+          "category": "UNKNOWN",
+          "candidate_type": "dead_candidate_vulture_zero_ref",
+          "review_label": "DEAD_CONFIRMED 静态候选（未人工六类复核，禁止自动删除）",
+          "protected": false,
+          "protected_reasons": [],
+          "reference_count_outside_def": 0,
+          "reference_files_sample": [],
+          "requires_review": true,
+          "fingerprint": "vulture:backend/app/jobs/queue.py::backoff_seconds",
+          "gate_candidate": true
+        },
+        {
+          "path": "backend/app/sandbox/service.py",
+          "line": 136,
+          "symbol": "static_ip",
+          "message": "unused variable 'static_ip'",
+          "confidence": 100,
+          "category": "UNKNOWN",
+          "candidate_type": "dead_candidate_vulture_zero_ref",
+          "review_label": "DEAD_CONFIRMED 静态候选（未人工六类复核，禁止自动删除）",
+          "protected": false,
+          "protected_reasons": [],
+          "reference_count_outside_def": 0,
+          "reference_files_sample": [],
+          "requires_review": true,
+          "fingerprint": "vulture:backend/app/sandbox/service.py::static_ip",
+          "gate_candidate": true
+        },
+        {
+          "path": "backend/app/workbench/bundles.py",
+          "line": 174,
+          "symbol": "include_artifact",
+          "message": "unused variable 'include_artifact'",
+          "confidence": 100,
+          "category": "UNKNOWN",
+          "candidate_type": "dead_candidate_vulture_zero_ref",
+          "review_label": "DEAD_CONFIRMED 静态候选（未人工六类复核，禁止自动删除）",
+          "protected": false,
+          "protected_reasons": [],
+          "reference_count_outside_def": 0,
+          "reference_files_sample": [],
+          "requires_review": true,
+          "fingerprint": "vulture:backend/app/workbench/bundles.py::include_artifact",
+          "gate_candidate": true
+        }
+      ],
+      "protected_count": 0,
+      "live_false_positive_count": 0,
+      "unknown_review_count": 5
+    },
+    "vulture_candidate_fingerprints": [
+      "vulture:backend/app/audit_immutable.py::flush_context",
+      "vulture:backend/app/audit_immutable.py::instances",
+      "vulture:backend/app/jobs/queue.py::backoff_seconds",
+      "vulture:backend/app/sandbox/service.py::static_ip",
+      "vulture:backend/app/workbench/bundles.py::include_artifact"
+    ],
+    "ruff": {
+      "tool_available": true,
+      "command": [
+        "C:\\Program Files\\Python311\\python.exe",
+        "-m",
+        "ruff",
+        "check",
+        "--select",
+        "F401,F841",
+        "backend/app"
+      ],
+      "exit_code": 0,
+      "items": [],
+      "raw_count": 0
+    },
+    "knip": {
+      "tool_available": true,
+      "command": [
+        "C:\\Users\\Administrator\\AppData\\Local\\fnm_multishells\\11704_1798440183895\\node.EXE",
+        "D:\\MyPersonalFile\\MyStudyFile\\AI\\MyCode\\SoftwareValidatePlatform\\frontend\\node_modules\\knip\\bin\\knip.js",
+        "--reporter",
+        "json",
+        "--no-progress",
+        "--config",
+        "knip.json"
+      ],
+      "exit_code": 1,
+      "files_raw": [
+        "src/app/AppShell.vue",
+        "src/app/confirm.js",
+        "src/app/LoginView.vue",
+        "src/app/presentation.js",
+        "src/app/task-routes.js",
+        "src/app/useAutoRefresh.js",
+        "src/workers/sha256.js",
+        "src/views/ValidationTasks.vue",
+        "src/components/domain/AcceptancePanel.vue",
+        "src/components/domain/AccountDirectory.vue",
+        "src/components/domain/ApplicationAccessPanel.vue",
+        "src/components/domain/ArtifactAnalysis.vue",
+        "src/components/domain/ArtifactEvidencePicker.vue",
+        "src/components/domain/ArtifactFilePicker.vue",
+        "src/components/domain/ChecklistEditor.vue",
+        "src/components/domain/CollectorDownload.vue",
+        "src/components/domain/CompatibilityGrid.vue",
+        "src/components/domain/ContractEditor.vue",
+        "src/components/domain/ContractVersionDiff.vue",
+        "src/components/domain/DeploymentChecks.vue",
+        "src/components/domain/DeploymentDrift.vue",
+        "src/components/domain/DeploymentSteps.vue",
+        "src/components/domain/EnvironmentSnapshotFacts.vue",
+        "src/components/domain/GuestTerminal.vue",
+        "src/components/domain/ImageRegistrationDialog.vue",
+        "src/components/domain/JobActivity.vue",
+        "src/components/domain/ProductValidationHistory.vue",
+        "src/components/domain/ProjectAdministration.vue",
+        "src/components/domain/RecipeEditor.vue",
+        "src/components/ui/ConfirmDialog.vue",
+        "src/components/ui/DataTable.vue",
+        "src/components/ui/FreshnessBar.vue",
+        "src/features/workspace/stageTiming.ts",
+        "src/features/workspace/useWorkspaceActions.ts",
+        "src/features/workspace/WorkspaceAcceptance.vue",
+        "src/features/workspace/WorkspaceEvidence.vue",
+        "src/features/workspace/WorkspaceFailureCard.vue",
+        "src/features/workspace/WorkspaceFiles.vue",
+        "src/features/workspace/WorkspaceLogs.vue",
+        "src/features/workspace/WorkspaceManual.vue",
+        "src/features/workspace/WorkspaceOverview.vue",
+        "src/features/workspace/WorkspaceStageStrip.vue",
+        "src/features/workspace/wsApi.ts"
+      ],
+      "raw_files_count": 43,
+      "exports": [
+        {
+          "file": "src/app/request-scope.ts",
+          "name": "activateRequestScope",
+          "line": 4
+        },
+        {
+          "file": "src/api.js",
+          "name": "getToken",
+          "line": 9
+        },
+        {
+          "file": "src/api.js",
+          "name": "setToken",
+          "line": 13
+        },
+        {
+          "file": "src/api.js",
+          "name": "ApiError",
+          "line": 18
+        },
+        {
+          "file": "src/api.js",
+          "name": "buildQuery",
+          "line": 108
+        },
+        {
+          "file": "src/api.js",
+          "name": "downloadReport",
+          "line": 727
+        },
+        {
+          "file": "src/api.js",
+          "name": "downloadSnapshot",
+          "line": 733
+        },
+        {
+          "file": "src/api.js",
+          "name": "downloadContractRules",
+          "line": 740
+        },
+        {
+          "file": "src/api.js",
+          "name": "openGuestDownload",
+          "line": 745
+        },
+        {
+          "file": "src/api.js",
+          "name": "downloadArtifact",
+          "line": 826
+        },
+        {
+          "file": "src/api.js",
+          "name": "downloadCollector",
+          "line": 831
+        },
+        {
+          "file": "src/api.js",
+          "name": "streamJobEvents",
+          "line": 881
+        },
+        {
+          "file": "src/api.js",
+          "name": "waitJob",
+          "line": 909
+        },
+        {
+          "file": "src/app/useFreshness.ts",
+          "name": "useFreshnessPoller",
+          "line": 195
+        },
+        {
+          "file": "src/features/diagnostics/filterCodec.ts",
+          "name": "PRESET_MS",
+          "line": 14
+        },
+        {
+          "file": "src/features/diagnostics/filterCodec.ts",
+          "name": "DEFAULT_FILTERS",
+          "line": 22
+        },
+        {
+          "file": "src/features/diagnostics/filterCodec.ts",
+          "name": "MAX_TIME_SPAN_MS",
+          "line": 28
+        },
+        {
+          "file": "src/features/diagnostics/filterCodec.ts",
+          "name": "tabForCategory",
+          "line": 178
+        },
+        {
+          "file": "src/features/workspace/actions.ts",
+          "name": "STAGE_LABELS",
+          "line": 11
+        },
+        {
+          "file": "src/features/workspace/actions.ts",
+          "name": "STAGE_STATES",
+          "line": 34
+        },
+        {
+          "file": "src/features/workspace/actions.ts",
+          "name": "DEPLOY_STATES",
+          "line": 39
+        },
+        {
+          "file": "src/features/workspace/actions.ts",
+          "name": "FAILURE_CLASS_LABELS",
+          "line": 44
+        },
+        {
+          "file": "src/features/workspace/actions.ts",
+          "name": "ACTION_LABELS",
+          "line": 51
+        },
+        {
+          "file": "src/features/workspace/actions.ts",
+          "name": "isKnownAction",
+          "line": 122
+        },
+        {
+          "file": "src/features/workspace/actions.ts",
+          "name": "actionTargetTab",
+          "line": 162
+        },
+        {
+          "file": "src/features/workspace/actions.ts",
+          "name": "allowedActionIds",
+          "line": 275
+        },
+        {
+          "file": "src/features/workspace/actions.ts",
+          "name": "canQuickOpenApp",
+          "line": 458
+        },
+        {
+          "file": "src/features/workspace/actions.ts",
+          "name": "quickOpenTarget",
+          "line": 474
+        },
+        {
+          "file": "src/features/workspace/actions.ts",
+          "name": "isRetryableNetworkError",
+          "line": 489
+        },
+        {
+          "file": "src/features/workspace/actions.ts",
+          "name": "defaultActionKey",
+          "line": 503
+        },
+        {
+          "file": "src/features/workspace/diagnostics.ts",
+          "name": "extractStageErrorMessage",
+          "line": 57
+        },
+        {
+          "file": "src/features/workspace/diagnostics.ts",
+          "name": "extractStageErrorCode",
+          "line": 63
+        },
+        {
+          "file": "src/features/workspace/diagnostics.ts",
+          "name": "buildDiagnosticCopyPayload",
+          "line": 122
+        }
+      ],
+      "dependencies": [
+        {
+          "name": "@xterm/addon-fit",
+          "file": "package.json"
+        },
+        {
+          "name": "@xterm/xterm",
+          "file": "package.json"
+        }
+      ],
+      "devDependencies": [],
+      "reviewed_files": [
+        {
+          "path": "frontend/src/app/AppShell.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/App.vue",
+          "entry_or_reference": "frontend/src/App.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/app/confirm.js",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/app/AppShell.vue, frontend/src/components/domain/AcceptancePanel.vue, frontend/src/components/domain/AccountDirectory.vue, frontend/src/components/domain/ApplicationAccessPanel.vue, frontend/src/components/domain/ProjectAdministration.vue",
+          "entry_or_reference": "frontend/src/app/AppShell.vue; frontend/src/components/domain/AcceptancePanel.vue; frontend/src/components/domain/AccountDirectory.vue; frontend/src/components/domain/ApplicationAccessPanel.vue; frontend/src/components/domain/ProjectAdministration.vue; frontend/src/features/workspace/WorkspaceAcceptance.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/app/LoginView.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/App.vue",
+          "entry_or_reference": "frontend/src/App.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/app/presentation.js",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/components/domain/AccountDirectory.vue, frontend/src/components/domain/ApplicationAccessPanel.vue, frontend/src/components/domain/ArtifactAnalysis.vue, frontend/src/components/domain/CompatibilityGrid.vue, frontend/src/components/domain/DeploymentChecks.vue",
+          "entry_or_reference": "frontend/src/components/domain/AccountDirectory.vue; frontend/src/components/domain/ApplicationAccessPanel.vue; frontend/src/components/domain/ArtifactAnalysis.vue; frontend/src/components/domain/CompatibilityGrid.vue; frontend/src/components/domain/DeploymentChecks.vue; frontend/src/components/domain/DeploymentSteps.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/app/task-routes.js",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/ValidationTasks.vue, frontend/src/views/Workbench.vue",
+          "entry_or_reference": "frontend/src/views/ValidationTasks.vue; frontend/src/views/Workbench.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/app/useAutoRefresh.js",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Admin.vue, frontend/src/views/Compatibility.vue, frontend/src/views/Deployments.vue, frontend/src/views/Environments.vue, frontend/src/views/Products.vue",
+          "entry_or_reference": "frontend/src/views/Admin.vue; frontend/src/views/Compatibility.vue; frontend/src/views/Deployments.vue; frontend/src/views/Environments.vue; frontend/src/views/Products.vue; frontend/src/views/Reports.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/workers/sha256.js",
+          "category": "UNKNOWN",
+          "candidate_type": "knip_unused_file_string_ref_only",
+          "evidence_summary": "未找到显式 import 解析边，但其他 src 文件出现名称引用: frontend/src/api.js, frontend/src/api/uploadFinalize.spec.ts, frontend/src/app/hash-file.js, frontend/src/components/domain/AcceptancePanel.vue, frontend/src/components/domain/ArtifactAnalysis.vue",
+          "entry_or_reference": "frontend/src/api.js; frontend/src/api/uploadFinalize.spec.ts; frontend/src/app/hash-file.js; frontend/src/components/domain/AcceptancePanel.vue; frontend/src/components/domain/ArtifactAnalysis.vue; frontend/src/components/domain/ArtifactEvidencePicker.vue",
+          "requires_review": true
+        },
+        {
+          "path": "frontend/src/views/ValidationTasks.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Workbench.vue",
+          "entry_or_reference": "frontend/src/views/Workbench.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/AcceptancePanel.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Deployments.vue",
+          "entry_or_reference": "frontend/src/views/Deployments.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/AccountDirectory.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Admin.vue",
+          "entry_or_reference": "frontend/src/views/Admin.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/ApplicationAccessPanel.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/features/workspace/WorkspaceOverview.vue, frontend/src/views/Deployments.vue, frontend/src/views/SandboxDetail.vue, frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/features/workspace/WorkspaceOverview.vue; frontend/src/views/Deployments.vue; frontend/src/views/SandboxDetail.vue; frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/ArtifactAnalysis.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Products.vue",
+          "entry_or_reference": "frontend/src/views/Products.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/ArtifactEvidencePicker.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/components/domain/AcceptancePanel.vue, frontend/src/features/workspace/WorkspaceAcceptance.vue",
+          "entry_or_reference": "frontend/src/components/domain/AcceptancePanel.vue; frontend/src/features/workspace/WorkspaceAcceptance.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/ArtifactFilePicker.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Products.vue",
+          "entry_or_reference": "frontend/src/views/Products.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/ChecklistEditor.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Products.vue",
+          "entry_or_reference": "frontend/src/views/Products.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/CollectorDownload.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Environments.vue",
+          "entry_or_reference": "frontend/src/views/Environments.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/CompatibilityGrid.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Compatibility.vue",
+          "entry_or_reference": "frontend/src/views/Compatibility.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/ContractEditor.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Products.vue",
+          "entry_or_reference": "frontend/src/views/Products.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/ContractVersionDiff.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Products.vue",
+          "entry_or_reference": "frontend/src/views/Products.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/DeploymentChecks.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/features/workspace/WorkspaceLogs.vue, frontend/src/views/Deployments.vue",
+          "entry_or_reference": "frontend/src/features/workspace/WorkspaceLogs.vue; frontend/src/views/Deployments.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/DeploymentDrift.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/features/workspace/WorkspaceEvidence.vue, frontend/src/views/Deployments.vue, frontend/src/views/Reports.vue",
+          "entry_or_reference": "frontend/src/features/workspace/WorkspaceEvidence.vue; frontend/src/views/Deployments.vue; frontend/src/views/Reports.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/DeploymentSteps.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Deployments.vue",
+          "entry_or_reference": "frontend/src/views/Deployments.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/EnvironmentSnapshotFacts.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Environments.vue",
+          "entry_or_reference": "frontend/src/views/Environments.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/GuestTerminal.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/SandboxDetail.vue, frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/views/SandboxDetail.vue; frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/ImageRegistrationDialog.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Admin.vue",
+          "entry_or_reference": "frontend/src/views/Admin.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/JobActivity.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/features/workspace/WorkspaceLogs.vue, frontend/src/features/workspace/WorkspaceOverview.vue, frontend/src/views/Deployments.vue",
+          "entry_or_reference": "frontend/src/features/workspace/WorkspaceLogs.vue; frontend/src/features/workspace/WorkspaceOverview.vue; frontend/src/views/Deployments.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/ProductValidationHistory.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Products.vue",
+          "entry_or_reference": "frontend/src/views/Products.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/ProjectAdministration.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Admin.vue",
+          "entry_or_reference": "frontend/src/views/Admin.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/domain/RecipeEditor.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/Products.vue",
+          "entry_or_reference": "frontend/src/views/Products.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/ui/ConfirmDialog.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/app/AppShell.vue, frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/app/AppShell.vue; frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/ui/DataTable.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/components/domain/AcceptancePanel.vue, frontend/src/components/domain/AccountDirectory.vue, frontend/src/components/domain/ArtifactAnalysis.vue, frontend/src/components/domain/ArtifactEvidencePicker.vue, frontend/src/components/domain/ChecklistEditor.vue",
+          "entry_or_reference": "frontend/src/components/domain/AcceptancePanel.vue; frontend/src/components/domain/AccountDirectory.vue; frontend/src/components/domain/ArtifactAnalysis.vue; frontend/src/components/domain/ArtifactEvidencePicker.vue; frontend/src/components/domain/ChecklistEditor.vue; frontend/src/components/domain/CollectorDownload.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/components/ui/FreshnessBar.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/features/workspace/stageTiming.ts",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/features/workspace/WorkspaceOverview.vue, frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/features/workspace/WorkspaceOverview.vue; frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/features/workspace/useWorkspaceActions.ts",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/features/workspace/WorkspaceAcceptance.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/features/workspace/WorkspaceEvidence.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/features/workspace/WorkspaceFailureCard.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/features/workspace/WorkspaceFiles.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/features/workspace/WorkspaceLogs.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/features/workspace/WorkspaceManual.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/features/workspace/WorkspaceOverview.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/features/workspace/WorkspaceStageStrip.vue",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        },
+        {
+          "path": "frontend/src/features/workspace/wsApi.ts",
+          "category": "LIVE",
+          "candidate_type": "knip_unused_file_cross_checked_live",
+          "evidence_summary": "真实 import 引用方: frontend/src/components/domain/ApplicationAccessPanel.vue, frontend/src/features/workspace/useWorkspaceActions.ts, frontend/src/views/TaskWorkspace.vue",
+          "entry_or_reference": "frontend/src/components/domain/ApplicationAccessPanel.vue; frontend/src/features/workspace/useWorkspaceActions.ts; frontend/src/views/TaskWorkspace.vue",
+          "requires_review": false
+        }
+      ],
+      "reviewed_exports": [
+        {
+          "path": "frontend/src/app/request-scope.ts",
+          "symbol": "activateRequestScope",
+          "line": 4,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/app/AppShell.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/app/AppShell.vue"
+        },
+        {
+          "path": "frontend/src/api.js",
+          "symbol": "getToken",
+          "line": 9,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/App.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/App.vue"
+        },
+        {
+          "path": "frontend/src/api.js",
+          "symbol": "setToken",
+          "line": 13,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/App.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/App.vue"
+        },
+        {
+          "path": "frontend/src/api.js",
+          "symbol": "ApiError",
+          "line": 18,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/features/workspace/actions.ts",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/features/workspace/actions.ts"
+        },
+        {
+          "path": "frontend/src/api.js",
+          "symbol": "buildQuery",
+          "line": 108,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/features/workspace/wsApi.ts; frontend/src/views/TaskWorkspaceV4.spec.ts",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/features/workspace/wsApi.ts, frontend/src/views/TaskWorkspaceV4.spec.ts"
+        },
+        {
+          "path": "frontend/src/api.js",
+          "symbol": "downloadReport",
+          "line": 727,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/features/workspace/WorkspaceEvidence.vue; frontend/src/features/workspace/useWorkspaceActions.ts; frontend/src/views/Reports.vue; frontend/src/views/TaskWorkspaceV4.spec.ts",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/features/workspace/WorkspaceEvidence.vue, frontend/src/features/workspace/useWorkspaceActions.ts, frontend/src/views/Reports.vue"
+        },
+        {
+          "path": "frontend/src/api.js",
+          "symbol": "downloadSnapshot",
+          "line": 733,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/views/Environments.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/views/Environments.vue"
+        },
+        {
+          "path": "frontend/src/api.js",
+          "symbol": "downloadContractRules",
+          "line": 740,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/views/Products.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/views/Products.vue"
+        },
+        {
+          "path": "frontend/src/api.js",
+          "symbol": "openGuestDownload",
+          "line": 745,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/features/workspace/WorkspaceFiles.vue; frontend/src/views/SandboxDetail.vue; frontend/src/views/TaskWorkspaceV4.spec.ts",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/features/workspace/WorkspaceFiles.vue, frontend/src/views/SandboxDetail.vue, frontend/src/views/TaskWorkspaceV4.spec.ts"
+        },
+        {
+          "path": "frontend/src/api.js",
+          "symbol": "downloadArtifact",
+          "line": 826,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/components/domain/AcceptancePanel.vue; frontend/src/features/workspace/WorkspaceAcceptance.vue; frontend/src/views/Products.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/components/domain/AcceptancePanel.vue, frontend/src/features/workspace/WorkspaceAcceptance.vue, frontend/src/views/Products.vue"
+        },
+        {
+          "path": "frontend/src/api.js",
+          "symbol": "downloadCollector",
+          "line": 831,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/components/domain/CollectorDownload.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/components/domain/CollectorDownload.vue"
+        },
+        {
+          "path": "frontend/src/api.js",
+          "symbol": "streamJobEvents",
+          "line": 881,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/components/domain/DeploymentSteps.vue; frontend/src/features/workspace/WorkspaceLogs.vue; frontend/src/views/TaskWorkspaceV4.spec.ts",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/components/domain/DeploymentSteps.vue, frontend/src/features/workspace/WorkspaceLogs.vue, frontend/src/views/TaskWorkspaceV4.spec.ts"
+        },
+        {
+          "path": "frontend/src/api.js",
+          "symbol": "waitJob",
+          "line": 909,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/views/Admin.vue; frontend/src/views/Deployments.vue; frontend/src/views/SandboxDetail.vue; frontend/src/views/Sandboxes.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/views/Admin.vue, frontend/src/views/Deployments.vue, frontend/src/views/SandboxDetail.vue"
+        },
+        {
+          "path": "frontend/src/app/useFreshness.ts",
+          "symbol": "useFreshnessPoller",
+          "line": 195,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/views/TaskWorkspace.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/views/TaskWorkspace.vue"
+        },
+        {
+          "path": "frontend/src/features/diagnostics/filterCodec.ts",
+          "symbol": "PRESET_MS",
+          "line": 14,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/diagnostics/filterCodec.ts",
+          "symbol": "DEFAULT_FILTERS",
+          "line": 22,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/diagnostics/filterCodec.ts",
+          "symbol": "MAX_TIME_SPAN_MS",
+          "line": 28,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/diagnostics/filterCodec.ts",
+          "symbol": "tabForCategory",
+          "line": 178,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/workspace/actions.ts",
+          "symbol": "STAGE_LABELS",
+          "line": 11,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/features/diagnostics/EventTable.vue; frontend/src/features/diagnostics/FilterBar.vue; frontend/src/features/diagnostics/SummaryCharts.vue; frontend/src/features/diagnostics/filterCodec.ts; frontend/src/features/workspace/WorkspaceLogs.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/features/diagnostics/EventTable.vue, frontend/src/features/diagnostics/FilterBar.vue, frontend/src/features/diagnostics/SummaryCharts.vue"
+        },
+        {
+          "path": "frontend/src/features/workspace/actions.ts",
+          "symbol": "STAGE_STATES",
+          "line": 34,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/features/workspace/WorkspaceLogs.vue; frontend/src/features/workspace/WorkspaceOverview.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/features/workspace/WorkspaceLogs.vue, frontend/src/features/workspace/WorkspaceOverview.vue"
+        },
+        {
+          "path": "frontend/src/features/workspace/actions.ts",
+          "symbol": "DEPLOY_STATES",
+          "line": 39,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/features/workspace/WorkspaceOverview.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/features/workspace/WorkspaceOverview.vue"
+        },
+        {
+          "path": "frontend/src/features/workspace/actions.ts",
+          "symbol": "FAILURE_CLASS_LABELS",
+          "line": 44,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/workspace/actions.ts",
+          "symbol": "ACTION_LABELS",
+          "line": 51,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/workspace/actions.ts",
+          "symbol": "isKnownAction",
+          "line": 122,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/workspace/actions.ts",
+          "symbol": "actionTargetTab",
+          "line": 162,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/workspace/actions.ts",
+          "symbol": "allowedActionIds",
+          "line": 275,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/workspace/actions.ts",
+          "symbol": "canQuickOpenApp",
+          "line": 458,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/views/TaskWorkspace.vue",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/views/TaskWorkspace.vue"
+        },
+        {
+          "path": "frontend/src/features/workspace/actions.ts",
+          "symbol": "quickOpenTarget",
+          "line": 474,
+          "category": "LIVE",
+          "candidate_type": "knip_export_cross_checked_live",
+          "entry_or_reference": "frontend/src/features/workspace/useWorkspaceActions.ts",
+          "evidence_summary": "src 中其他文件引用该符号: frontend/src/features/workspace/useWorkspaceActions.ts"
+        },
+        {
+          "path": "frontend/src/features/workspace/actions.ts",
+          "symbol": "isRetryableNetworkError",
+          "line": 489,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/workspace/actions.ts",
+          "symbol": "defaultActionKey",
+          "line": 503,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/workspace/diagnostics.ts",
+          "symbol": "extractStageErrorMessage",
+          "line": 57,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/workspace/diagnostics.ts",
+          "symbol": "extractStageErrorCode",
+          "line": 63,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        },
+        {
+          "path": "frontend/src/features/workspace/diagnostics.ts",
+          "symbol": "buildDiagnosticCopyPayload",
+          "line": 122,
+          "category": "UNKNOWN",
+          "candidate_type": "unused_export_tool_candidate",
+          "entry_or_reference": "",
+          "evidence_summary": "Knip 报未使用导出，需人工六类复核"
+        }
+      ],
+      "reviewed_dependencies": [
+        {
+          "name": "@xterm/addon-fit",
+          "is_dev": false,
+          "category": "LIVE",
+          "candidate_type": "dependency_referenced_false_positive",
+          "evidence": "源码引用: frontend/src/components/domain/GuestTerminal.vue; 配置/脚本引用: "
+        },
+        {
+          "name": "@xterm/xterm",
+          "is_dev": false,
+          "category": "LIVE",
+          "candidate_type": "dependency_referenced_false_positive",
+          "evidence": "源码引用: frontend/src/components/domain/GuestTerminal.vue; 配置/脚本引用: "
+        }
+      ],
+      "note": "Knip 5.41.1 默认 .vue 编译器仅抽取 <script lang=\"ts\">；无 lang=ts 的 SFC 导入边由 src 显式 import 解析交叉复核。"
+    }
+  },
+  "unresolved_entries": {
+    "router_imports": [],
+    "dynamic_imports": [],
+    "handlers": []
+  },
+  "duplicates": [],
+  "links": {
+    "checked_count": 945,
+    "runtime_ignored_count": 871,
+    "broken": [
+      {
+        "source": "docs/history/FINAL_DELIVERY.md",
+        "url": "../README.md",
+        "id": "docs/history/FINAL_DELIVERY.md -> ../README.md",
+        "strict": false
+      },
+      {
+        "source": "docs/history/FINAL_DELIVERY.md",
+        "url": "../schemas/",
+        "id": "docs/history/FINAL_DELIVERY.md -> ../schemas/",
+        "strict": false
+      }
+    ]
+  },
+  "dependencies": {
+    "python": [
+      {
+        "name": "alembic",
+        "version": "1.20.1",
+        "status": "not_directly_imported_candidate",
+        "category": "UNKNOWN",
+        "note": "未在 AST 直接 import 中匹配（可能为插件/CLI/框架动态加载）；需人工复核，禁止直接删依赖"
+      },
+      {
+        "name": "bcrypt",
+        "version": "5.1.0",
+        "status": "not_directly_imported_candidate",
+        "category": "UNKNOWN",
+        "note": "未在 AST 直接 import 中匹配（可能为插件/CLI/框架动态加载）；需人工复核，禁止直接删依赖"
+      },
+      {
+        "name": "cryptography",
+        "version": "51.0.1",
+        "status": "imported",
+        "category": "LIVE",
+        "note": "源码 AST import: cryptography"
+      },
+      {
+        "name": "fastapi",
+        "version": "0.168.0",
+        "status": "imported",
+        "category": "LIVE",
+        "note": "源码 AST import: fastapi"
+      },
+      {
+        "name": "httpx",
+        "version": "0.29.0",
+        "status": "imported",
+        "category": "LIVE",
+        "note": "源码 AST import: httpx"
+      },
+      {
+        "name": "jinja2",
+        "version": "3.1.6",
+        "status": "imported",
+        "category": "LIVE",
+        "note": "源码 AST import: jinja2"
+      },
+      {
+        "name": "jsonschema",
+        "version": "4.26.0",
+        "status": "imported",
+        "category": "LIVE",
+        "note": "源码 AST import: jsonschema"
+      },
+      {
+        "name": "paramiko",
+        "version": "5.1.0",
+        "status": "imported",
+        "category": "LIVE",
+        "note": "源码 AST import: paramiko"
+      },
+      {
+        "name": "psycopg",
+        "version": "3.3.10",
+        "status": "not_directly_imported_candidate",
+        "category": "UNKNOWN",
+        "note": "未在 AST 直接 import 中匹配（可能为插件/CLI/框架动态加载）；需人工复核，禁止直接删依赖"
+      },
+      {
+        "name": "psycopg-binary",
+        "version": "3.3.10",
+        "status": "implicit_runtime_protected",
+        "category": "LIVE",
+        "note": "PostgreSQL C 驱动二进制，由 psycopg 运行时加载"
+      },
+      {
+        "name": "pydantic",
+        "version": "2.14.4",
+        "status": "imported",
+        "category": "LIVE",
+        "note": "源码 AST import: pydantic"
+      },
+      {
+        "name": "pydantic-settings",
+        "version": "2.16.4",
+        "status": "imported",
+        "category": "LIVE",
+        "note": "源码 AST import: pydantic_settings"
+      },
+      {
+        "name": "PyJWT",
+        "version": "2.15.1",
+        "status": "imported",
+        "category": "LIVE",
+        "note": "源码 AST import: jwt"
+      },
+      {
+        "name": "PyYAML",
+        "version": "6.0.4",
+        "status": "imported",
+        "category": "LIVE",
+        "note": "源码 AST import: yaml"
+      },
+      {
+        "name": "SQLAlchemy",
+        "version": "2.1.10",
+        "status": "imported",
+        "category": "LIVE",
+        "note": "源码 AST import: sqlalchemy"
+      },
+      {
+        "name": "uvicorn",
+        "version": "0.56.0",
+        "status": "implicit_runtime_protected",
+        "category": "LIVE",
+        "note": "ASGI 服务器进程入口（uvicorn app.main:app / worker 启动器）"
+      },
+      {
+        "name": "websockets",
+        "version": "17.4",
+        "status": "not_directly_imported_candidate",
+        "category": "UNKNOWN",
+        "note": "未在 AST 直接 import 中匹配（可能为插件/CLI/框架动态加载）；需人工复核，禁止直接删依赖"
+      },
+      {
+        "name": "python-multipart",
+        "version": "0.0.34",
+        "status": "implicit_runtime_protected",
+        "category": "LIVE",
+        "note": "FastAPI Form/UploadFile 运行时动态导入"
+      },
+      {
+        "name": "zstandard",
+        "version": "0.25.0",
+        "status": "imported",
+        "category": "LIVE",
+        "note": "源码 AST import: zstandard"
+      }
+    ],
+    "npm": [
+      {
+        "name": "@lucide/vue",
+        "version_spec": "1.92.0",
+        "dev": false,
+        "section": "dependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: frontend/src/app/AppShell.vue, frontend/src/app/LoginView.vue, frontend/src/app/navigation.ts; config: knip.json, package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "@noble/hashes",
+        "version_spec": "2.5.0",
+        "dev": false,
+        "section": "dependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: frontend/src/api.js, frontend/src/workers/sha256.js; config: package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "@xterm/addon-fit",
+        "version_spec": "0.11.0",
+        "dev": false,
+        "section": "dependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: frontend/src/components/domain/GuestTerminal.vue; config: package.json",
+        "knip_candidate": {
+          "name": "@xterm/addon-fit",
+          "is_dev": false,
+          "category": "LIVE",
+          "candidate_type": "dependency_referenced_false_positive",
+          "evidence": "源码引用: frontend/src/components/domain/GuestTerminal.vue; 配置/脚本引用: "
+        }
+      },
+      {
+        "name": "@xterm/xterm",
+        "version_spec": "6.0.0",
+        "dev": false,
+        "section": "dependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: frontend/src/components/domain/GuestTerminal.vue; config: package.json",
+        "knip_candidate": {
+          "name": "@xterm/xterm",
+          "is_dev": false,
+          "category": "LIVE",
+          "candidate_type": "dependency_referenced_false_positive",
+          "evidence": "源码引用: frontend/src/components/domain/GuestTerminal.vue; 配置/脚本引用: "
+        }
+      },
+      {
+        "name": "vue",
+        "version_spec": "^3.5.13",
+        "dev": false,
+        "section": "dependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: frontend/src/App.vue, frontend/src/main.js, frontend/src/app/AppShell.vue; config: eslint.config.js, knip.json, package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "vue-router",
+        "version_spec": "4.6.5",
+        "dev": false,
+        "section": "dependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: frontend/src/App.vue, frontend/src/app/AppShell.vue, frontend/src/app/router.js; config: package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "@eslint/js",
+        "version_spec": "9.39.5",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: ; config: eslint.config.js, package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "@typescript-eslint/parser",
+        "version_spec": "8.77.0",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: ; config: eslint.config.js, package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "@vitejs/plugin-vue",
+        "version_spec": "^5.2.1",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: ; config: package.json, vite.config.js, vitest.config.js",
+        "knip_candidate": {}
+      },
+      {
+        "name": "@vitest/coverage-v8",
+        "version_spec": "3.2.4",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: ; config: package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "@vue/test-utils",
+        "version_spec": "2.4.6",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: frontend/src/views/DiagnosticsCenterView.spec.ts, frontend/src/views/NewValidationFlow.spec.ts, frontend/src/views/TaskWorkspaceV4.spec.ts; config: package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "eslint",
+        "version_spec": "9.39.5",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: ; config: eslint.config.js, package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "eslint-plugin-vue",
+        "version_spec": "9.32.0",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: ; config: eslint.config.js, package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "globals",
+        "version_spec": "14.0.0",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: ; config: eslint.config.js, package.json, vitest.config.js",
+        "knip_candidate": {}
+      },
+      {
+        "name": "happy-dom",
+        "version_spec": "16.8.1",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: frontend/src/test/setup.ts; config: package.json, vitest.config.js",
+        "knip_candidate": {}
+      },
+      {
+        "name": "knip",
+        "version_spec": "5.41.1",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: ; config: knip.json, package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "typescript",
+        "version_spec": "5.9.3",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: ; config: eslint.config.js, package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "vite",
+        "version_spec": "^6.0.7",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: frontend/src/api/uploadFinalize.spec.ts, frontend/src/app/router.spec.ts, frontend/src/app/useFreshness.spec.ts; config: eslint.config.js, knip.json, package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "vitest",
+        "version_spec": "3.2.4",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: frontend/src/api/uploadFinalize.spec.ts, frontend/src/app/router.spec.ts, frontend/src/app/useFreshness.spec.ts; config: eslint.config.js, package.json, vitest.config.js",
+        "knip_candidate": {}
+      },
+      {
+        "name": "vue-eslint-parser",
+        "version_spec": "9.4.3",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: ; config: eslint.config.js, package.json",
+        "knip_candidate": {}
+      },
+      {
+        "name": "vue-tsc",
+        "version_spec": "3.2.2",
+        "dev": true,
+        "section": "devDependencies",
+        "category": "LIVE",
+        "status": "referenced_in_src_or_config",
+        "evidence": "src: ; config: knip.json, package.json",
+        "knip_candidate": {}
+      }
+    ],
+    "lock_consistency": {
+      "ok": true,
+      "requirements_count": 19,
+      "container_lock_packages": 44,
+      "mismatches": [],
+      "note": "只读交叉检查；requirements-container.lock 为 --require-hashes 哈希锁文件，不得手工改版本。"
+    },
+    "security_audit": {
+      "npm_prod": {
+        "vulnerabilities": {
+          "info": 0,
+          "low": 0,
+          "moderate": 0,
+          "high": 0,
+          "critical": 0,
+          "total": 0
+        },
+        "packages": []
+      },
+      "npm_all": {
+        "vulnerabilities": {
+          "info": 0,
+          "low": 2,
+          "moderate": 6,
+          "high": 3,
+          "critical": 4,
+          "total": 15
+        },
+        "packages": [
+          {
+            "name": "@eslint/plugin-kit",
+            "severity": "low",
+            "is_direct": false,
+            "fix_available": {
+              "name": "eslint",
+              "version": "9.39.5",
+              "isSemVerMajor": false
+            }
+          },
+          {
+            "name": "@vitest/coverage-v8",
+            "severity": "critical",
+            "is_direct": true,
+            "fix_available": {
+              "name": "@vitest/coverage-v8",
+              "version": "3.2.7",
+              "isSemVerMajor": false
+            }
+          },
+          {
+            "name": "@vitest/mocker",
+            "severity": "moderate",
+            "is_direct": false,
+            "fix_available": {
+              "name": "@vitest/coverage-v8",
+              "version": "3.2.7",
+              "isSemVerMajor": false
+            }
+          },
+          {
+            "name": "editorconfig",
+            "severity": "moderate",
+            "is_direct": false,
+            "fix_available": true
+          },
+          {
+            "name": "eslint",
+            "severity": "low",
+            "is_direct": true,
+            "fix_available": {
+              "name": "eslint",
+              "version": "9.39.5",
+              "isSemVerMajor": false
+            }
+          },
+          {
+            "name": "glob",
+            "severity": "moderate",
+            "is_direct": false,
+            "fix_available": {
+              "name": "@vitest/coverage-v8",
+              "version": "3.2.7",
+              "isSemVerMajor": false
+            }
+          },
+          {
+            "name": "happy-dom",
+            "severity": "critical",
+            "is_direct": true,
+            "fix_available": {
+              "name": "happy-dom",
+              "version": "21.0.4",
+              "isSemVerMajor": true
+            }
+          },
+          {
+            "name": "js-beautify",
+            "severity": "moderate",
+            "is_direct": false,
+            "fix_available": true
+          },
+          {
+            "name": "knip",
+            "severity": "high",
+            "is_direct": true,
+            "fix_available": {
+              "name": "knip",
+              "version": "5.88.1",
+              "isSemVerMajor": false
+            }
+          },
+          {
+            "name": "minimatch",
+            "severity": "moderate",
+            "is_direct": false,
+            "fix_available": {
+              "name": "@vitest/coverage-v8",
+              "version": "3.2.7",
+              "isSemVerMajor": false
+            }
+          },
+          {
+            "name": "test-exclude",
+            "severity": "moderate",
+            "is_direct": false,
+            "fix_available": {
+              "name": "@vitest/coverage-v8",
+              "version": "3.2.7",
+              "isSemVerMajor": false
+            }
+          },
+          {
+            "name": "tinypool",
+            "severity": "critical",
+            "is_direct": false,
+            "fix_available": {
+              "name": "@vitest/coverage-v8",
+              "version": "3.2.7",
+              "isSemVerMajor": false
+            }
+          },
+          {
+            "name": "vitest",
+            "severity": "critical",
+            "is_direct": true,
+            "fix_available": {
+              "name": "@vitest/coverage-v8",
+              "version": "3.2.7",
+              "isSemVerMajor": false
+            }
+          },
+          {
+            "name": "zod",
+            "severity": "high",
+            "is_direct": false,
+            "fix_available": {
+              "name": "knip",
+              "version": "5.88.1",
+              "isSemVerMajor": false
+            }
+          },
+          {
+            "name": "zod-validation-error",
+            "severity": "high",
+            "is_direct": false,
+            "fix_available": {
+              "name": "knip",
+              "version": "5.88.1",
+              "isSemVerMajor": false
+            }
+          }
+        ]
+      },
+      "pip_audit_runtime": {
+        "dependencies_checked": 44,
+        "vulnerable_dependencies": 0,
+        "vulnerabilities": []
+      }
+    }
+  },
+  "baseline": {
+    "schema_version": 1,
+    "scanner_version": "1.0.0",
+    "generated_at": "2026-12-28T08:24:49.096524Z",
+    "commit": "2c919474e94effc8a49c517ef61be43366ca3d04",
+    "dirty": true,
+    "repo_summary": {
+      "scanner_version": "1.0.0",
+      "scanned_at": "2026-12-28T08:24:49.096524Z",
+      "commit": "2c919474e94effc8a49c517ef61be43366ca3d04",
+      "dirty": true,
+      "root": "D:\\MyPersonalFile\\MyStudyFile\\AI\\MyCode\\SoftwareValidatePlatform",
+      "git_tracked_files": 510,
+      "scanned_files": 632,
+      "directory_nodes": 89,
+      "files_by_top_dir": {
+        ".": 6,
+        ".github": 3,
+        "agents": 23,
+        "backend": 161,
+        "deploy": 11,
+        "docker": 4,
+        "docs": 36,
+        "frontend": 122,
+        "scripts": 197,
+        "shared": 10,
+        "specs": 28,
+        "testdata": 31
+      },
+      "physical_lines_by_language": {
+        "go": 5483,
+        "js": 1466,
+        "md": 6106,
+        "other": 38562,
+        "ps1": 1195,
+        "py": 78163,
+        "sh": 3110,
+        "ts": 4347,
+        "vue": 17383
+      }
+    },
+    "migrations": {
+      "valid": true,
+      "heads": [
+        "e7f8a9b0c1d2"
+      ],
+      "revisions_count": 13
+    },
+    "dead_candidate_fingerprints": [
+      "ast:backend/app/compatibility/cpu.py::missing_flags_for_baseline",
+      "ast:backend/app/compatibility/cpu.py::parse_hwcap",
+      "ast:backend/app/compatibility/cpu.py::probe_definitions",
+      "ast:backend/app/deps.py::ensure_project_role",
+      "ast:backend/app/deps.py::has_project_capability",
+      "ast:backend/app/diagnostics/export.py::create_export",
+      "ast:backend/app/diagnostics/runtime_index.py::cleanup_runtime_segment_index_row",
+      "ast:backend/app/jobs/queue.py::is_cancel_requested",
+      "ast:backend/app/observability.py::bind_trace",
+      "ast:backend/app/observability.py::clear_job",
+      "ast:backend/app/sandbox/service.py::build_cloud_init",
+      "ast:backend/app/workbench/manual.py::ensure_manual_session",
+      "ast:backend/app/workbench/orchestrator.py::_resolve_template_id",
+      "ast:backend/app/workbench/orchestrator.py::stage_to_dict",
+      "ast:backend/app/workbench/planning.py::candidate_recipe_for_reverify",
+      "vulture:backend/app/audit_immutable.py::flush_context",
+      "vulture:backend/app/audit_immutable.py::instances",
+      "vulture:backend/app/jobs/queue.py::backoff_seconds",
+      "vulture:backend/app/sandbox/service.py::static_ip",
+      "vulture:backend/app/workbench/bundles.py::include_artifact"
+    ],
+    "import_cycle_fingerprints": [
+      "cycle:1c9569fcf5f174a7c414",
+      "cycle:5ae5bd0d727a62330ec5",
+      "cycle:ddeb862e924526d69224",
+      "cycle:26df6982885903dd3ed3"
+    ],
+    "import_cycles": [
+      [
+        "app.diagnostics.emit",
+        "app.observability"
+      ],
+      [
+        "app.jobs.handlers",
+        "app.workbench.orchestrator"
+      ],
+      [
+        "app.product.finalize",
+        "app.storage.uploads"
+      ],
+      [
+        "app.sandbox.service",
+        "app.workbench.endpoints"
+      ]
+    ],
+    "baseline_broken_links": [
+      "docs/history/FINAL_DELIVERY.md -> ../README.md",
+      "docs/history/FINAL_DELIVERY.md -> ../schemas/"
+    ],
+    "unresolved_entries_baseline": [],
+    "metrics_snapshot": {
+      "vulture_raw_count": 5,
+      "vulture_tool_available": true,
+      "knip_raw_files_count": 43,
+      "knip_tool_available": true,
+      "ruff_raw_count": 0,
+      "import_cycle_count": 4,
+      "largest_files_top20": [
+        {
+          "path": "docs/history/软件交付环境仿真与兼容性验证平台_详细设计说明书_v1.0.docx",
+          "lines": 18336
+        },
+        {
+          "path": "frontend/package-lock.json",
+          "lines": 4947
+        },
+        {
+          "path": "specs/governance/scan-report.json",
+          "lines": 4830
+        },
+        {
+          "path": "backend/app/diagnostics/export.py",
+          "lines": 2749
+        },
+        {
+          "path": "scripts/ci/governance_scan.py",
+          "lines": 2575
+        },
+        {
+          "path": "docs/history/软件交付环境仿真与兼容性验证平台_产品需求规格说明书_v1.0.docx",
+          "lines": 2103
+        },
+        {
+          "path": "backend/app/sandbox/service.py",
+          "lines": 1933
+        },
+        {
+          "path": "backend/app/workbench/planning.py",
+          "lines": 1484
+        },
+        {
+          "path": "backend/app/api/sandbox.py",
+          "lines": 1276
+        },
+        {
+          "path": "backend/app/diagnostics/query.py",
+          "lines": 1245
+        },
+        {
+          "path": "backend/requirements-container.lock",
+          "lines": 1225
+        },
+        {
+          "path": "backend/app/models.py",
+          "lines": 1185
+        },
+        {
+          "path": "testdata/v3/environment/customer-a-ubuntu2204-docker.json",
+          "lines": 1172
+        },
+        {
+          "path": "scripts/e2e/v4_real_kvm_suite.py",
+          "lines": 1166
+        },
+        {
+          "path": "agents/collector/collect_linux.go",
+          "lines": 1111
+        },
+        {
+          "path": "scripts/p8/at14_clean_guest_deploy.py",
+          "lines": 1041
+        },
+        {
+          "path": "frontend/src/views/SandboxDetail.vue",
+          "lines": 1005
+        },
+        {
+          "path": "backend/tests/test_workbench_v3.py",
+          "lines": 985
+        },
+        {
+          "path": "frontend/src/views/Products.vue",
+          "lines": 978
+        },
+        {
+          "path": "frontend/src/components/domain/ApplicationAccessPanel.vue",
+          "lines": 977
+        }
+      ],
+      "max_cyclomatic_top20": [
+        {
+          "path": "backend/app/workbench/planning.py",
+          "lines": 1484,
+          "max_function_lines": 481,
+          "max_cyclomatic": 232,
+          "avg_cyclomatic": 17.3
+        },
+        {
+          "path": "backend/app/diagnostics/export.py",
+          "lines": 2749,
+          "max_function_lines": 725,
+          "max_cyclomatic": 220,
+          "avg_cyclomatic": 14.44
+        },
+        {
+          "path": "backend/app/diagnostics/guide.py",
+          "lines": 551,
+          "max_function_lines": 413,
+          "max_cyclomatic": 188,
+          "avg_cyclomatic": 33.67
+        },
+        {
+          "path": "backend/app/reports/render.py",
+          "lines": 448,
+          "max_function_lines": 245,
+          "max_cyclomatic": 126,
+          "avg_cyclomatic": 45.0
+        },
+        {
+          "path": "backend/app/sandbox/service.py",
+          "lines": 1933,
+          "max_function_lines": 243,
+          "max_cyclomatic": 110,
+          "avg_cyclomatic": 13.84
+        },
+        {
+          "path": "backend/app/workbench/orchestrator.py",
+          "lines": 930,
+          "max_function_lines": 421,
+          "max_cyclomatic": 105,
+          "avg_cyclomatic": 20.83
+        },
+        {
+          "path": "backend/app/execution/runner.py",
+          "lines": 753,
+          "max_function_lines": 330,
+          "max_cyclomatic": 103,
+          "avg_cyclomatic": 15.0
+        },
+        {
+          "path": "backend/app/compatibility/plan.py",
+          "lines": 614,
+          "max_function_lines": 235,
+          "max_cyclomatic": 84,
+          "avg_cyclomatic": 13.11
+        },
+        {
+          "path": "backend/app/api/deployment.py",
+          "lines": 771,
+          "max_function_lines": 132,
+          "max_cyclomatic": 80,
+          "avg_cyclomatic": 12.42
+        },
+        {
+          "path": "backend/app/api/workbench.py",
+          "lines": 758,
+          "max_function_lines": 165,
+          "max_cyclomatic": 75,
+          "avg_cyclomatic": 8.63
+        },
+        {
+          "path": "backend/app/product/finalize.py",
+          "lines": 515,
+          "max_function_lines": 275,
+          "max_cyclomatic": 67,
+          "avg_cyclomatic": 13.36
+        },
+        {
+          "path": "backend/app/compatibility/engine.py",
+          "lines": 557,
+          "max_function_lines": 160,
+          "max_cyclomatic": 65,
+          "avg_cyclomatic": 15.11
+        },
+        {
+          "path": "backend/app/diagnostics/emit.py",
+          "lines": 271,
+          "max_function_lines": 78,
+          "max_cyclomatic": 59,
+          "avg_cyclomatic": 15.71
+        },
+        {
+          "path": "backend/app/api/products.py",
+          "lines": 964,
+          "max_function_lines": 116,
+          "max_cyclomatic": 58,
+          "avg_cyclomatic": 9.38
+        },
+        {
+          "path": "backend/app/diagnostics/retention.py",
+          "lines": 678,
+          "max_function_lines": 201,
+          "max_cyclomatic": 54,
+          "avg_cyclomatic": 15.1
+        },
+        {
+          "path": "backend/app/diagnostics/query.py",
+          "lines": 1245,
+          "max_function_lines": 205,
+          "max_cyclomatic": 53,
+          "avg_cyclomatic": 13.64
+        },
+        {
+          "path": "backend/app/execution/checks.py",
+          "lines": 312,
+          "max_function_lines": 89,
+          "max_cyclomatic": 44,
+          "avg_cyclomatic": 15.0
+        },
+        {
+          "path": "backend/app/api/sandbox.py",
+          "lines": 1276,
+          "max_function_lines": 115,
+          "max_cyclomatic": 42,
+          "avg_cyclomatic": 6.71
+        },
+        {
+          "path": "backend/app/workbench/endpoints.py",
+          "lines": 455,
+          "max_function_lines": 108,
+          "max_cyclomatic": 40,
+          "avg_cyclomatic": 11.77
+        },
+        {
+          "path": "backend/app/main.py",
+          "lines": 336,
+          "max_function_lines": 241,
+          "max_cyclomatic": 40,
+          "avg_cyclomatic": 9.83
+        }
+      ]
+    },
+    "duplicates_count": 0
+  },
+  "code_inventory_count": 262,
+  "scripts_inventory_count": 196
+}

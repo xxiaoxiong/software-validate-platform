@@ -4,8 +4,9 @@
 #   1. 检查 Docker CLI / 引擎与 docker compose；
 #   2. 按优先级选择环境文件：显式参数 -> 上次成功启动记录 -> 正在运行的栈 -> backend/.env -> 由 .env.example 生成随机密钥；
 #   3. 按需补全缺失的 VVP_JWT_SECRET / POSTGRES_PASSWORD，并自动识别实验节点 override；
-#   4. 缺少 frontend/dist 时自动安装依赖并构建前端；
-#   5. 执行 docker compose up -d --build --wait，等待工作台就绪并打开浏览器；
+#   4. 按 A02 构建指纹（commit + 前端源码哈希 + lock 哈希）校验前端 dist 与 node_modules：
+#      不一致或 lock 变更时自动 npm ci 与临时目录安全构建（失败回滚保留旧 dist）；
+#   5. 执行 docker compose up -d --build --wait，注入 VVP_COMMIT_SHA/VVP_BUILD_ID 并核对 /version，等待工作台就绪；
 #   6. 启动日志写入 log/launcher/start-<时间戳>.log。
 #
 # 常用参数（不区分大小写，单双短横线均可）：
@@ -14,6 +15,8 @@
 #   -Lab                  强制使用 docker/lab-node/compose.override.yml
 #   -NoBuild              不重新构建镜像（等价 --no-build，仅使用已有镜像）
 #   -RebuildFrontend      强制重新构建 frontend/dist
+#   -OfflineFrontend      离线前端依赖模式：npm ci 仅使用本地缓存（--offline --prefer-offline），无缓存可解释阻断
+#   -AllowStaleFrontend   显式调试逃生门：指纹不匹配且已有 dist 时允许跳过重建（默认绝不静默运行旧 dist）
 #   -ConfigOnly           仅校验环境文件与 compose 配置，不启动服务
 #   -NoBrowser            启动后不自动打开浏览器
 #   -TimeoutSeconds <n>   compose 健康等待超时秒数，默认 300
@@ -51,6 +54,8 @@ function Show-Usage {
   -Lab                  使用 docker/lab-node/compose.override.yml
   -NoBuild              不重建镜像，直接启动已有镜像
   -RebuildFrontend      强制重新构建前端静态资源
+  -OfflineFrontend      离线模式：npm ci 只用本地缓存（无缓存则明确阻断，不去外网下载冒充离线）
+  -AllowStaleFrontend   显式调试逃生门：指纹不匹配仍使用现有 dist（输出醒目 WARN，默认禁用）
   -ConfigOnly           仅校验环境文件与 compose 配置，不启动服务
   -NoBrowser            不自动打开浏览器
   -TimeoutSeconds <n>   compose 等待健康超时秒数（默认 300）
@@ -335,6 +340,8 @@ $options = @{
     NoBrowser = $false
     NoBuild = $false
     RebuildFrontend = $false
+    OfflineFrontend = $false
+    AllowStaleFrontend = $false
     ConfigOnly = $false
     TimeoutSeconds = 300
     NoPause = $false
@@ -369,6 +376,12 @@ while ($argIndex -lt $args.Count) {
         $argIndex += 1
     } elseif ($name -match '^(--?rebuild-?frontend)$') {
         $options.RebuildFrontend = $true
+        $argIndex += 1
+    } elseif ($name -match '^(--?offline-?frontend)$') {
+        $options.OfflineFrontend = $true
+        $argIndex += 1
+    } elseif ($name -match '^(--?allow-?stale-?frontend)$') {
+        $options.AllowStaleFrontend = $true
         $argIndex += 1
     } elseif ($name -match '^(--?config-?only|--?check)$') {
         $options.ConfigOnly = $true
@@ -442,30 +455,57 @@ try {
         exit 0
     }
 
-    $frontendDir = Join-Path $root "frontend"
-    $distIndex = Join-Path $frontendDir "dist\index.html"
-    if ($options.RebuildFrontend -or -not (Test-Path -LiteralPath $distIndex -PathType Leaf)) {
-        $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
-        if (-not $npmCmd) {
-            throw "缺少 frontend/dist 且未找到 npm。请安装 Node.js 22 后重试，或执行 npm --prefix frontend ci && npm --prefix frontend run build。"
-        }
-        $frontendLog = Join-Path $logDir ("frontend-build-{0}.log" -f $stamp)
-        Write-Log ("构建前端静态资源（日志: {0}）" -f $frontendLog)
-        Push-Location $frontendDir
-        try {
-            if (-not (Test-Path -LiteralPath (Join-Path $frontendDir "node_modules") -PathType Container)) {
-                Write-Log "安装前端依赖: npm ci"
-                $code = Invoke-Native "npm" @("ci", "--no-audit", "--no-fund") $frontendLog
-                if ($code -ne 0) { throw ("npm ci 失败（退出码 {0}），详见 {1}" -f $code, $frontendLog) }
-            }
-            Write-Log "构建前端: npm run build"
-            $code = Invoke-Native "npm" @("run", "build") $frontendLog
-            if ($code -ne 0) { throw ("npm run build 失败（退出码 {0}），详见 {1}" -f $code, $frontendLog) }
-        } finally {
-            Pop-Location
-        }
+    # A02：统一调用 deploy/check_frontend_stamp.py ensure（与 deploy/start.sh 共用同一 Python 编排，消除逻辑漂移）
+    $stampHelper = Join-Path $root "deploy\check_frontend_stamp.py"
+    $pyExe = $null
+    $pyPrefix = @()
+    $pyGet = Get-Command python -ErrorAction SilentlyContinue
+    if ($pyGet) {
+        $pyExe = $pyGet.Source
     } else {
-        Write-Log "已存在 frontend/dist，跳过前端构建（可用 -RebuildFrontend 强制重建）"
+        $pyGet = Get-Command py -ErrorAction SilentlyContinue
+        if ($pyGet) { $pyExe = $pyGet.Source; $pyPrefix = @("-3") }
+    }
+    if (-not $pyExe) {
+        throw "未找到 Python（python 或 py -3），无法校验 A02 前端构建指纹。"
+    }
+    $ensureArgs = @($pyPrefix) + @($stampHelper, "ensure", "--root", $root)
+    if ($options.RebuildFrontend) { $ensureArgs += "--rebuild" }
+    if ($options.OfflineFrontend -or $env:VVP_NPM_OFFLINE -eq "1") { $ensureArgs += "--offline" }
+    if ($options.AllowStaleFrontend) { $ensureArgs += "--allow-stale" }
+
+    $frontendLog = Join-Path $logDir ("frontend-build-{0}.log" -f $stamp)
+    $ensureErrFile = Join-Path $logDir ("frontend-ensure-stderr-{0}.log" -f $stamp)
+    Write-Log ("校验前端依赖与构建指纹（日志: {0}）" -f $frontendLog)
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $ensureStdout = & $pyExe @ensureArgs 2>$ensureErrFile
+        $ensureCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldEap
+    }
+    if (Test-Path -LiteralPath $ensureErrFile -PathType Leaf) {
+        Get-Content -LiteralPath $ensureErrFile -Encoding UTF8 | ForEach-Object {
+            Write-Log $_
+            Add-Content -LiteralPath $frontendLog -Value $_ -Encoding UTF8
+        }
+    }
+    $ensureJson = (@($ensureStdout | ForEach-Object { "$_" }) -join "`n").Trim()
+    $ensureRes = $null
+    try { $ensureRes = $ensureJson | ConvertFrom-Json } catch { $ensureRes = $null }
+    if ($ensureCode -ne 0 -or -not $ensureRes -or -not $ensureRes.ok) {
+        $errMsg = if ($ensureRes -and $ensureRes.error) { [string]$ensureRes.error } else { $ensureJson }
+        throw ("前端依赖/构建保障失败（退出码 {0}）：{1}（详见 {2}；旧 dist 已受回滚保护）" -f $ensureCode, $errMsg, $ensureErrFile)
+    }
+
+    $env:VVP_COMMIT_SHA = [string]$ensureRes.env.VVP_COMMIT_SHA
+    $env:VVP_BUILD_ID = [string]$ensureRes.env.VVP_BUILD_ID
+    $env:VVP_APP_VERSION = if ($env:VVP_APP_VERSION) { $env:VVP_APP_VERSION } else { "4.1.0" }
+    $env:VVP_BUILD_STAMP = [string]$ensureRes.env.VVP_BUILD_STAMP
+    Write-Log ("前端指纹就绪: stamp={0} commit={1} build_id={2} ci_ran={3} build_ran={4} dist={5}" -f $ensureRes.stamp, $ensureRes.commit, $ensureRes.build_id, $ensureRes.ci_ran, $ensureRes.build_ran, $ensureRes.dist_dir)
+    if ($ensureRes.skipped_stale) {
+        Write-Log "WARN: 已显式使用 -AllowStaleFrontend，当前 frontend/dist 指纹与源码不一致，页面可能为旧版本！" "WARN"
     }
 
     $upArgs = @($composeArgs) + @("up", "-d")
@@ -505,6 +545,30 @@ try {
         Write-Log ("API 健康检查 {0}: HTTP {1}" -f $apiHealthUrl, $healthStatus)
     } else {
         Write-Log ("API 健康检查 {0} 返回 HTTP {1}" -f $apiHealthUrl, $healthStatus) "WARN"
+    }
+
+    $versionUrl = "http://{0}:{1}/version" -f $apiBind, $apiPort
+    try {
+        $verInfo = Invoke-RestMethod -Uri $versionUrl -TimeoutSec 8
+        Write-Log ("后端 /version: version={0} commit={1} build_id={2} alembic={3}" -f $verInfo.version, $verInfo.commit, $verInfo.build_id, $verInfo.alembic_revision)
+        if ($env:VVP_COMMIT_SHA -and $verInfo.commit -and ([string]$verInfo.commit -ne [string]$env:VVP_COMMIT_SHA)) {
+            Write-Log ("WARN: 后端 /version commit ({0}) 与当前源码 commit ({1}) 不一致——若使用了 -NoBuild 旧镜像属预期，去掉 -NoBuild 重建镜像后一致" -f $verInfo.commit, $env:VVP_COMMIT_SHA) "WARN"
+        }
+        if ($env:VVP_BUILD_ID -and $verInfo.build_id -and ([string]$verInfo.build_id -ne [string]$env:VVP_BUILD_ID)) {
+            Write-Log ("WARN: 后端 /version build_id ({0}) 与前端 stamp 派生 build_id ({1}) 不一致（镜像未按当前源码重建？）" -f $verInfo.build_id, $env:VVP_BUILD_ID) "WARN"
+        }
+    } catch {
+        Write-Log ("读取后端 /version 失败: {0}" -f $_.Exception.Message) "WARN"
+    }
+    $stampUrl = "http://{0}:{1}/build-stamp.json" -f $gatewayBind, $gatewayPort
+    try {
+        $distStamp = Invoke-RestMethod -Uri $stampUrl -TimeoutSec 8
+        Write-Log ("网关前端 build-stamp.json: stamp={0} commit={1}（内嵌源码哈希 source_hash={2}）" -f $distStamp.stamp, $distStamp.commit, $distStamp.source_hash)
+        if ($distStamp.stamp -and ([string]$distStamp.stamp -ne [string]$env:VVP_BUILD_STAMP)) {
+            Write-Log ("WARN: 网关提供的 build-stamp.json ({0}) 与本次本地计算 stamp ({1}) 不一致" -f $distStamp.stamp, $env:VVP_BUILD_STAMP) "WARN"
+        }
+    } catch {
+        Write-Log ("读取网关 /build-stamp.json 失败（请确认网关已挂载最新 frontend/dist）: {0}" -f $_.Exception.Message) "WARN"
     }
 
     try {

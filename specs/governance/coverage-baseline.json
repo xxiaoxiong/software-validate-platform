@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "measured_at": "2026-12-28",
+  "measurement": "VVP_TEST_DATABASE_URL=postgresql+psycopg://vvp:vvp@127.0.0.1:55432/vvp_test_gov python -m pytest backend/tests -q --cov=app --cov-report=json:artifacts/v4/governance/coverage-full.json（实测 126 passed / 4 failed，4 项失败为并行代理在测但尚未落盘的 app.diagnostics.query / app.workbench.access_session 模块所致；总覆盖率 55.12%）",
+  "notes": "C08 防退化棘轮：关键模块单独设行覆盖率下限且必须出现在 coverage 报告中；下限取当前真实全量套件实测值下调少量余量（适配 Linux CI 与后续并行测试合入波动），不拍脑袋设达不到的 80%。主线在 V4 状态契约/审计专项测试全部合入后可显式运行 check_coverage_baseline.py --write-baseline 上调棘轮。",
+  "total_line_coverage_min_percent": 50.0,
+  "modules": {
+    "app/audit.py": {
+      "line_coverage_min_percent": 60.0,
+      "measured_percent_at_baseline": 65.62
+    },
+    "app/redaction.py": {
+      "line_coverage_min_percent": 65.0,
+      "measured_percent_at_baseline": 69.05
+    },
+    "app/security.py": {
+      "line_coverage_min_percent": 75.0,
+      "measured_percent_at_baseline": 78.57
+    },
+    "app/workbench/endpoints.py": {
+      "line_coverage_min_percent": 68.0,
+      "measured_percent_at_baseline": 73.62
+    }
+  }
+}

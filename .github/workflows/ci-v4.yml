@@ -1,0 +1,219 @@
+name: V4.1 Layered CI (L0-L4)
+'on':
+  push:
+    branches: [main]
+  pull_request: {}
+  workflow_dispatch:
+    inputs:
+      confirm_enterprise:
+        description: 'L4 发版前显式确认：允许在受控 self-hosted runner 执行企业/大包检查'
+        type: boolean
+        default: false
+      enterprise_fixture:
+        description: 'L4 受控企业制品挂载目录（仅 self-hosted runner 本地路径，不传秘密）'
+        type: string
+        default: ''
+  schedule:
+    - cron: '30 18 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  l0_source:
+    name: L0 源码/类型/lint/单测/构建/治理门禁
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: vvp
+          POSTGRES_PASSWORD: vvp_ci_only
+          POSTGRES_DB: vvp_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U vvp -d vvp_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Check source tree hygiene
+        run: |
+          git diff --check HEAD
+          test -z "$(git ls-files -ci --exclude-standard)"
+      - name: Install Python dependencies
+        run: python -m pip install -r backend/requirements-dev.txt pytest-cov==6.0.0 vulture==2.16
+      - name: ruff
+        run: python -m ruff check --config backend/pyproject.toml backend/app backend/tests scripts
+      - name: pytest with coverage (L0/L1 unit + PG on disposable DB)
+        env:
+          VVP_TEST_DATABASE_URL: postgresql+psycopg://vvp:vvp_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/vvp_test
+        run: |
+          cd backend
+          PYTHONPATH=. python -m pytest -q --cov=app --cov-report=json:../coverage.json --cov-report=xml:../coverage.xml --cov-report=term
+      - name: Coverage baseline ratchet (C08)
+        run: python scripts/ci/check_coverage_baseline.py coverage.json
+      - name: Go vet and test
+        run: |
+          (cd agents/collector && go vet ./... && go test ./...)
+          (cd agents/host-agent && go vet ./... && go test ./...)
+      - name: Build Linux binaries and workbench
+        run: bash scripts/ci/build.sh
+      - name: Frontend typecheck / lint / unit tests
+        run: |
+          npm --prefix frontend run typecheck
+          npm --prefix frontend run lint --if-present
+          npm --prefix frontend run test:unit --if-present
+      - name: Governance gate (CG12/D31) and evidence self-test (D27)
+        run: |
+          python scripts/ci/governance_scan.py --check
+          python scripts/ci/capture_baseline.py self-test
+      - name: OpenAPI TS drift check (when generated types present)
+        run: |
+          if [ -f frontend/src/api/openapi-types.ts ]; then
+            python scripts/dev/generate_openapi_types.py --check
+          else
+            echo "SKIPPED: frontend/src/api/openapi-types.ts 尚未生成（集成后由主线运行 scripts/dev/generate_openapi_types.py）"
+          fi
+      - name: SBOM and provenance reproducibility smoke (C10)
+        run: |
+          python scripts/release/build_sbom.py --output sbom-a.json
+          python scripts/release/build_sbom.py --output sbom-b.json
+          cmp sbom-a.json sbom-b.json
+          python scripts/release/build_provenance.py sbom-a.json --out-dir release-meta
+      - name: Shell syntax checks
+        run: bash -n deploy/start.sh scripts/ci/check.sh scripts/dev/self-check.sh scripts/dev/start.sh
+      - name: Job summary
+        run: |
+          echo "### L0 检查通过" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 源码/类型/lint/单测/Go/构建/治理/覆盖率棘轮/SBOM 可复现均已实测通过" >> "$GITHUB_STEP_SUMMARY"
+
+  l1_postgres:
+    name: L1 真实 PostgreSQL 迁移前后/权限/数据回滚与备份恢复
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: vvp
+          POSTGRES_PASSWORD: vvp_ci_only
+          POSTGRES_DB: vvp_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U vvp -d vvp_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Python and PostgreSQL 16 client tools
+        run: |
+          python -m pip install -r backend/requirements-dev.txt
+          sudo apt-get update && sudo apt-get install -y postgresql-client-16
+      - name: PG integration tests (API, authorization, concurrency, transactions)
+        env:
+          VVP_TEST_DATABASE_URL: postgresql+psycopg://vvp:vvp_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/vvp_test
+        run: |
+          cd backend
+          PYTHONPATH=. python -m pytest -q
+      - name: Migration upgrade/downgrade and backup/restore drill (D24/D45)
+        env:
+          DRILL_URL: postgresql+psycopg://vvp:vvp_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/vvp_test_drill
+        run: |
+          python scripts/release/migration_drill.py --source-db-url "$DRILL_URL" --work-dir artifacts/v4/ci-migration-drill
+
+  l2_browser_simulated:
+    name: L2_BROWSER_SIMULATED 受控浏览器工作流（SIMULATED，不冒充真实 KVM）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Playwright Chromium
+        run: |
+          python -m pip install playwright==1.49.1
+          python -m playwright install --with-deps chromium
+      - name: Run L2 browser workflow if maintained script is present
+        run: |
+          if [ -f scripts/e2e/browser_smoke.py ]; then
+            python scripts/e2e/browser_smoke.py --mode SIMULATED --out-dir artifacts/v4/l2-browser
+          else
+            echo "::warning::L2 script scripts/e2e/browser_smoke.py not present in this checkout -> L2 status = NOT_RUN (NOT fake PASS)"
+            echo "L2_BROWSER_SIMULATED: NOT_RUN（维护中的 L2 脚本尚未入库，不以空跑冒充 PASS）" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  l3_real_kvm:
+    name: L3 受控 KVM 真实 Guest（仅夜间计划或手动授权触发，禁止 PR）
+    if: ${{ github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
+    runs-on: [self-hosted, linux, kvm]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Guard untrusted PR from self-hosted runner
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          echo "SECURITY BLOCK: self-hosted KVM runner must never run on pull_request" >&2
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify KVM capability and run KVM suite when present
+        run: |
+          test -e /dev/kvm || { echo "::error::/dev/kvm not available on self-hosted KVM runner"; exit 1; }
+          echo "L3 mode=REAL_KVM event=${{ github.event_name }} sha=${{ github.sha }}"
+          if [ -f scripts/e2e/kvm_smoke.py ]; then
+            python scripts/e2e/kvm_smoke.py --mode REAL_KVM --out-dir artifacts/v4/l3-kvm
+          else
+            echo "::warning::scripts/e2e/kvm_smoke.py not present -> L3 KVM suite NOT_RUN (not PASS)"
+            echo "L3 REAL_KVM: NOT_RUN（/dev/kvm 可用，维护中的 KVM 脚本未入库）" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  l4_release_enterprise:
+    name: L4 发版前真实大包/企业授权包/国产节点验收（仅手动显式确认）
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event_name != 'pull_request' && inputs.confirm_enterprise == true }}
+    runs-on: [self-hosted, linux, release]
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate explicit enterprise fixture input
+        run: |
+          if [ -z "${{ inputs.enterprise_fixture }}" ]; then
+            echo "::error::inputs.enterprise_fixture is required for L4"
+            exit 1
+          fi
+      - name: Build release SBOM and provenance for L4 package
+        run: |
+          python scripts/release/build_sbom.py --output artifacts/v4/l4/sbom.cdx.json
+          python scripts/release/build_provenance.py artifacts/v4/l4/sbom.cdx.json --out-dir artifacts/v4/l4
+      - name: L4 release acceptance note
+        run: |
+          echo "L4 触发已获手动显式确认（非 PR 触发）；真实企业大包/国产节点业务验收须由维护中的 L4 脚本与授权制品执行并单独出具 manifest，缺项一律 BLOCKED，不由本 job 伪造 PASS。" >> "$GITHUB_STEP_SUMMARY"

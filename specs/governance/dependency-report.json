@@ -1,0 +1,542 @@
+{
+  "generated_at": "2026-12-28T08:24:49.096524Z",
+  "commit": "2c919474e94effc8a49c517ef61be43366ca3d04",
+  "python": [
+    {
+      "name": "alembic",
+      "version": "1.20.1",
+      "status": "not_directly_imported_candidate",
+      "category": "UNKNOWN",
+      "note": "未在 AST 直接 import 中匹配（可能为插件/CLI/框架动态加载）；需人工复核，禁止直接删依赖"
+    },
+    {
+      "name": "bcrypt",
+      "version": "5.1.0",
+      "status": "not_directly_imported_candidate",
+      "category": "UNKNOWN",
+      "note": "未在 AST 直接 import 中匹配（可能为插件/CLI/框架动态加载）；需人工复核，禁止直接删依赖"
+    },
+    {
+      "name": "cryptography",
+      "version": "51.0.1",
+      "status": "imported",
+      "category": "LIVE",
+      "note": "源码 AST import: cryptography"
+    },
+    {
+      "name": "fastapi",
+      "version": "0.168.0",
+      "status": "imported",
+      "category": "LIVE",
+      "note": "源码 AST import: fastapi"
+    },
+    {
+      "name": "httpx",
+      "version": "0.29.0",
+      "status": "imported",
+      "category": "LIVE",
+      "note": "源码 AST import: httpx"
+    },
+    {
+      "name": "jinja2",
+      "version": "3.1.6",
+      "status": "imported",
+      "category": "LIVE",
+      "note": "源码 AST import: jinja2"
+    },
+    {
+      "name": "jsonschema",
+      "version": "4.26.0",
+      "status": "imported",
+      "category": "LIVE",
+      "note": "源码 AST import: jsonschema"
+    },
+    {
+      "name": "paramiko",
+      "version": "5.1.0",
+      "status": "imported",
+      "category": "LIVE",
+      "note": "源码 AST import: paramiko"
+    },
+    {
+      "name": "psycopg",
+      "version": "3.3.10",
+      "status": "not_directly_imported_candidate",
+      "category": "UNKNOWN",
+      "note": "未在 AST 直接 import 中匹配（可能为插件/CLI/框架动态加载）；需人工复核，禁止直接删依赖"
+    },
+    {
+      "name": "psycopg-binary",
+      "version": "3.3.10",
+      "status": "implicit_runtime_protected",
+      "category": "LIVE",
+      "note": "PostgreSQL C 驱动二进制，由 psycopg 运行时加载"
+    },
+    {
+      "name": "pydantic",
+      "version": "2.14.4",
+      "status": "imported",
+      "category": "LIVE",
+      "note": "源码 AST import: pydantic"
+    },
+    {
+      "name": "pydantic-settings",
+      "version": "2.16.4",
+      "status": "imported",
+      "category": "LIVE",
+      "note": "源码 AST import: pydantic_settings"
+    },
+    {
+      "name": "PyJWT",
+      "version": "2.15.1",
+      "status": "imported",
+      "category": "LIVE",
+      "note": "源码 AST import: jwt"
+    },
+    {
+      "name": "PyYAML",
+      "version": "6.0.4",
+      "status": "imported",
+      "category": "LIVE",
+      "note": "源码 AST import: yaml"
+    },
+    {
+      "name": "SQLAlchemy",
+      "version": "2.1.10",
+      "status": "imported",
+      "category": "LIVE",
+      "note": "源码 AST import: sqlalchemy"
+    },
+    {
+      "name": "uvicorn",
+      "version": "0.56.0",
+      "status": "implicit_runtime_protected",
+      "category": "LIVE",
+      "note": "ASGI 服务器进程入口（uvicorn app.main:app / worker 启动器）"
+    },
+    {
+      "name": "websockets",
+      "version": "17.4",
+      "status": "not_directly_imported_candidate",
+      "category": "UNKNOWN",
+      "note": "未在 AST 直接 import 中匹配（可能为插件/CLI/框架动态加载）；需人工复核，禁止直接删依赖"
+    },
+    {
+      "name": "python-multipart",
+      "version": "0.0.34",
+      "status": "implicit_runtime_protected",
+      "category": "LIVE",
+      "note": "FastAPI Form/UploadFile 运行时动态导入"
+    },
+    {
+      "name": "zstandard",
+      "version": "0.25.0",
+      "status": "imported",
+      "category": "LIVE",
+      "note": "源码 AST import: zstandard"
+    }
+  ],
+  "npm": [
+    {
+      "name": "@lucide/vue",
+      "version_spec": "1.92.0",
+      "dev": false,
+      "section": "dependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: frontend/src/app/AppShell.vue, frontend/src/app/LoginView.vue, frontend/src/app/navigation.ts; config: knip.json, package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "@noble/hashes",
+      "version_spec": "2.5.0",
+      "dev": false,
+      "section": "dependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: frontend/src/api.js, frontend/src/workers/sha256.js; config: package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "@xterm/addon-fit",
+      "version_spec": "0.11.0",
+      "dev": false,
+      "section": "dependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: frontend/src/components/domain/GuestTerminal.vue; config: package.json",
+      "knip_candidate": {
+        "name": "@xterm/addon-fit",
+        "is_dev": false,
+        "category": "LIVE",
+        "candidate_type": "dependency_referenced_false_positive",
+        "evidence": "源码引用: frontend/src/components/domain/GuestTerminal.vue; 配置/脚本引用: "
+      }
+    },
+    {
+      "name": "@xterm/xterm",
+      "version_spec": "6.0.0",
+      "dev": false,
+      "section": "dependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: frontend/src/components/domain/GuestTerminal.vue; config: package.json",
+      "knip_candidate": {
+        "name": "@xterm/xterm",
+        "is_dev": false,
+        "category": "LIVE",
+        "candidate_type": "dependency_referenced_false_positive",
+        "evidence": "源码引用: frontend/src/components/domain/GuestTerminal.vue; 配置/脚本引用: "
+      }
+    },
+    {
+      "name": "vue",
+      "version_spec": "^3.5.13",
+      "dev": false,
+      "section": "dependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: frontend/src/App.vue, frontend/src/main.js, frontend/src/app/AppShell.vue; config: eslint.config.js, knip.json, package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "vue-router",
+      "version_spec": "4.6.5",
+      "dev": false,
+      "section": "dependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: frontend/src/App.vue, frontend/src/app/AppShell.vue, frontend/src/app/router.js; config: package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "@eslint/js",
+      "version_spec": "9.39.5",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: ; config: eslint.config.js, package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "@typescript-eslint/parser",
+      "version_spec": "8.77.0",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: ; config: eslint.config.js, package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "@vitejs/plugin-vue",
+      "version_spec": "^5.2.1",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: ; config: package.json, vite.config.js, vitest.config.js",
+      "knip_candidate": {}
+    },
+    {
+      "name": "@vitest/coverage-v8",
+      "version_spec": "3.2.4",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: ; config: package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "@vue/test-utils",
+      "version_spec": "2.4.6",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: frontend/src/views/DiagnosticsCenterView.spec.ts, frontend/src/views/NewValidationFlow.spec.ts, frontend/src/views/TaskWorkspaceV4.spec.ts; config: package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "eslint",
+      "version_spec": "9.39.5",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: ; config: eslint.config.js, package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "eslint-plugin-vue",
+      "version_spec": "9.32.0",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: ; config: eslint.config.js, package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "globals",
+      "version_spec": "14.0.0",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: ; config: eslint.config.js, package.json, vitest.config.js",
+      "knip_candidate": {}
+    },
+    {
+      "name": "happy-dom",
+      "version_spec": "16.8.1",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: frontend/src/test/setup.ts; config: package.json, vitest.config.js",
+      "knip_candidate": {}
+    },
+    {
+      "name": "knip",
+      "version_spec": "5.41.1",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: ; config: knip.json, package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "typescript",
+      "version_spec": "5.9.3",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: ; config: eslint.config.js, package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "vite",
+      "version_spec": "^6.0.7",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: frontend/src/api/uploadFinalize.spec.ts, frontend/src/app/router.spec.ts, frontend/src/app/useFreshness.spec.ts; config: eslint.config.js, knip.json, package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "vitest",
+      "version_spec": "3.2.4",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: frontend/src/api/uploadFinalize.spec.ts, frontend/src/app/router.spec.ts, frontend/src/app/useFreshness.spec.ts; config: eslint.config.js, package.json, vitest.config.js",
+      "knip_candidate": {}
+    },
+    {
+      "name": "vue-eslint-parser",
+      "version_spec": "9.4.3",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: ; config: eslint.config.js, package.json",
+      "knip_candidate": {}
+    },
+    {
+      "name": "vue-tsc",
+      "version_spec": "3.2.2",
+      "dev": true,
+      "section": "devDependencies",
+      "category": "LIVE",
+      "status": "referenced_in_src_or_config",
+      "evidence": "src: ; config: knip.json, package.json",
+      "knip_candidate": {}
+    }
+  ],
+  "lock_consistency": {
+    "ok": true,
+    "requirements_count": 19,
+    "container_lock_packages": 44,
+    "mismatches": [],
+    "note": "只读交叉检查；requirements-container.lock 为 --require-hashes 哈希锁文件，不得手工改版本。"
+  },
+  "security_audit": {
+    "npm_prod": {
+      "vulnerabilities": {
+        "info": 0,
+        "low": 0,
+        "moderate": 0,
+        "high": 0,
+        "critical": 0,
+        "total": 0
+      },
+      "packages": []
+    },
+    "npm_all": {
+      "vulnerabilities": {
+        "info": 0,
+        "low": 2,
+        "moderate": 6,
+        "high": 3,
+        "critical": 4,
+        "total": 15
+      },
+      "packages": [
+        {
+          "name": "@eslint/plugin-kit",
+          "severity": "low",
+          "is_direct": false,
+          "fix_available": {
+            "name": "eslint",
+            "version": "9.39.5",
+            "isSemVerMajor": false
+          }
+        },
+        {
+          "name": "@vitest/coverage-v8",
+          "severity": "critical",
+          "is_direct": true,
+          "fix_available": {
+            "name": "@vitest/coverage-v8",
+            "version": "3.2.7",
+            "isSemVerMajor": false
+          }
+        },
+        {
+          "name": "@vitest/mocker",
+          "severity": "moderate",
+          "is_direct": false,
+          "fix_available": {
+            "name": "@vitest/coverage-v8",
+            "version": "3.2.7",
+            "isSemVerMajor": false
+          }
+        },
+        {
+          "name": "editorconfig",
+          "severity": "moderate",
+          "is_direct": false,
+          "fix_available": true
+        },
+        {
+          "name": "eslint",
+          "severity": "low",
+          "is_direct": true,
+          "fix_available": {
+            "name": "eslint",
+            "version": "9.39.5",
+            "isSemVerMajor": false
+          }
+        },
+        {
+          "name": "glob",
+          "severity": "moderate",
+          "is_direct": false,
+          "fix_available": {
+            "name": "@vitest/coverage-v8",
+            "version": "3.2.7",
+            "isSemVerMajor": false
+          }
+        },
+        {
+          "name": "happy-dom",
+          "severity": "critical",
+          "is_direct": true,
+          "fix_available": {
+            "name": "happy-dom",
+            "version": "21.0.4",
+            "isSemVerMajor": true
+          }
+        },
+        {
+          "name": "js-beautify",
+          "severity": "moderate",
+          "is_direct": false,
+          "fix_available": true
+        },
+        {
+          "name": "knip",
+          "severity": "high",
+          "is_direct": true,
+          "fix_available": {
+            "name": "knip",
+            "version": "5.88.1",
+            "isSemVerMajor": false
+          }
+        },
+        {
+          "name": "minimatch",
+          "severity": "moderate",
+          "is_direct": false,
+          "fix_available": {
+            "name": "@vitest/coverage-v8",
+            "version": "3.2.7",
+            "isSemVerMajor": false
+          }
+        },
+        {
+          "name": "test-exclude",
+          "severity": "moderate",
+          "is_direct": false,
+          "fix_available": {
+            "name": "@vitest/coverage-v8",
+            "version": "3.2.7",
+            "isSemVerMajor": false
+          }
+        },
+        {
+          "name": "tinypool",
+          "severity": "critical",
+          "is_direct": false,
+          "fix_available": {
+            "name": "@vitest/coverage-v8",
+            "version": "3.2.7",
+            "isSemVerMajor": false
+          }
+        },
+        {
+          "name": "vitest",
+          "severity": "critical",
+          "is_direct": true,
+          "fix_available": {
+            "name": "@vitest/coverage-v8",
+            "version": "3.2.7",
+            "isSemVerMajor": false
+          }
+        },
+        {
+          "name": "zod",
+          "severity": "high",
+          "is_direct": false,
+          "fix_available": {
+            "name": "knip",
+            "version": "5.88.1",
+            "isSemVerMajor": false
+          }
+        },
+        {
+          "name": "zod-validation-error",
+          "severity": "high",
+          "is_direct": false,
+          "fix_available": {
+            "name": "knip",
+            "version": "5.88.1",
+            "isSemVerMajor": false
+          }
+        }
+      ]
+    },
+    "pip_audit_runtime": {
+      "dependencies_checked": 44,
+      "vulnerable_dependencies": 0,
+      "vulnerabilities": []
+    }
+  }
+}

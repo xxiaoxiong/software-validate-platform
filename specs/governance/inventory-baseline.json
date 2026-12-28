@@ -1,0 +1,333 @@
+{
+  "schema_version": 1,
+  "scanner_version": "1.0.0",
+  "generated_at": "2026-12-28T08:24:49.096524Z",
+  "commit": "2c919474e94effc8a49c517ef61be43366ca3d04",
+  "dirty": true,
+  "repo_summary": {
+    "scanner_version": "1.0.0",
+    "scanned_at": "2026-12-28T08:24:49.096524Z",
+    "commit": "2c919474e94effc8a49c517ef61be43366ca3d04",
+    "dirty": true,
+    "root": "D:\\MyPersonalFile\\MyStudyFile\\AI\\MyCode\\SoftwareValidatePlatform",
+    "git_tracked_files": 510,
+    "scanned_files": 632,
+    "directory_nodes": 89,
+    "files_by_top_dir": {
+      ".": 6,
+      ".github": 3,
+      "agents": 23,
+      "backend": 161,
+      "deploy": 11,
+      "docker": 4,
+      "docs": 36,
+      "frontend": 122,
+      "scripts": 197,
+      "shared": 10,
+      "specs": 28,
+      "testdata": 31
+    },
+    "physical_lines_by_language": {
+      "go": 5483,
+      "js": 1466,
+      "md": 6106,
+      "other": 38562,
+      "ps1": 1195,
+      "py": 78163,
+      "sh": 3110,
+      "ts": 4347,
+      "vue": 17383
+    }
+  },
+  "migrations": {
+    "valid": true,
+    "heads": [
+      "e7f8a9b0c1d2"
+    ],
+    "revisions_count": 13
+  },
+  "dead_candidate_fingerprints": [
+    "ast:backend/app/compatibility/cpu.py::missing_flags_for_baseline",
+    "ast:backend/app/compatibility/cpu.py::parse_hwcap",
+    "ast:backend/app/compatibility/cpu.py::probe_definitions",
+    "ast:backend/app/deps.py::ensure_project_role",
+    "ast:backend/app/deps.py::has_project_capability",
+    "ast:backend/app/diagnostics/export.py::create_export",
+    "ast:backend/app/diagnostics/runtime_index.py::cleanup_runtime_segment_index_row",
+    "ast:backend/app/jobs/queue.py::is_cancel_requested",
+    "ast:backend/app/observability.py::bind_trace",
+    "ast:backend/app/observability.py::clear_job",
+    "ast:backend/app/sandbox/service.py::build_cloud_init",
+    "ast:backend/app/workbench/manual.py::ensure_manual_session",
+    "ast:backend/app/workbench/orchestrator.py::_resolve_template_id",
+    "ast:backend/app/workbench/orchestrator.py::stage_to_dict",
+    "ast:backend/app/workbench/planning.py::candidate_recipe_for_reverify",
+    "vulture:backend/app/audit_immutable.py::flush_context",
+    "vulture:backend/app/audit_immutable.py::instances",
+    "vulture:backend/app/jobs/queue.py::backoff_seconds",
+    "vulture:backend/app/sandbox/service.py::static_ip",
+    "vulture:backend/app/workbench/bundles.py::include_artifact"
+  ],
+  "import_cycle_fingerprints": [
+    "cycle:1c9569fcf5f174a7c414",
+    "cycle:5ae5bd0d727a62330ec5",
+    "cycle:ddeb862e924526d69224",
+    "cycle:26df6982885903dd3ed3"
+  ],
+  "import_cycles": [
+    [
+      "app.diagnostics.emit",
+      "app.observability"
+    ],
+    [
+      "app.jobs.handlers",
+      "app.workbench.orchestrator"
+    ],
+    [
+      "app.product.finalize",
+      "app.storage.uploads"
+    ],
+    [
+      "app.sandbox.service",
+      "app.workbench.endpoints"
+    ]
+  ],
+  "baseline_broken_links": [
+    "docs/history/FINAL_DELIVERY.md -> ../README.md",
+    "docs/history/FINAL_DELIVERY.md -> ../schemas/"
+  ],
+  "unresolved_entries_baseline": [],
+  "metrics_snapshot": {
+    "vulture_raw_count": 5,
+    "vulture_tool_available": true,
+    "knip_raw_files_count": 43,
+    "knip_tool_available": true,
+    "ruff_raw_count": 0,
+    "import_cycle_count": 4,
+    "largest_files_top20": [
+      {
+        "path": "docs/history/软件交付环境仿真与兼容性验证平台_详细设计说明书_v1.0.docx",
+        "lines": 18336
+      },
+      {
+        "path": "frontend/package-lock.json",
+        "lines": 4947
+      },
+      {
+        "path": "specs/governance/scan-report.json",
+        "lines": 4830
+      },
+      {
+        "path": "backend/app/diagnostics/export.py",
+        "lines": 2749
+      },
+      {
+        "path": "scripts/ci/governance_scan.py",
+        "lines": 2575
+      },
+      {
+        "path": "docs/history/软件交付环境仿真与兼容性验证平台_产品需求规格说明书_v1.0.docx",
+        "lines": 2103
+      },
+      {
+        "path": "backend/app/sandbox/service.py",
+        "lines": 1933
+      },
+      {
+        "path": "backend/app/workbench/planning.py",
+        "lines": 1484
+      },
+      {
+        "path": "backend/app/api/sandbox.py",
+        "lines": 1276
+      },
+      {
+        "path": "backend/app/diagnostics/query.py",
+        "lines": 1245
+      },
+      {
+        "path": "backend/requirements-container.lock",
+        "lines": 1225
+      },
+      {
+        "path": "backend/app/models.py",
+        "lines": 1185
+      },
+      {
+        "path": "testdata/v3/environment/customer-a-ubuntu2204-docker.json",
+        "lines": 1172
+      },
+      {
+        "path": "scripts/e2e/v4_real_kvm_suite.py",
+        "lines": 1166
+      },
+      {
+        "path": "agents/collector/collect_linux.go",
+        "lines": 1111
+      },
+      {
+        "path": "scripts/p8/at14_clean_guest_deploy.py",
+        "lines": 1041
+      },
+      {
+        "path": "frontend/src/views/SandboxDetail.vue",
+        "lines": 1005
+      },
+      {
+        "path": "backend/tests/test_workbench_v3.py",
+        "lines": 985
+      },
+      {
+        "path": "frontend/src/views/Products.vue",
+        "lines": 978
+      },
+      {
+        "path": "frontend/src/components/domain/ApplicationAccessPanel.vue",
+        "lines": 977
+      }
+    ],
+    "max_cyclomatic_top20": [
+      {
+        "path": "backend/app/workbench/planning.py",
+        "lines": 1484,
+        "max_function_lines": 481,
+        "max_cyclomatic": 232,
+        "avg_cyclomatic": 17.3
+      },
+      {
+        "path": "backend/app/diagnostics/export.py",
+        "lines": 2749,
+        "max_function_lines": 725,
+        "max_cyclomatic": 220,
+        "avg_cyclomatic": 14.44
+      },
+      {
+        "path": "backend/app/diagnostics/guide.py",
+        "lines": 551,
+        "max_function_lines": 413,
+        "max_cyclomatic": 188,
+        "avg_cyclomatic": 33.67
+      },
+      {
+        "path": "backend/app/reports/render.py",
+        "lines": 448,
+        "max_function_lines": 245,
+        "max_cyclomatic": 126,
+        "avg_cyclomatic": 45.0
+      },
+      {
+        "path": "backend/app/sandbox/service.py",
+        "lines": 1933,
+        "max_function_lines": 243,
+        "max_cyclomatic": 110,
+        "avg_cyclomatic": 13.84
+      },
+      {
+        "path": "backend/app/workbench/orchestrator.py",
+        "lines": 930,
+        "max_function_lines": 421,
+        "max_cyclomatic": 105,
+        "avg_cyclomatic": 20.83
+      },
+      {
+        "path": "backend/app/execution/runner.py",
+        "lines": 753,
+        "max_function_lines": 330,
+        "max_cyclomatic": 103,
+        "avg_cyclomatic": 15.0
+      },
+      {
+        "path": "backend/app/compatibility/plan.py",
+        "lines": 614,
+        "max_function_lines": 235,
+        "max_cyclomatic": 84,
+        "avg_cyclomatic": 13.11
+      },
+      {
+        "path": "backend/app/api/deployment.py",
+        "lines": 771,
+        "max_function_lines": 132,
+        "max_cyclomatic": 80,
+        "avg_cyclomatic": 12.42
+      },
+      {
+        "path": "backend/app/api/workbench.py",
+        "lines": 758,
+        "max_function_lines": 165,
+        "max_cyclomatic": 75,
+        "avg_cyclomatic": 8.63
+      },
+      {
+        "path": "backend/app/product/finalize.py",
+        "lines": 515,
+        "max_function_lines": 275,
+        "max_cyclomatic": 67,
+        "avg_cyclomatic": 13.36
+      },
+      {
+        "path": "backend/app/compatibility/engine.py",
+        "lines": 557,
+        "max_function_lines": 160,
+        "max_cyclomatic": 65,
+        "avg_cyclomatic": 15.11
+      },
+      {
+        "path": "backend/app/diagnostics/emit.py",
+        "lines": 271,
+        "max_function_lines": 78,
+        "max_cyclomatic": 59,
+        "avg_cyclomatic": 15.71
+      },
+      {
+        "path": "backend/app/api/products.py",
+        "lines": 964,
+        "max_function_lines": 116,
+        "max_cyclomatic": 58,
+        "avg_cyclomatic": 9.38
+      },
+      {
+        "path": "backend/app/diagnostics/retention.py",
+        "lines": 678,
+        "max_function_lines": 201,
+        "max_cyclomatic": 54,
+        "avg_cyclomatic": 15.1
+      },
+      {
+        "path": "backend/app/diagnostics/query.py",
+        "lines": 1245,
+        "max_function_lines": 205,
+        "max_cyclomatic": 53,
+        "avg_cyclomatic": 13.64
+      },
+      {
+        "path": "backend/app/execution/checks.py",
+        "lines": 312,
+        "max_function_lines": 89,
+        "max_cyclomatic": 44,
+        "avg_cyclomatic": 15.0
+      },
+      {
+        "path": "backend/app/api/sandbox.py",
+        "lines": 1276,
+        "max_function_lines": 115,
+        "max_cyclomatic": 42,
+        "avg_cyclomatic": 6.71
+      },
+      {
+        "path": "backend/app/workbench/endpoints.py",
+        "lines": 455,
+        "max_function_lines": 108,
+        "max_cyclomatic": 40,
+        "avg_cyclomatic": 11.77
+      },
+      {
+        "path": "backend/app/main.py",
+        "lines": 336,
+        "max_function_lines": 241,
+        "max_cyclomatic": 40,
+        "avg_cyclomatic": 9.83
+      }
+    ]
+  },
+  "duplicates_count": 0
+}
