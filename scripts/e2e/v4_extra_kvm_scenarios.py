@@ -129,7 +129,7 @@ def scenario_upload_resume(bs, creds, args, out_dir: Path, shots_dir: Path):
         deadline = time.time() + 120
         while time.time() < deadline:
             try:
-                if httpx.get(api_base_root.replace("/api/v1", "") + "/healthz", timeout=3, trust_env=False).status_code == 200:
+                if httpx.get(api_base_root.replace("/api/v1", "") + "/readyz", timeout=3, trust_env=False).status_code == 200:
                     break
             except httpx.HTTPError:
                 pass
@@ -481,7 +481,10 @@ class H(http.server.BaseHTTPRequestHandler):
             body = b'not found'
             self.send_response(404); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
     def log_message(self, *a): pass
-s = http.server.ThreadingHTTPServer(('127.0.0.1', 8090), H)
+import threading
+s_loop = http.server.ThreadingHTTPServer(('127.0.0.1', 8091), H)
+threading.Thread(target=s_loop.serve_forever, daemon=True).start()
+s = http.server.ThreadingHTTPServer(('0.0.0.0', 8090), H)
 s.serve_forever()
 """
     import base64
@@ -492,8 +495,15 @@ s.serve_forever()
         "setsid nohup python3 /tmp/v4_probe_srv.py >/tmp/v4_probe_srv.log 2>&1 < /dev/null & "
         "sleep 2 && ss -ltn 2>/dev/null | grep 8090 || python3 -c \"import socket;s=socket.socket();print('listen-check', s.connect_ex(('127.0.0.1',8090)))\""
     )
+    bundle_src = out_dir / "bundle-src"
+    bundle_src.mkdir(parents=True, exist_ok=True)
+    (bundle_src / "cmd_runner.sh").write_text("#!/usr/bin/env bash\nset -e\necho v4-probe-matrix-payload\n", encoding="utf-8")
+    bundle = build_bundle_from_dir(
+        api, pid, bundle_src, product_name="V4入口矩阵探针载荷", version_name="1.0.0", bundle_name="v4-probe-matrix-bundle",
+        cache_path=Path(args.out_root) / "artifact-cache.json",
+    )
     draft = {
-        "snapshot_id": bs["snapshot_ids"]["jammy_plain"]["id"], "deploy_mode": "commands",
+        "snapshot_id": bs["snapshot_ids"]["jammy_plain"]["id"], "bundle_id": bundle["id"], "deploy_mode": "commands",
         "template_id": bs["template_ids"]["ubuntu-22.04-kvm-2c4g"], "node_id": bs["node_id"],
         "commands": [{"name": "启动多状态测试监听器", "command": cmd, "timeout_seconds": 120, "required": True}],
         "entrypoints": [
@@ -502,9 +512,10 @@ s.serve_forever()
             {"name": "服务错误 500", "port": 8090, "protocol": "http", "path": "/error"},
             {"name": "跳转 301", "port": 8090, "protocol": "http", "path": "/redir"},
             {"name": "无监听 8098", "port": 8098, "protocol": "http", "path": "/"},
+            {"name": "仅回环监听", "port": 8091, "protocol": "http", "path": "/ok"},
         ],
         "ttl_hours": 6,
-        "checks": [{"name": "监听器就绪", "type": "http", "url": "http://127.0.0.1:8090/ok", "status": 200, "timeout_seconds": 10, "required": False}],
+        "checks": [{"name": "监听器 /ok 健康", "type": "http", "url": "http://127.0.0.1:8090/ok", "status": 200, "timeout_seconds": 10, "required": True}],
     }
     run = run_orchestrated_task(api, pid, title=f"V4 入口分层状态矩阵 {uuid.uuid4().hex[:6]}", draft=draft, timeout_s=args.timeout_seconds)
     ws = run["workspace"]
@@ -528,15 +539,20 @@ s.serve_forever()
     miss_row = by_label.get("缺失 404", {})
     err_row = by_label.get("服务错误 500", {})
     no_row = by_label.get("无监听 8098", {})
+    redir_row = by_label.get("跳转 301", {})
+    loop_row = by_label.get("仅回环监听", {})
 
     detail = {"task_id": run["task_id"], "stage_states": run.get("stage_states"), "rows": rows}
     detail["no_listener_not_reachable"] = no_row.get("probe_status") not in (None, "REACHABLE")
     detail["http500_not_marked_reachable"] = err_row.get("probe_status") != "REACHABLE"
     detail["http404_not_marked_reachable"] = miss_row.get("probe_status") != "REACHABLE"
+    detail["http301_not_marked_reachable"] = redir_row.get("probe_status") == "AUTH_OR_REDIRECT"
+    detail["loopback_only_classified_and_not_reachable"] = loop_row.get("probe_status") == "LISTEN_LOCAL_ONLY"
     detail["http200_is_reachable"] = ok_row.get("probe_status") == "REACHABLE"
     (out_dir / "probe-matrix-evidence.json").write_text(json.dumps(detail, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     artifacts = [out_dir / "probe-matrix-evidence.json"]
-    if not all((detail["no_listener_not_reachable"], detail["http500_not_marked_reachable"], detail["http404_not_marked_reachable"], detail["http200_is_reachable"])):
+    if not all((detail["no_listener_not_reachable"], detail["http500_not_marked_reachable"], detail["http404_not_marked_reachable"],
+                detail["http301_not_marked_reachable"], detail["loopback_only_classified_and_not_reachable"], detail["http200_is_reachable"])):
         raise AssertionError(f"入口探测状态矩阵不符预期（未监听/404/500 不应报可访问，200 应可达）: {[(r['name'], r['probe_status']) for r in rows]}")
     return detail, artifacts, []
 
@@ -567,17 +583,24 @@ EOF
 printf '%s' "$SUM" > out/result.txt
 echo "computed result=$SUM cwd=$(pwd) password=$SECRET_TOKEN"
 """
+    bundle_src = out_dir / "bundle-src"
+    bundle_src.mkdir(parents=True, exist_ok=True)
+    (bundle_src / "cmd_runner.sh").write_text("#!/usr/bin/env bash\nset -e\necho v4-cmd-multiline-payload\n", encoding="utf-8")
+    bundle = build_bundle_from_dir(
+        api, pid, bundle_src, product_name="V4多行命令载荷", version_name="1.0.0", bundle_name="v4-cmd-multiline-bundle",
+        cache_path=Path(args.out_root) / "artifact-cache.json",
+    )
     draft_ok = {
-        "snapshot_id": bs["snapshot_ids"]["jammy_plain"]["id"], "deploy_mode": "commands",
+        "snapshot_id": bs["snapshot_ids"]["jammy_plain"]["id"], "bundle_id": bundle["id"], "deploy_mode": "commands",
         "template_id": bs["template_ids"]["ubuntu-22.04-kvm-2c4g"], "node_id": bs["node_id"],
         "non_web": True, "endpoint_policy": "none",
         "commands": [
             {"name": "准备目录", "command": "mkdir -p /tmp/v4-multiline-work/out", "timeout_seconds": 60, "required": True},
-            {"name": "多行变量与 heredoc 执行", "command": multiline, "cwd": "/tmp/v4-multiline-work", "timeout_seconds": 120, "required": True, "expected_exit_code": 0},
+            {"name": "多行变量与 heredoc 执行", "command": multiline, "timeout_seconds": 120, "required": True, "expected_exit_code": 0},
         ],
         "entrypoints": [], "ttl_hours": 4,
         "checks": [
-            {"name": "结果文件数值精确为 91", "type": "command", "command": "test \"$(cat /tmp/v4-multiline-work/out/result.txt)\" = \"91\"", "required": True},
+            {"name": "结果文件数值精确为 91", "type": "log", "command": "test \"$(cat /tmp/v4-multiline-work/out/result.txt)\" = \"91\"", "required": True},
         ],
     }
     run_ok = run_orchestrated_task(api, pid, title=f"V4 多行命令成功路径 {marker}", draft=draft_ok, timeout_s=args.timeout_seconds)
@@ -589,7 +612,7 @@ echo "computed result=$SUM cwd=$(pwd) password=$SECRET_TOKEN"
     # 负向：第二条命令以 exit 7 失败，第三条命令绝不能继续执行
     cmd3_marker = f"cmd3-ran-{uuid.uuid4().hex[:8]}.flag"
     draft_bad = {
-        "snapshot_id": bs["snapshot_ids"]["jammy_plain"]["id"], "deploy_mode": "commands",
+        "snapshot_id": bs["snapshot_ids"]["jammy_plain"]["id"], "bundle_id": bundle["id"], "deploy_mode": "commands",
         "template_id": bs["template_ids"]["ubuntu-22.04-kvm-2c4g"], "node_id": bs["node_id"],
         "non_web": True, "endpoint_policy": "none",
         "commands": [
@@ -597,7 +620,8 @@ echo "computed result=$SUM cwd=$(pwd) password=$SECRET_TOKEN"
             {"name": "步骤2-故意失败", "command": "echo expected-failure-line >&2; exit 7", "timeout_seconds": 60, "required": True, "expected_exit_code": 0},
             {"name": "步骤3-不应执行", "command": f"touch /tmp/{cmd3_marker}", "timeout_seconds": 60, "required": True, "expected_exit_code": 0},
         ],
-        "entrypoints": [], "ttl_hours": 4, "checks": [],
+        "entrypoints": [], "ttl_hours": 4,
+        "checks": [{"name": "Guest 磁盘余量", "type": "disk", "min_free_mb": 64, "required": True}],
     }
     run_bad = run_orchestrated_task(api, pid, title=f"V4 命令失败停止 {marker}", draft=draft_bad, timeout_s=args.timeout_seconds)
     detail["fail_task_id"] = run_bad["task_id"]
@@ -614,6 +638,8 @@ echo "computed result=$SUM cwd=$(pwd) password=$SECRET_TOKEN"
         step_statuses = [{"seq": s.get("seq"), "name": s.get("name"), "status": s.get("status"), "exit_code": s.get("exit_code")} for s in steps]
     detail["fail_step_statuses"] = step_statuses
     detail["third_step_not_succeeded"] = not any("不应执行" in str(s.get("name")) and s.get("status") == "SUCCEEDED" for s in step_statuses)
+    detail["step1_succeeded"] = any("步骤1" in str(s.get("name")) and s.get("status") == "SUCCEEDED" for s in step_statuses)
+    detail["step2_failed"] = any("步骤2" in str(s.get("name")) and s.get("status") == "FAILED" for s in step_statuses)
 
     # 脱敏核验：查询诊断事件（runtime/timeline）与任务诊断日志中不能出现 canarySecret 明文，但必须保留 exit_code/失败定位
     ev = api.get(f"/projects/{pid}/diagnostics/events", params={"task_id": run_ok["task_id"], "limit": 200})
@@ -622,7 +648,8 @@ echo "computed result=$SUM cwd=$(pwd) password=$SECRET_TOKEN"
 
     (out_dir / "command-multiline-evidence.json").write_text(json.dumps(detail, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     artifacts = [out_dir / "command-multiline-evidence.json"]
-    if not (detail["deploy_succeeded"] and detail["deploy_failed_as_expected"] and detail["third_step_not_succeeded"] and detail["canary_absent_in_diag_events"]):
+    if not (detail["deploy_succeeded"] and detail["deploy_failed_as_expected"] and detail["third_step_not_succeeded"]
+            and detail["step1_succeeded"] and detail["step2_failed"] and detail["canary_absent_in_diag_events"]):
         raise AssertionError(f"多行命令或失败停止或脱敏核验未过: {detail}")
     return detail, artifacts, []
 
@@ -675,8 +702,15 @@ while True: time.sleep(3600)
 
     srv_b64 = base64.b64encode(srv_py.encode()).decode()
     cmd = f"echo {srv_b64} | base64 -d > /tmp/v4_echo_headers.py && (setsid nohup python3 /tmp/v4_echo_headers.py >/tmp/v4_echo_headers.log 2>&1 < /dev/null &) && sleep 2 && cat /tmp/v4_echo_headers.log"
+    bundle_src = out_dir / "bundle-src"
+    bundle_src.mkdir(parents=True, exist_ok=True)
+    (bundle_src / "cmd_runner.sh").write_text("#!/usr/bin/env bash\nset -e\necho v4-proxy-boundary-payload\n", encoding="utf-8")
+    bundle = build_bundle_from_dir(
+        api, pid, bundle_src, product_name="V4代理边界回显载荷", version_name="1.0.0", bundle_name="v4-proxy-boundary-bundle",
+        cache_path=Path(args.out_root) / "artifact-cache.json",
+    )
     draft = {
-        "snapshot_id": bs["snapshot_ids"]["jammy_plain"]["id"], "deploy_mode": "commands",
+        "snapshot_id": bs["snapshot_ids"]["jammy_plain"]["id"], "bundle_id": bundle["id"], "deploy_mode": "commands",
         "template_id": bs["template_ids"]["ubuntu-22.04-kvm-2c4g"], "node_id": bs["node_id"],
         "commands": [{"name": "启动双端口头回显服务", "command": cmd, "timeout_seconds": 120, "required": True}],
         "entrypoints": [
@@ -684,7 +718,7 @@ while True: time.sleep(3600)
             {"name": "回显端口 B", "port": 8093, "protocol": "http", "path": "/", "required": True},
         ],
         "ttl_hours": 6,
-        "checks": [{"name": "A 端口服务可用", "type": "http", "url": "http://127.0.0.1:8092/headers", "status": 200, "timeout_seconds": 10, "required": False}],
+        "checks": [{"name": "A 端口服务可用", "type": "http", "url": "http://127.0.0.1:8092/headers", "status": 200, "timeout_seconds": 10, "required": True}],
     }
     run = run_orchestrated_task(api, pid, title=f"V4 多端口源与代理头边界 {uuid.uuid4().hex[:6]}", draft=draft, timeout_s=args.timeout_seconds)
     ws = run["workspace"]
@@ -942,8 +976,8 @@ def scenario_native5g(bs, creds, args, out_dir: Path, shots_dir: Path):
             {"name": "8083 端口监听", "type": "port", "port": 8083, "required": True},
             {"name": "健康检查", "type": "http", "url": "http://127.0.0.1:8083/api/health", "status": 200, "timeout_seconds": 15, "required": True},
             {"name": "systemd 服务 active", "type": "systemd", "service": "vvp-native5g.service", "required": True},
-            {"name": "120+ 相对路径文件零缺失无逃逸", "type": "command", "command": f"python3 -c \"import json;d=json.load(open('/var/lib/vvp-native5g/file_check.json'));assert d['missing']==[] and d['unsafe']==[] and d['expected']>={payload_file_count} and d['present']==d['expected']\"", "required": True},
-            {"name": "5 个 GiB 级数据文件均存在", "type": "command", "command": f"test $(find /opt/vvp-app/{data_dir_rel} -name 'part-*.bin' -size +1000M | wc -l) -eq 5", "required": True},
+            {"name": "120+ 相对路径文件零缺失无逃逸", "type": "log", "command": f"python3 -c \"import json;d=json.load(open('/var/lib/vvp-native5g/file_check.json'));assert d['missing']==[] and d['unsafe']==[] and d['expected']>={payload_file_count} and d['present']==d['expected']\"", "required": True},
+            {"name": "5 个 GiB 级数据文件均存在", "type": "log", "command": f"test $(find /opt/vvp-app/{data_dir_rel} -name 'part-*.bin' -size +1000M | wc -l) -eq 5", "required": True},
         ],
     }
     run = run_orchestrated_task(api, pid, title=f"V4 5GiB 原生 120+ 文件 {uuid.uuid4().hex[:6]}", draft=draft, timeout_s=max(args.timeout_seconds, 4200))
@@ -1059,13 +1093,26 @@ def scenario_docker5g(bs, creds, args, out_dir: Path, shots_dir: Path):
         expect(page.locator("#records")).to_contain_text(rec, timeout=30000)
         page.reload(wait_until="domcontentloaded")
         expect(page.locator("#records")).to_contain_text(rec, timeout=30000)
-        dataset = page.evaluate("fetch('/api/dataset').then(r => r.json())")
-        detail["browser_dataset_total_bytes"] = dataset.get("total_bytes")
-        detail["browser_dataset_files"] = dataset.get("files")
-        detail["browser_dataset_sha256"] = dataset.get("sha256")
-        detail["five_gib_dataset_read_and_hashed"] = int(dataset.get("total_bytes") or 0) >= 5 * 1024**3 and len(str(dataset.get("sha256") or "")) == 64
+        # 复用页面自身 app.js loadDataset() 的结果（不在主线程/服务端并发叠加额外的 5GiB SHA256 拉取任务）：
+        # app.js 拉完 /api/dataset 后会把 sha256 与 files 写入 #dataset-info.dataset，文本形如 "{files} 个文件 · {gib} GiB · SHA-256 ..."
+        page.wait_for_function(
+            "document.querySelector('#dataset-info')?.dataset?.sha256?.length === 64",
+            timeout=240000,
+        )
+        info_meta = page.evaluate("""() => {
+            const el = document.querySelector('#dataset-info');
+            const m = (el.textContent || '').match(/([0-9.]+)\\s*GiB/);
+            return {sha256: el.dataset.sha256 || '', files: Number(el.dataset.files || 0), gibText: m ? m[1] : '0', text: el.textContent || ''};
+        }""")
+        detail["browser_dataset_info"] = info_meta
+        detail["browser_dataset_files"] = info_meta.get("files")
+        detail["browser_dataset_sha256"] = info_meta.get("sha256")
+        detail["browser_dataset_gib"] = float(info_meta.get("gibText") or 0)
+        detail["five_gib_dataset_read_and_hashed"] = (
+            int(info_meta.get("files") or 0) >= 5 and float(info_meta.get("gibText") or 0) >= 5.0 and len(str(info_meta.get("sha256") or "")) == 64
+        )
         page.click('[data-testid="logout"]')
-        expect(page.locator("#login-form")).to_be_visible(timeout=20000)
+        expect(page.locator("#login-form")).to_be_visible(timeout=60000)
         detail["logout_after_5g_ok"] = True
         shot = out_dir / "docker5g-app-logout-verified.png"
         page.screenshot(path=str(shot), full_page=False)

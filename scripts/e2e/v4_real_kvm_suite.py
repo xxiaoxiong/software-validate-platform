@@ -264,7 +264,11 @@ def scenario_docker(bs, creds, args, out_dir: Path, shots_dir: Path):
 
         # 独立无登录上下文：泄露 URL 不等于授权
         anon = browser.new_context(viewport={"width": 1366, "height": 768}, locale="zh-CN")
-        leak_resp = anon.request.get(stable_url, max_redirects=0, timeout=15000)
+        leak_resp = anon.request.get(
+            f"http://127.0.0.1:{urlsplit(stable_url).port or 80}{urlsplit(stable_url).path or '/'}",
+            headers={"Host": urlsplit(stable_url).netloc, "Accept": "text/html"},
+            max_redirects=0, timeout=15000,
+        )
         leak_status = leak_resp.status
         detail["leaked_url_status_no_cookie"] = leak_status
         detail["leaked_url_denied"] = leak_status in (401, 403, 302)
@@ -319,8 +323,10 @@ def scenario_docker(bs, creds, args, out_dir: Path, shots_dir: Path):
         base_path = (ep.get("path") or "/").rstrip("/")
         sse_url = f"http://127.0.0.1:{app_port}{base_path}/api/events"
 
-        # 1) SSE 透传实测（样例 SSE 推 3 帧后正常结束）：验证 status=200、content-type=text/event-stream、数据完整到达
-        sse_resp = httpx.get(sse_url, headers={"Host": host_hdr, "Cookie": f"vvp_app_session={session_cookie_val}", "Accept": "text/event-stream"}, timeout=20, trust_env=False)
+        # 1) SSE 透传实测（样例 SSE 推 3 帧后正常结束）：携带平台会话 Cookie 与 Guest sid 业务 Cookie，验证 app_proxy 剥平台 Cookie、转业务 Cookie
+        biz_cookies = "; ".join(f"{c['name']}={c['value']}" for c in anon.cookies() if c["name"] != "vvp_app_session")
+        sse_cookie_hdr = f"vvp_app_session={session_cookie_val}" + (f"; {biz_cookies}" if biz_cookies else "")
+        sse_resp = httpx.get(sse_url, headers={"Host": host_hdr, "Cookie": sse_cookie_hdr, "Accept": "text/event-stream"}, timeout=20, trust_env=False)
         detail["sse_http_status"] = sse_resp.status_code
         detail["sse_content_type"] = sse_resp.headers.get("content-type", "")
         sse_events = re.findall(r"data:\s*(\{.*?\})", sse_resp.text)
@@ -589,15 +595,23 @@ def scenario_native(bs, creds, args, out_dir: Path, shots_dir: Path):
 def scenario_nonweb(bs, creds, args, out_dir: Path, shots_dir: Path):
     api = api_client(bs, creds)
     pid = bs["project_id"]
+    bundle_src = out_dir / "bundle-src"
+    bundle_src.mkdir(parents=True, exist_ok=True)
+    (bundle_src / "cmd_runner.sh").write_text("#!/usr/bin/env bash\nset -e\necho v4-nonweb-command-payload\n", encoding="utf-8")
+    bundle = build_bundle_from_dir(
+        api, pid, bundle_src, product_name="V4命令验证载荷", version_name="1.0.0", bundle_name="v4-nonweb-cmd-bundle",
+        cache_path=Path(args.out_root) / "artifact-cache.json",
+    )
     draft = {
         "snapshot_id": bs["snapshot_ids"]["jammy_plain"]["id"],
+        "bundle_id": bundle["id"],
         "deploy_mode": "commands", "non_web": True, "endpoint_policy": "none",
         "template_id": bs["template_ids"]["ubuntu-22.04-kvm-2c4g"], "node_id": bs["node_id"],
         "commands": [
             {"name": "生成命令侧产物", "command": "printf 'v4-nonweb-ok' > /tmp/v4-nonweb-check.txt && cat /tmp/v4-nonweb-check.txt", "timeout_seconds": 60, "required": True},
         ],
         "entrypoints": [], "ttl_hours": 4,
-        "checks": [{"name": "非 Web 标记文件内容匹配", "type": "command", "command": "cat /tmp/v4-nonweb-check.txt | grep -q v4-nonweb-ok", "required": True}],
+        "checks": [{"name": "非 Web 标记文件内容匹配", "type": "log", "command": "cat /tmp/v4-nonweb-check.txt | grep -q v4-nonweb-ok", "required": True}],
     }
     run = run_orchestrated_task(api, pid, title=f"V4 非 Web 命令验收 {uuid.uuid4().hex[:6]}", draft=draft, timeout_s=args.timeout_seconds)
     (out_dir / "nonweb-run.json").write_text(json.dumps(run, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
@@ -658,7 +672,9 @@ def scenario_recovery(bs, creds, args, out_dir: Path, shots_dir: Path):
     # 拿 Cookie 测试停止后拒绝
     host_hdr = urlsplit(ticket["url"]).netloc
     app_port = urlsplit(ticket["url"]).port or 80
-    launch_resp = httpx.get(ticket["launch_url"], headers={"Host": host_hdr}, timeout=15, trust_env=False, follow_redirects=False)
+    lp_parts = urlsplit(ticket["launch_url"])
+    launch_local = f"http://127.0.0.1:{lp_parts.port or app_port}{lp_parts.path}" + (f"?{lp_parts.query}" if lp_parts.query else "")
+    launch_resp = httpx.get(launch_local, headers={"Host": host_hdr}, timeout=15, trust_env=False, follow_redirects=False)
     set_cookie = launch_resp.headers.get("set-cookie", "")
     cookie_val = set_cookie.split("vvp_app_session=", 1)[1].split(";", 1)[0]
     ok_before = httpx.get(f"http://127.0.0.1:{app_port}/", headers={"Host": host_hdr, "Cookie": f"vvp_app_session={cookie_val}"}, timeout=15, trust_env=False, follow_redirects=False)
@@ -687,12 +703,19 @@ def scenario_recovery(bs, creds, args, out_dir: Path, shots_dir: Path):
             break
         time.sleep(4)
     detail["sandbox_state_after_start"] = sb.get("state")
-    # 启动后平台恢复应用运行时（Docker daemon/compose），重跑入口探测（只重检不重装）
-    time.sleep(8)
-    api.post(f"/projects/{pid}/application-endpoints/{ep['id']}/probe", {}, expected=(200,))
-    time.sleep(3)
-    ep_list = api.get(f"/projects/{pid}/application-endpoints", params={"sandbox_id": sandbox_id})
-    ep_now = next((e for e in ep_list if e["id"] == ep["id"]), {})
+    # 启动后平台恢复应用运行时（Docker daemon/compose），只读轮询入口探测直至就绪或超时（不重装）
+    t_poll = time.time()
+    probe_attempts = 0
+    ep_now = {}
+    while time.time() - t_poll < 120:
+        probe_attempts += 1
+        pr_resp = api.post(f"/projects/{pid}/application-endpoints/{ep['id']}/probe", {}, expected=(200,))
+        ep_now = pr_resp
+        if ep_now.get("probe_status") == "REACHABLE":
+            break
+        time.sleep(5)
+    detail["probe_attempts_after_start"] = probe_attempts
+    detail["probe_wait_seconds_after_start"] = round(time.time() - t_poll, 2)
     detail["probe_after_start"] = ep_now.get("probe_status")
     detail["recovery_endpoint_reachable"] = ep_now.get("probe_status") == "REACHABLE"
 

@@ -47,8 +47,18 @@ class V4Client:
         self.username = username
         self.password = password
         self.client = httpx.Client(base_url=self.base_api, timeout=timeout, trust_env=False)
-        resp = self.client.post("/auth/login", json={"username": username, "password": password})
-        resp.raise_for_status()
+        # 控制面重启窗口内 502/503 或传输瞬断允许最多 30s 重连，避免把重启恢复过程误报成业务失败
+        deadline = time.time() + 30
+        while True:
+            try:
+                resp = self.client.post("/auth/login", json={"username": username, "password": password})
+                if resp.status_code not in (502, 503, 504) or time.time() >= deadline:
+                    resp.raise_for_status()
+                    break
+            except httpx.TransportError:
+                if time.time() >= deadline:
+                    raise
+            time.sleep(1.0)
         self.token = resp.json()["access_token"]
         self.headers = {"Authorization": f"Bearer {self.token}"}
 
@@ -158,18 +168,28 @@ def build_bundle_from_dir(
         except Exception:
             pass
 
+    try:
+        resolved = api.request("POST", f"/projects/{pid}/products/resolve", json_body={
+            "product_name": product_name, "version_name": version_name, "create": True,
+        }, expected=(200, 201)).json()
+    except AssertionError:
+        resolved = {}
+    target_vid = resolved.get("product_version_id")
+
     entries: list[dict] = []
     for local in files:
         rel = str(local.relative_to(fixture_dir.parent)).replace("\\", "/")
         size = local.stat().st_size
-        # 小于 2MB 的文件先算 sha 缓存，大文件按 (path, size, mtime) 先查缓存再抽样确认
-        cache_key = f"{local.resolve()}|{size}|{local.stat().st_mtime_ns}"
+        # artifact 首次发布后会绑定唯一 product_version_id，跨产品版本复用会触发 VERSION_MISMATCH，故缓存键必须包含产品版本
+        cache_key = f"{product_name}|{version_name}|{local.resolve()}|{size}|{local.stat().st_mtime_ns}"
         ent = art_cache.get(cache_key)
         art = None
         if ent:
             try:
                 fetched = api.get(f"/projects/{pid}/artifacts/{ent['id']}")
-                if fetched.get("state") in ("READY", "ANALYZED_WITH_WARNINGS"):
+                if fetched.get("state") in ("READY", "ANALYZED_WITH_WARNINGS") and (
+                    fetched.get("product_version_id") is None or (target_vid is not None and fetched.get("product_version_id") == target_vid)
+                ):
                     art = fetched
             except Exception:
                 art = None
@@ -177,7 +197,7 @@ def build_bundle_from_dir(
             name_l = local.name.lower()
             default_kind = "docker-archive" if (name_l.endswith(".tar") and "images" in rel.lower()) else (
                 "compose" if name_l in ("compose.yaml", "compose.yml", "docker-compose.yml") else (
-                    "script" if name_l.endswith(".sh") else ("config" if name_l.endswith((".yml", ".yaml", ".env.example")) else "other")
+                    "script" if name_l.endswith(".sh") else ("config" if name_l.endswith((".yml", ".yaml", ".env.example")) else "binary")
                 )
             )
             kind = kind_map.get(rel, default_kind)
@@ -206,12 +226,6 @@ def build_bundle_from_dir(
         rel_to_artifact[rel] = {"artifact_id": art["id"], "logical_path": rel, "role": role}
 
     entries = [rel_to_artifact[k] for k in sorted(rel_to_artifact)]
-    try:
-        resolved = api.request("POST", f"/projects/{pid}/products/resolve", json_body={
-            "product_name": product_name, "version_name": version_name, "create": True,
-        }, expected=(200, 201)).json()
-    except AssertionError:
-        resolved = {}
     create_body: dict[str, Any] = {
         "name": bundle_name, "notes": f"V4 真 KVM E2E 交付集合（{product_name} {version_name}）",
         "product_name": product_name, "version_name": version_name, "files": entries,
