@@ -25,6 +25,8 @@ const form = ref({ key: '', name: '' })
 const formError = ref('')
 const creating = ref(false)
 const accountSummary = ref(null)
+const versionInfo = ref(null)
+const frontStamp = ref(null)
 const passwordDialog = ref(null)
 const passwords = ref({ old: '', next: '', confirmation: '' })
 const passwordError = ref('')
@@ -119,7 +121,11 @@ watch(() => [selected.value?.id, route.path], ([id, path]) => {
   activateRequestScope(id ? path : null)
   document.title = (route.meta.title || '验证工作台') + ' · 软件交付验证平台'
 }, { immediate: true, flush: 'sync' })
-onMounted(() => { if (!selected.value) activateRequestScope(null) })
+onMounted(() => {
+  if (!selected.value) activateRequestScope(null)
+  api.versionInfo().then(v => { versionInfo.value = v }).catch(() => {})
+  api.frontendBuildStamp().then(s => { frontStamp.value = s }).catch(() => {})
+})
 onBeforeUnmount(() => {
   finishConfirmation(false)
   activateRequestScope(null)
@@ -145,7 +151,7 @@ onBeforeUnmount(() => {
             <span class="account-name">{{ user.username }}</span><ChevronDown :size="14" aria-hidden="true" />
           </summary>
           <div class="account-popover">
-            <div class="account-summary"><strong>{{ user.display_name || user.username }}</strong><small>{{ { admin: '平台管理员', engineer: '研发工程师', delivery: '交付人员', viewer: '只读成员' }[user.role] || user.role }}</small></div>
+            <div class="account-summary"><strong>{{ user.display_name || user.username }}</strong><small>{{ { admin: '平台管理员', engineer: '研发工程师', delivery: '交付人员', viewer: '只读成员' }[user.role] || user.role }}</small><small v-if="versionInfo" class="version-note" data-testid="app-version-info">版本 {{ versionInfo.version }}<template v-if="versionInfo.commit"> · {{ String(versionInfo.commit).slice(0, 7) }}</template><template v-if="frontStamp?.stamp"> · 前端 {{ String(frontStamp.stamp).slice(0, 7) }}</template></small></div>
             <button v-if="isAdmin" type="button" @click="closeAccount($event); launchProjectDialog()"><Plus :size="16" aria-hidden="true" />新建项目</button>
             <button type="button" @click="closeAccount($event); passwordDialog.showModal()"><KeyRound :size="16" aria-hidden="true" />修改密码</button>
             <button type="button" @click="closeAccount($event); emit('logout')"><LogOut :size="16" aria-hidden="true" />退出</button>
@@ -191,8 +197,8 @@ onBeforeUnmount(() => {
             <button v-if="isAdmin" class="primary" type="button" @click="launchProjectDialog">新建项目</button>
           </StatePanel>
         </template>
-        <RouterView v-else-if="selected" v-slot="{ Component }">
-          <component :is="Component" :key="route.path" :project-id="projectId" :user="user" :project-role="selected.role"
+        <RouterView v-else-if="selected || route.name === 'app-auth'" v-slot="{ Component }">
+          <component :is="Component" :key="route.name === 'app-auth' ? route.fullPath : route.path" :project-id="projectId" :user="user" :project-role="selected?.role"
             :sandbox-id="route.params.sandboxId ? Number(route.params.sandboxId) : undefined"
             @open-detail="id => router.push({ name: 'sandbox-detail', params: { projectId, sandboxId: id } })" />
         </RouterView>

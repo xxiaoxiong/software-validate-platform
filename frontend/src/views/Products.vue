@@ -245,14 +245,15 @@ async function loadInventory() {
     if (!request.signal.aborted) {
       inventoryLoading.value = false
       const returnId = Number(route.query.return_product)
-      if (inventory.value === 'product' && returnId && !inventoryError.value) {
+      if (inventory.value === 'product' && returnId && !inventoryError.value && !request.signal.aborted) {
         await nextTick()
-        if (request.signal.aborted) return
-        if (document.activeElement === document.body) {
-          const trigger = inventorySection.value?.querySelector(`[data-product-link="${returnId}"]`)
-          ;(trigger || inventorySection.value)?.focus()
+        if (!request.signal.aborted) {
+          if (document.activeElement === document.body) {
+            const trigger = inventorySection.value?.querySelector(`[data-product-link="${returnId}"]`)
+            ;(trigger || inventorySection.value)?.focus()
+          }
+          await router.replace({ query: { ...route.query, return_product: undefined } })
         }
-        await router.replace({ query: { ...route.query, return_product: undefined } })
       }
     }
   }

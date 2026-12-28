@@ -796,19 +796,34 @@ watch(section, value => {
         <p v-if="auditError && auditLogs.length" class="inline-error" role="alert">刷新审计失败：{{ auditError }}</p>
         <header class="section-heading">
           <h2 id="admin-audit-title">审计日志</h2>
+          <p class="muted">完整审计已统一到「日志与诊断」中心；此页保留旧入口兼容查看。</p>
         </header>
+        <div class="migration-banner" role="note" data-testid="audit-migration-banner">
+          <div>
+            <strong>推荐前往「日志与诊断」中心检索</strong>
+            <p class="muted small">支持按任务/尝试/trace/错误码多维过滤、查看完整未截断属性、任务时间线、运行日志、导出离线校验诊断包；平台全局安全审计可在诊断中心切换系统全局范围（仅平台管理员）。</p>
+          </div>
+          <RouterLink class="button primary" :to="{ name: 'diagnostics', params: { projectId }, query: { tab: 'audit' } }">打开日志与诊断中心</RouterLink>
+        </div>
         <StatePanel v-if="auditError && !auditLogs.length" kind="error" title="无法读取审计日志" :detail="auditError" />
         <StatePanel v-else-if="auditLoading && !auditLogs.length" kind="loading" title="正在读取审计日志" />
-        <div v-else-if="auditLogs.length" class="data-table admin-audit-table" role="region" aria-label="审计记录" tabindex="0">
+        <div v-else-if="auditLogs.length" class="data-table admin-audit-table v4-local-scroll" role="region" aria-label="审计记录" tabindex="0">
           <table>
-            <thead><tr><th>ID</th><th>用户</th><th>动作</th><th>对象</th><th>详情</th><th>时间</th></tr></thead>
+            <thead><tr><th>ID</th><th>用户</th><th>动作</th><th>结果</th><th>对象</th><th>详情（点击展开完整内容）</th><th>时间</th></tr></thead>
             <tbody>
               <tr v-for="log in auditLogs" :key="log.id">
                 <td>{{ log.id }}</td>
                 <td>{{ log.username }}</td>
-                <td>{{ log.action }}</td>
+                <td><code>{{ log.action }}</code></td>
+                <td><StatusBadge v-if="log.outcome" :status="log.outcome" :label="log.outcome" /><span v-else class="muted">—</span></td>
                 <td class="muted">{{ log.object_type }} #{{ log.object_id || '-' }}</td>
-                <td class="muted">{{ log.detail ? JSON.stringify(log.detail).slice(0, 200) : '-' }}</td>
+                <td class="audit-detail-cell">
+                  <details v-if="log.detail && Object.keys(log.detail).length">
+                    <summary>查看完整详情</summary>
+                    <pre class="audit-full-json">{{ JSON.stringify(log.detail, null, 2) }}</pre>
+                  </details>
+                  <span v-else class="muted">-</span>
+                </td>
                 <td class="muted nowrap"><time :datetime="log.created_at">{{ formatTime(log.created_at, { includeSeconds: true }) }}</time></td>
               </tr>
             </tbody>
@@ -880,6 +895,12 @@ watch(section, value => {
 .admin-node-details summary { cursor: pointer; color: var(--brand-text); }
 .node-reconciliation { padding: var(--space-3); overflow-wrap: anywhere; }
 .admin-audit-table table { min-width: 46rem; }
+.migration-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid #c9d9f8; background: var(--brand-soft); border-radius: 6px; margin-bottom: 10px; }
+.migration-banner p { margin: 3px 0 0; font-size: 12px; }
+.migration-banner a { font-size: 12.5px; text-decoration: none; }
+.audit-detail-cell summary { cursor: pointer; font-size: 12px; color: var(--brand-text); }
+.audit-full-json { max-width: 520px; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; background: var(--panel-muted); border: 1px solid var(--line); border-radius: 4px; padding: 6px; margin: 6px 0 0; }
+.small { font-size: 12px; }
 .admin-audit-table td:is(:first-child, :nth-child(2), :last-child) { white-space: nowrap; overflow-wrap: normal; }
 .admin-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap: var(--space-3); }
 .admin-settings-grid .admin-node { border: 1px solid var(--line); border-radius: var(--r); }

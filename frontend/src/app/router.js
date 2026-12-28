@@ -9,6 +9,7 @@ const views = {
   deployments: () => import('../views/Deployments.vue'),
   reports: () => import('../views/Reports.vue'),
   compatibility: () => import('../views/Compatibility.vue'),
+  diagnostics: () => import('../views/DiagnosticsCenter.vue'),
   admin: () => import('../views/Admin.vue'),
 }
 
@@ -19,6 +20,10 @@ const routes = groups.flatMap(group => group.items.map(item => ({
   meta: { title: item.label, group: group.label, admin: item.admin === true },
 })))
 routes.push(
+  {
+    path: '/projects/:projectId(\\d+)/audit-logs',
+    redirect: to => ({ name: 'diagnostics', params: { projectId: to.params.projectId }, query: { ...to.query, tab: 'audit' } }),
+  },
   {
     path: '/projects/:projectId(\\d+)/validation/new',
     name: 'validation-new',
@@ -32,14 +37,25 @@ routes.push(
     meta: { title: '验证工作区', group: '验证', parent: 'dashboard' },
   },
   {
+    // CG04/D29：旧九步向导 URL 兼容重定向到新验证工作区，保留 taskId、query 与 hash；不再加载旧 Wizard 业务实现
     path: '/projects/:projectId(\\d+)/wizard/:taskId(\\d+)',
     name: 'validation-task',
-    component: () => import('../views/Wizard.vue'),
-    meta: { title: '验证工作区', group: '验证', parent: 'dashboard' },
+    redirect: to => ({
+      name: 'validation-workspace',
+      params: { projectId: to.params.projectId, taskId: to.params.taskId },
+      query: { ...to.query },
+      hash: to.hash,
+    }),
   },
   {
     path: '/projects/:projectId(\\d+)/wizard/:taskId(\\d+)/attempts/:attemptId(\\d+)',
     name: 'validation-attempt-detail',
+    component: () => import('../views/ValidationAttemptDetail.vue'),
+    meta: { title: '验证尝试', group: '验证', parent: 'dashboard' },
+  },
+  {
+    path: '/projects/:projectId(\\d+)/validation/:taskId(\\d+)/attempts/:attemptId(\\d+)',
+    name: 'validation-attempt-modern',
     component: () => import('../views/ValidationAttemptDetail.vue'),
     meta: { title: '验证尝试', group: '验证', parent: 'dashboard' },
   },
@@ -67,10 +83,23 @@ routes.push(
     component: views.products,
     meta: { title: '产品详情', group: '资产准备', parent: 'products' },
   },
+  {
+    path: '/projects/:projectId(\\d+)/app-auth',
+    name: 'project-app-auth',
+    redirect: to => ({ name: 'app-auth', query: { ...to.query, project_id: to.params.projectId } }),
+  },
+  {
+    path: '/app-auth',
+    name: 'app-auth',
+    component: () => import('../views/AppAuthRedirect.vue'),
+    meta: { title: '应用访问授权' },
+  },
   { path: '/', name: 'home', component: { render: () => null } },
   { path: '/login', name: 'login', component: { render: () => null } },
   { path: '/:pathMatch(.*)*', name: 'not-found', component: { render: () => null } },
 )
+
+export { routes }
 
 export const router = createRouter({
   history: createWebHistory(),

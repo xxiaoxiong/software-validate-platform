@@ -73,6 +73,37 @@ function taskRoute(item) {
   return validationTaskRoute(props.projectId, item.id, { draft: item.action?.kind === 'draft' })
 }
 
+const openingAppId = ref(null)
+async function openBoardApp(item, event) {
+  // 修饰键点击保留浏览器原生打开新标签行为；普通左键通过 sessionTicket 换取一次性会话票据避免落在未授权页
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+  event.preventDefault()
+  if (openingAppId.value) return
+  openingAppId.value = item.id
+  try {
+    const query = item.attempt_id ? { attempt_id: item.attempt_id } : (item.sandbox_id ? { sandbox_id: item.sandbox_id } : {})
+    const list = await api.endpoints(props.projectId, query)
+    const target = (list || []).find(e => e.entry_ready || e.probe_status === 'REACHABLE' || e.access?.url) || (list || [])[0]
+    let targetUrl = item.app_url
+    if (target) {
+      try {
+        const access = await api.sessionTicket(props.projectId, target.id, {})
+        targetUrl = access.launch_url || access.url || item.app_url
+      } catch {
+        try {
+          const access = await api.endpointAccess(props.projectId, target.id, {})
+          targetUrl = access.launch_url || access.url || item.app_url
+        } catch { /* 回退到稳定 origin URL，由代理页自动跳转授权 */ }
+      }
+    }
+    if (targetUrl) window.open(targetUrl, '_blank', 'noopener,noreferrer')
+  } catch {
+    if (item.app_url) window.open(item.app_url, '_blank', 'noopener,noreferrer')
+  } finally {
+    openingAppId.value = null
+  }
+}
+
 function badge(item) {
   if (item.pending_acceptance) return { status: 'WAITING_USER', label: '待业务验收' }
   if (item.action?.kind === 'draft') return { status: 'DRAFT', label: '草稿' }
@@ -207,9 +238,10 @@ useAutoRefresh(() => { if (view.value === 'board') return load() }, { interval: 
               <div v-if="item.active_job" class="wb-progress" role="progressbar" :aria-valuenow="item.stage_progress" aria-valuemin="0" aria-valuemax="100">
                 <span :style="{ width: item.stage_progress + '%' }"></span>
               </div>
+              <a v-if="item.app_url" class="wb-fixed-url" :href="item.app_url" target="_blank" rel="noopener noreferrer" :title="item.app_url">固定入口（授权隔离）</a>
               <div class="wb-item-actions">
-                <a v-if="item.app_url" class="button primary" :href="item.app_url" target="_blank" rel="noopener noreferrer">
-                  <ExternalLink :size="13" aria-hidden="true" />打开应用
+                <a v-if="item.app_url" class="button primary" :href="item.app_url" :data-busy="openingAppId === item.id" target="_blank" rel="noopener noreferrer" @click="openBoardApp(item, $event)">
+                  <ExternalLink :size="13" aria-hidden="true" />{{ openingAppId === item.id ? '正在授权…' : '打开应用' }}
                 </a>
                 <RouterLink class="button" :class="{ primary: !item.app_url }" :to="taskRoute(item)">{{ item.action?.label || '查看' }} <ArrowRight :size="13" aria-hidden="true" /></RouterLink>
               </div>
@@ -275,6 +307,8 @@ useAutoRefresh(() => { if (view.value === 'board') return load() }, { interval: 
 .wb-progress span { display: block; height: 100%; background: var(--brand); }
 .wb-item-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 3px; }
 .wb-item-actions .button { min-height: 28px; padding: 3px 10px; font-size: 12px; gap: 5px; }
+.wb-fixed-url { display: inline-block; font-size: 11px; color: var(--muted); text-decoration: none; padding: 0 0 2px; }
+.wb-fixed-url:hover { color: var(--brand-text); text-decoration: underline; }
 .small { font-size: 12px; }
 .wb-page.is-board, .wb-page.is-tasks { flex: 1 1 0; min-height: 0; overflow: hidden; }
 .wb-page.is-board .page-footnote { flex: none; margin-top: 8px; }

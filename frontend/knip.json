@@ -1,0 +1,7 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": ["src/main.js", "src/main.ts", "src/app/router.js", "vite.config.js"],
+  "project": ["src/**/*.{js,ts,vue}"],
+  "ignore": ["src/**/*.d.ts"],
+  "ignoreDependencies": ["@lucide/vue", "vue-tsc"]
+}

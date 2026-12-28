@@ -608,7 +608,7 @@ onMounted(async () => {
 
     <div v-if="panel === 'overview' && sandbox" class="overview-app-access">
       <ApplicationAccessPanel :project-id="projectId" :sandbox-id="sandbox.id" :sandbox-state="sandbox.state"
-        :can-manage="canManage" compact @show-all="selectPanel('preview')" />
+        :project-role="projectRole || user?.role" :can-manage="canManage" compact @show-all="selectPanel('preview')" />
     </div>
 
     <section v-if="sandbox" class="card sandbox-summary" :class="{ 'is-compact': panel !== 'overview' }" aria-label="沙箱生命周期">
@@ -903,7 +903,7 @@ onMounted(async () => {
 
     <div v-if="panel === 'preview' && sandbox" class="preview-stack">
       <ApplicationAccessPanel :project-id="projectId" :sandbox-id="sandbox.id" :sandbox-state="sandbox.state"
-        :can-manage="canManage" title="应用访问（推荐）"
+        :project-role="projectRole || user?.role" :can-manage="canManage" title="应用访问（推荐）"
         description="使用部署后探测到的真实应用端口生成固定地址，支持独立站点域、登录 Cookie 与根路径静态资源。"
         @updated="refreshAccessData" />
 

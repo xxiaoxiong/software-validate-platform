@@ -25,7 +25,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, options = {}) {
+export async function request(path, options = {}) {
   const headers = new Headers(options.headers)
   const token = getToken()
   if (token && path !== '/auth/login') headers.set('Authorization', `Bearer ${token}`)
@@ -98,7 +98,91 @@ async function scopedRead(projectId, purpose, objectId, path, { signal, guestPat
 }
 
 // A resume key only holds an opaque session ID. The server's received-chunk list is authoritative.
-async function uploadWithSession(projectId, file, { kind, productVersionId, deploymentMode, userId, onProgress, onSession, signal, guest }) {
+export function newRequestKey(prefix = 'rk') {
+  const rand = typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID().replace(/-/g, '')
+    : Math.random().toString(36).slice(2) + Date.now().toString(36)
+  return `${prefix}_${rand}`.slice(0, 60)
+}
+
+export function buildQuery(params = {}) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(params || {})) {
+    if (value === undefined || value === null || value === '') continue
+    if (Array.isArray(value)) query.set(key, value.join(','))
+    else query.set(key, String(value))
+  }
+  const text = query.toString()
+  return text ? `?${text}` : ''
+}
+
+function finalizeProgressPercent(phases) {
+  if (!phases || typeof phases !== 'object') return null
+  const weights = [['hash', 35], ['verify', 15], ['analysis', 50]]
+  let sum = 0
+  let known = 0
+  for (const [name, weight] of weights) {
+    const item = phases[name]
+    if (!item || !item.status) continue
+    known += 1
+    if (item.status === 'SUCCEEDED') sum += weight
+    else if (item.status === 'RUNNING') sum += weight * (typeof item.percent === 'number' ? Math.min(100, item.percent) / 100 : 0.5)
+  }
+  return known ? Math.round(sum) : null
+}
+
+async function pollArtifactFinalize(projectId, sessionId, {
+  signal, onProgress, metadata = {}, pollMs = 1200, timeoutMs = 15 * 60 * 1000,
+} = {}) {
+  const deadline = Date.now() + timeoutMs
+  let lastStatus = null
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted()
+    const current = await get(`/projects/${projectId}/artifacts/upload-sessions/${sessionId}`, signal)
+    lastStatus = current
+    onProgress?.({
+      phase: 'finalize', bytes: current.received_bytes ?? 0, total: current.size_bytes,
+      percent: finalizeProgressPercent(current.phases), serverPhases: current.phases || {},
+      uploadState: current.state, finalizeJobId: current.finalize_job_id, ...metadata,
+    })
+    if (current.state === 'COMPLETED' && current.artifact_id) {
+      const artifact = current.artifact || await get(`/projects/${projectId}/artifacts/${current.artifact_id}`, signal)
+      return { ...artifact, upload_id: sessionId }
+    }
+    if (['FAILED', 'ABORTED', 'EXPIRED'].includes(current.state)) {
+      const errInfo = current.error || {}
+      const failure = new ApiError(errInfo.message || `服务端文件校验/分析未通过（${current.state}）`, {
+        status: current.state === 'ABORTED' ? 422 : 500,
+        code: errInfo.error_code || 'FINALIZE_FAILED',
+      })
+      failure.uploadSession = {
+        id: sessionId, state: current.state, finalizeJobId: current.finalize_job_id,
+        retryable: current.state === 'FAILED',
+      }
+      throw failure
+    }
+    await delay(pollMs, signal)
+  }
+  const timeoutError = new ApiError('文件已在服务端排队或继续校验分析，可稍后继续查看进度。', {
+    status: 202, code: 'FINALIZE_PENDING',
+  })
+  timeoutError.uploadSession = { id: sessionId, state: lastStatus?.state || 'FINALIZING', retryable: false }
+  throw timeoutError
+}
+
+async function retryUploadFinalize(projectId, sessionId, { body = {}, signal, onProgress } = {}) {
+  const done = await request(`/projects/${projectId}/artifacts/upload-sessions/${sessionId}/complete`, {
+    method: 'POST', body, signal, timeoutMs: 15000,
+  })
+  if (done && done.id && ['READY', 'ANALYZED_WITH_WARNINGS'].includes(done.state)) return done
+  return pollArtifactFinalize(projectId, sessionId, { signal, onProgress })
+}
+
+async function uploadWithSession(projectId, file, options = {}) {
+  const {
+    kind, productVersionId, deploymentMode, userId, onProgress, onSession, signal, guest,
+    concurrency = 3, isPaused, finalizePollMs, finalizeTimeoutMs,
+  } = options
   const report = (phase, bytes, extra = {}) => onProgress?.({ phase, bytes, total: file.size, ...extra })
   report('hash', 0)
   const digest = await hashFile(file, { signal, onProgress: bytes => report('hash', bytes) })
@@ -114,12 +198,13 @@ async function uploadWithSession(projectId, file, { kind, productVersionId, depl
     try {
       const current = await get(endpoint + '/' + remembered, signal)
       if (current.state === 'COMPLETED' && (guest ? current.guest_receipt : current.artifact_id)) {
-        const result = guest ? current.guest_receipt : await get('/projects/' + projectId + '/artifacts/' + current.artifact_id, signal)
+        const result = guest ? current.guest_receipt : (current.artifact || await get('/projects/' + projectId + '/artifacts/' + current.artifact_id, signal))
         if (localStorage.getItem(key) === remembered) localStorage.removeItem(key)
         report('done', file.size, { digest, resumed: true })
         return result
       }
-      if (['INIT', 'UPLOADING'].includes(current.state) && current.size_bytes === file.size && current.sha256 === digest) session = current
+      // FINALIZING 说明此前分片已全部落盘、服务端仍在后台 finalize：继续关联该会话而不重传分片
+      if (['INIT', 'UPLOADING', 'FINALIZING', 'FAILED'].includes(current.state) && current.size_bytes === file.size && current.sha256 === digest) session = current
       else replacement = current.state
     } catch (failure) {
       if (failure.status !== 404 && failure.code !== 'GUEST_UPLOAD_TARGET_CHANGED') throw failure
@@ -135,30 +220,127 @@ async function uploadWithSession(projectId, file, { kind, productVersionId, depl
   onSession?.({ id: session.id, key })
   signal?.throwIfAborted()
   const metadata = { digest, resumed, replacement }
-  const received = new Set(session.received_chunks)
+  const received = new Set(session.received_chunks || [])
   const total = Math.ceil(file.size / session.chunk_size)
-  let bytes = session.received_bytes || 0
-  report('upload', bytes, metadata)
+  let bytesDone = Math.min(file.size, session.received_bytes || 0)
+  report('upload', bytesDone, { ...metadata, totalChunks: total })
+
+  // 浏览器关闭/刷新后若服务端已进入 FINALIZING，缺失分片为空时直接进入 finalize 状态跟踪
+  const queue = []
   for (let index = 0; index < total; index += 1) {
-    if (received.has(index)) continue
+    if (!received.has(index)) queue.push(index)
+  }
+  const poolSize = Math.max(1, Math.min(4, Number(concurrency) || 3))
+  const poolController = new AbortController()
+  const poolSignal = combineSignals(signal, poolController.signal)
+  const samples = [{ t: performance.now(), bytes: bytesDone }]
+
+  async function putChunkWithRetry(index) {
     const start = index * session.chunk_size
     const blob = file.slice(start, start + session.chunk_size)
-    const ack = await request(root + '/' + session.id + '/chunks/' + index, {
-      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: blob, signal,
-    })
-    bytes = ack.received_bytes
-    report('upload', bytes, metadata)
+    let attempt = 0
+    for (;;) {
+      try {
+        return await request(root + '/' + session.id + '/chunks/' + index, {
+          method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: blob, signal: poolSignal,
+        })
+      } catch (err) {
+        if (poolSignal?.aborted) throw err
+        const transient = err instanceof TypeError || err.name === 'TimeoutError' || [429, 500, 502, 503, 504].includes(err.status)
+        if (!transient || attempt >= 2) throw err
+        await delay(350 * (2 ** attempt), poolSignal)
+        attempt += 1
+      }
+    }
+  }
+
+  let completedInBatch = 0
+  async function worker() {
+    while (queue.length > 0) {
+      if (poolSignal?.aborted) return
+      while (isPaused?.()) {
+        if (poolSignal?.aborted) return
+        await delay(400, poolSignal)
+      }
+      const index = queue.shift()
+      if (index === undefined) return
+      const ack = await putChunkWithRetry(index)
+      completedInBatch += 1
+      bytesDone = Math.max(bytesDone, ack.received_bytes || 0)
+      const now = performance.now()
+      samples.push({ t: now, bytes: bytesDone })
+      while (samples.length > 2 && now - samples[0].t > 8000) samples.shift()
+      const spanSec = (samples[samples.length - 1].t - samples[0].t) / 1000
+      const speedBps = spanSec >= 0.3 && samples[samples.length - 1].bytes > samples[0].bytes
+        ? (samples[samples.length - 1].bytes - samples[0].bytes) / spanSec
+        : null
+      const remaining = Math.max(0, file.size - bytesDone)
+      const etaSeconds = speedBps && speedBps > 0 && remaining > 0 ? Math.round(remaining / speedBps) : null
+      report('upload', bytesDone, {
+        ...metadata, totalChunks: total, completedInBatch, speedBps: speedBps ? Math.round(speedBps) : null, etaSeconds,
+        percent: file.size ? Math.round((bytesDone / file.size) * 100) : 100,
+      })
+    }
+  }
+
+  if (queue.length > 0) {
+    try {
+      await Promise.all(Array.from({ length: Math.min(poolSize, queue.length) }, () => worker()))
+    } catch (failure) {
+      poolController.abort()
+      if (failure && typeof failure === 'object' && failure.uploadSession === undefined) {
+        failure.uploadSession = { id: session.id, state: 'UPLOADING', retryable: true }
+      }
+      throw failure
+    }
   }
   signal?.throwIfAborted()
-  report('verify', file.size, metadata)
-  // Completing a session is idempotent. An interrupted response is recovered by reading session status first.
-  const complete = await request(endpoint + '/' + session.id + '/complete', {
-    method: 'POST', body: guest ? undefined : { kind, product_version_id: productVersionId, deployment_mode: deploymentMode },
-    signal: guest ? signal : undefined, timeoutMs: guest ? 1800000 : 900000,
+  if (guest) {
+    report('verify', file.size, metadata)
+    const complete = await request(endpoint + '/' + session.id + '/complete', {
+      method: 'POST', body: undefined, signal, timeoutMs: 1800000,
+    })
+    if (localStorage.getItem(key) === session.id) localStorage.removeItem(key)
+    report('done', file.size, metadata)
+    return complete
+  }
+
+  // 制品上传：complete 为异步 finalize（202），随后通过状态接口跟踪哈希/校验/分析阶段
+  try {
+    report('verify', file.size, metadata)
+    const accepted = await request(endpoint + '/' + session.id + '/complete', {
+      method: 'POST',
+      body: { kind, product_version_id: productVersionId, deployment_mode: deploymentMode },
+      signal, timeoutMs: 15000,
+    })
+    if (accepted && accepted.id && ['READY', 'ANALYZED_WITH_WARNINGS'].includes(accepted.state)) {
+      if (localStorage.getItem(key) === session.id) localStorage.removeItem(key)
+      report('done', file.size, metadata)
+      return accepted
+    }
+  } catch (completeError) {
+    if (signal?.aborted) throw completeError
+    // complete 请求网络中断时服务端可能已收到并入队：先读状态再决定是否重发 complete
+    const probe = await get(endpoint + '/' + session.id, signal).catch(() => null)
+    if (!probe || (probe.state === 'UPLOADING' && !probe.finalize_job_id)) {
+      await retryUploadFinalizeRequestOnly()
+    }
+  }
+
+  async function retryUploadFinalizeRequestOnly() {
+    await request(endpoint + '/' + session.id + '/complete', {
+      method: 'POST',
+      body: { kind, product_version_id: productVersionId, deployment_mode: deploymentMode },
+      signal, timeoutMs: 15000,
+    }).catch(() => null)
+  }
+
+  const artifact = await pollArtifactFinalize(projectId, session.id, {
+    signal, onProgress: (p) => report(p.phase, p.bytes, { ...metadata, ...p }), pollMs: finalizePollMs, timeoutMs: finalizeTimeoutMs,
   })
   if (localStorage.getItem(key) === session.id) localStorage.removeItem(key)
   report('done', file.size, metadata)
-  return complete
+  return artifact
 }
 
 async function abandonArtifactUpload(projectId, session) {
@@ -404,7 +586,142 @@ export const api = {
   projectJob: (projectId, id, signal) => get(`/projects/${projectId}/jobs/${id}`, signal),
   job: (id, signal) => get(`/jobs/${id}`, signal),
   jobEvents: (id, { lastSeq = 0, signal } = {}) => get(`/jobs/${id}/events?last_seq=${lastSeq}`, signal),
-  cancelJob: (id) => post(`/jobs/${id}/cancel`)
+  cancelJob: (id) => post(`/jobs/${id}/cancel`),
+
+  // V4.1 状态契约、幂等动作与产品/上传新契约
+  logout: () => request('/auth/logout', { method: 'POST', timeoutMs: 15000 }),
+  taskState: (projectId, id, signal) => get(`/projects/${projectId}/validation-tasks/${id}/state`, signal),
+  taskAction: (projectId, id, body) => post(`/projects/${projectId}/validation-tasks/${id}/actions`, body),
+  retryCheck: (projectId, id, body = {}) => post(`/projects/${projectId}/deployment-runs/${id}/checks${buildQuery(body)}`),
+  getUploadSession: (projectId, sessionId, signal) => get(`/projects/${projectId}/artifacts/upload-sessions/${sessionId}`, signal),
+  completeUpload: (projectId, sessionId, body = {}, signal) => request(`/projects/${projectId}/artifacts/upload-sessions/${sessionId}/complete`, { method: 'POST', body, signal, timeoutMs: 15000 }),
+  retryUploadFinalize,
+  productSuggest: (projectId, body) => post(`/projects/${projectId}/products/suggest`, body),
+  productResolve: (projectId, body) => post(`/projects/${projectId}/products/resolve`, body),
+
+  // V4.1 应用入口：会话、分享与入口策略
+  sessionTicket: (projectId, endpointId, body = {}) => post(`/projects/${projectId}/application-endpoints/${endpointId}/session-ticket`, body),
+  createEndpointWithPolicy: (projectId, body) => post(`/projects/${projectId}/application-endpoints/with-policy`, body),
+  patchEndpoint: (projectId, id, body) => request(`/projects/${projectId}/application-endpoints/${id}`, { method: 'PATCH', body }),
+  endpointShares: (projectId, id, signal) => get(`/projects/${projectId}/application-endpoints/${id}/shares`, signal),
+  createEndpointShare: (projectId, id, body) => post(`/projects/${projectId}/application-endpoints/${id}/shares`, body),
+  revokeEndpointShare: (projectId, id, shareId) => del(`/projects/${projectId}/application-endpoints/${id}/shares/${shareId}`),
+  endpointAccessSessions: (projectId, id, signal) => get(`/projects/${projectId}/application-endpoints/${id}/access-sessions`, signal),
+  revokeAccessSession: (projectId, id, sessionId) => post(`/projects/${projectId}/application-endpoints/${id}/access-sessions/${sessionId}/revoke`, {}),
+
+  // V4.1 日志与诊断中心
+  diagnosticEvents: (projectId, params = {}, signal) => get(`/projects/${projectId}/diagnostics/events${buildQuery(params)}`, signal),
+  diagnosticEvent: (projectId, eventId, signal) => get(`/projects/${projectId}/diagnostics/events/${encodeURIComponent(eventId)}`, signal),
+  diagnosticSummary: (projectId, params = {}, signal) => get(`/projects/${projectId}/diagnostics/summary${buildQuery(params)}`, signal),
+  taskDiagnostics: (projectId, taskId, params = {}, signal) => get(`/projects/${projectId}/validation-tasks/${taskId}/diagnostics${buildQuery(params)}`, signal),
+  diagnosticLog: (projectId, logId, params = {}, signal) => get(`/projects/${projectId}/diagnostics/logs/${logId}${buildQuery(params)}`, signal),
+  diagnosticEventCatalog: (projectId, signal) => get(`/projects/${projectId}/diagnostics/event-catalog`, signal),
+  diagnosticExports: (projectId, params = {}, signal) => get(`/projects/${projectId}/diagnostics/exports${buildQuery(params)}`, signal),
+  createDiagnosticExport: (projectId, body) => request(`/projects/${projectId}/diagnostics/exports`, { method: 'POST', body, timeoutMs: 15000 }),
+  previewDiagnosticExport: (projectId, body) => request(`/projects/${projectId}/diagnostics/exports/preview`, { method: 'POST', body, timeoutMs: 15000 }),
+  diagnosticExport: (projectId, exportId, signal) => get(`/projects/${projectId}/diagnostics/exports/${exportId}`, signal),
+  cancelDiagnosticExport: (projectId, exportId) => post(`/projects/${projectId}/diagnostics/exports/${exportId}/cancel`, {}),
+
+  // 系统级诊断与审计策略（平台管理员显式切换，权限后端强制）
+  systemDiagnosticEvents: (params = {}, signal) => get(`/system/diagnostics/events${buildQuery(params)}`, signal),
+  systemDiagnosticSummary: (params = {}, signal) => get(`/system/diagnostics/summary${buildQuery(params)}`, signal),
+  systemDiagnosticExports: (params = {}, signal) => get(`/system/diagnostics/exports${buildQuery(params)}`, signal),
+  createSystemDiagnosticExport: (body) => request(`/system/diagnostics/exports`, { method: 'POST', body, timeoutMs: 15000 }),
+  systemDiagnosticLog: (logId, params = {}, signal) => get(`/system/diagnostics/logs/${logId}${buildQuery(params)}`, signal),
+  diagnosticsSelfCheck: (signal) => get('/system/diagnostics/self-check', signal),
+  auditPolicy: () => get('/system/audit-policy'),
+  updateAuditPolicy: (body) => request('/system/audit-policy', { method: 'PUT', body }),
+
+  // 运行版本与构建指纹（/version 与 /build-stamp.json 位于根路径，不在 /api/v1 下）
+  versionInfo: async () => {
+    const resp = await fetch('/version', { cache: 'no-store' })
+    if (!resp.ok) throw new ApiError('无法读取后端版本信息', { status: resp.status })
+    return resp.json()
+  },
+  frontendBuildStamp: async () => {
+    const resp = await fetch('/build-stamp.json', { cache: 'no-store' })
+    if (!resp.ok) return null
+    return resp.json()
+  },
+}
+
+export function streamDiagnostics(projectId, params = {}, { signal, onEvent } = {}) {
+  return (async () => {
+    const basePath = params.__system === true
+      ? `/api/v1/system/diagnostics/stream`
+      : `/api/v1/projects/${projectId}/diagnostics/stream`
+    const { __system, ...cleanParams } = params
+    const query = buildQuery(cleanParams)
+    const response = await fetch(`${basePath}${query}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${getToken()}`, Accept: 'text/event-stream', 'Cache-Control': 'no-cache' },
+      cache: 'no-store',
+      signal: combineSignals(signal, requestScope()),
+    })
+    if (!response.ok) {
+      const data = await response.json().catch(() => null)
+      throw new ApiError(data?.message || `诊断流连接失败（${response.status}）`, { status: response.status, code: data?.error_code, requestId: data?.request_id })
+    }
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let buffered = ''
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) return 'disconnected'
+        buffered += String(value).replace(/\r\n/g, '\n')
+        let boundary
+        while ((boundary = buffered.indexOf('\n\n')) >= 0) {
+          const frame = buffered.slice(0, boundary)
+          buffered = buffered.slice(boundary + 2)
+          const lines = frame.split('\n').filter(line => !line.startsWith(':'))
+          if (!lines.length) continue
+          const kindLine = lines.find(line => line.startsWith('event:'))
+          const dataLines = lines.filter(line => line.startsWith('data:'))
+          if (!dataLines.length) continue
+          const raw = dataLines.map(line => line.replace(/^data:\s?/, '')).join('\n')
+          try {
+            onEvent?.(JSON.parse(raw), kindLine ? kindLine.slice(6).trim() : 'message')
+          } catch {
+            // 跳过无法解析的单帧，不打断流
+          }
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+  })()
+}
+
+export async function downloadDiagnosticExport(projectId, exportId, { system = false } = {}) {
+  const path = system
+    ? `/api/v1/projects/0/diagnostics/exports/${exportId}/download`
+    : `/api/v1/projects/${projectId}/diagnostics/exports/${exportId}/download`
+  const effectivePath = system ? `/api/v1/system/diagnostics/exports/${exportId}/download` : path
+  const response = await fetch(effectivePath, {
+    headers: { Authorization: `Bearer ${getToken()}` },
+    cache: 'no-store',
+  })
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    throw new ApiError(data?.message || `导出包下载失败（${response.status}）`, {
+      status: response.status, code: data?.error_code || data?.error?.error_code, requestId: data?.request_id,
+    })
+  }
+  const disposition = response.headers.get('content-disposition') || ''
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i)
+  const asciiMatch = disposition.match(/filename="?([^";]+)"?/i)
+  const name = utf8Match ? decodeURIComponent(utf8Match[1]) : (asciiMatch ? asciiMatch[1] : `diagnostic-export-${exportId}.zip`)
+  const blob = await response.blob()
+  const sha256Header = response.headers.get('x-export-sha256') || ''
+  let verified = null
+  if (sha256Header && blob.size <= 64 * 1024 * 1024) {
+    const digest = bytesToHex(sha256(new Uint8Array(await blob.arrayBuffer())))
+    verified = digest.toLowerCase() === sha256Header.toLowerCase()
+    if (!verified) throw new ApiError('下载的诊断包 SHA-256 与服务端摘要不一致，已阻止保存。', { code: 'EXPORT_CORRUPTED' })
+  }
+  saveBlob(blob, name.replace(/^.*[\\/]/, ''))
+  return { name, sha256: sha256Header, verified }
 }
 
 export async function downloadReport(projectId, reportId, version) {

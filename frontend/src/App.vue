@@ -63,6 +63,13 @@ function expireSession() {
 }
 
 async function logout(message = '') {
+  if (token.value) {
+    try {
+      await Promise.race([api.logout(), new Promise(resolve => setTimeout(resolve, 1500))])
+    } catch {
+      // 网络异常或服务不可达时仍清理本地会话；服务端会话本身有短 TTL 兜底
+    }
+  }
   expireSession()
   error.value = ''
   loginNotice.value = message
