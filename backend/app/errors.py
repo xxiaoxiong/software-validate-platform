@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+logger = logging.getLogger("app.api.errors")
 
 
 class ApiError(Exception):
@@ -35,12 +38,25 @@ def _payload(request: Request, error_code: str, message: str, details: Any) -> d
     }
 
 
+def _headers(request: Request) -> dict[str, str]:
+    # Exception 500 处理器位于外层 ServerErrorMiddleware，内层中间件的响应头赋值不会作用于它，必须在此补齐
+    headers: dict[str, str] = {}
+    req_id = getattr(request.state, "request_id", "")
+    tr_id = getattr(request.state, "trace_id", "")
+    if req_id:
+        headers["X-Request-ID"] = req_id
+    if tr_id:
+        headers["X-Trace-ID"] = tr_id
+    return headers
+
+
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError) -> JSONResponse:
         return JSONResponse(
             status_code=exc.status_code,
             content=_payload(request, exc.error_code, exc.message, exc.details),
+            headers=_headers(request),
         )
 
     @app.exception_handler(RequestValidationError)
@@ -49,6 +65,7 @@ def install_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=422,
             content=_payload(request, "VALIDATION_ERROR", "请求参数校验失败", details),
+            headers=_headers(request),
         )
 
     @app.exception_handler(StarletteHTTPException)
@@ -63,4 +80,18 @@ def install_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=exc.status_code,
             content=_payload(request, code, str(exc.detail), {}),
+            headers=_headers(request),
+        )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+        logger.error(
+            "http.unhandled_exception",
+            exc_info=True,
+            extra={"error_code": "INTERNAL_ERROR", "path": request.url.path[:200], "method": request.method},
+        )
+        return JSONResponse(
+            status_code=500,
+            content=_payload(request, "INTERNAL_ERROR", "服务内部错误；请凭 request_id 查看诊断或导出诊断包", {}),
+            headers=_headers(request),
         )

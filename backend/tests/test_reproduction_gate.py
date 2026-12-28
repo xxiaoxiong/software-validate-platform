@@ -10,6 +10,8 @@ import json
 import time
 from pathlib import Path
 
+from tests.upload_finalize_helper import complete_and_finalize
+
 from app.db import SessionLocal
 from app.models import EnvironmentSnapshot
 from app.sandbox.service import evaluate_reproduction
@@ -192,12 +194,10 @@ def _setup_run(client, auth, project_id, snapshot_id: int) -> dict:
         content=content,
         headers={**auth, "Content-Type": "application/octet-stream"},
     )
-    artifact = client.post(
-        f"/api/v1/projects/{project_id}/artifacts/upload-sessions/{upload['id']}/complete",
-        json={"kind": "script", "product_version_id": version["id"], "deployment_mode": "native"},
-        headers=auth,
+    artifact = complete_and_finalize(
+        client, auth, project_id, upload["id"],
+        {"kind": "script", "product_version_id": version["id"], "deployment_mode": "native"},
     )
-    assert artifact.status_code == 201, artifact.text
 
     run = client.post(
         f"/api/v1/projects/{project_id}/compatibility-runs",
@@ -205,7 +205,7 @@ def _setup_run(client, auth, project_id, snapshot_id: int) -> dict:
             "snapshot_id": snapshot_id,
             "contract_version_id": contract["id"],
             "product_version_id": version["id"],
-            "artifact_id": artifact.json()["id"],
+            "artifact_id": artifact["id"],
         },
         headers=auth,
     )

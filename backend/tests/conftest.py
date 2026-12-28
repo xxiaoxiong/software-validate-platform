@@ -32,8 +32,10 @@ from app.security import hash_password  # noqa: E402
 def prepare_database():
     from app.db import Base
 
-    if engine.url.database != "vvp_test":
-        raise RuntimeError("Database reset only allowed on dedicated vvp_test")
+    import re
+
+    if not re.fullmatch(r"vvp_test(?:_[a-z0-9]+)?", engine.url.database or ""):
+        raise RuntimeError("Database reset only allowed on dedicated vvp_test[_slice] databases")
     with engine.begin() as conn:
         conn.execute(text("DROP SCHEMA public CASCADE"))
         conn.execute(text("CREATE SCHEMA public"))

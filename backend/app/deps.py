@@ -6,9 +6,11 @@ from fastapi import Depends, Header, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.audit import record_access_denied
 from app.db import get_session
 from app.errors import ApiError
 from app.models import Job, Project, ProjectMember, User
+from app.observability import bind_context, clear_actor, project_id_var, set_actor
 from app.security import decode_access_token
 
 ROLE_ORDER = {"viewer": 1, "delivery": 2, "engineer": 3, "admin": 4}
@@ -17,11 +19,21 @@ _READ = frozenset({"project.read"})
 _DELIVERY = _READ | {"validation.run", "deployment.execute", "acceptance.record", "acceptance.sign", "report.publish"}
 _ENGINEERING = _DELIVERY | {"asset.manage", "sandbox.manage", "project.members"}
 PROJECT_CAPABILITIES = {
-    "viewer": _READ,
-    "delivery": _DELIVERY,
-    "engineer": _ENGINEERING,
-    "admin": _ENGINEERING | {"project.quota", "infrastructure.manage"},
+    "viewer": _READ | {"endpoint.access", "diagnostic.read"},
+    "delivery": _DELIVERY | {"endpoint.access", "diagnostic.read", "diagnostic.export"},
+    "engineer": _ENGINEERING | {"endpoint.access", "diagnostic.read", "diagnostic.export", "audit.read"},
+    "admin": _ENGINEERING | {
+        "project.quota", "infrastructure.manage", "endpoint.access", "diagnostic.read",
+        "diagnostic.export", "audit.read",
+    },
 }
+SYSTEM_CAPABILITIES = frozenset({
+    "audit.read_system", "diagnostic.read_system", "diagnostic.export_system", "retention.manage",
+})
+
+
+def has_project_capability(role: str | None, capability: str) -> bool:
+    return bool(role and capability in PROJECT_CAPABILITIES.get(role, frozenset()))
 
 
 def get_current_user(
@@ -38,8 +50,12 @@ def get_current_user(
         raise ApiError("UNAUTHORIZED", f"访问令牌无效: {exc}", status_code=401) from exc
     user = session.get(User, int(payload["sub"]))
     if user is None or not user.is_active:
+        clear_actor()
         raise ApiError("UNAUTHORIZED", "账号不存在或已禁用", status_code=401)
     request.state.user = user
+    set_actor(user.id, user.username, "user")
+    if hasattr(request.state, "project_id") and request.state.project_id:
+        project_id_var.set(int(request.state.project_id))
     return user
 
 
@@ -49,6 +65,7 @@ DbSession = Annotated[Session, Depends(get_session)]
 
 def require_admin(user: CurrentUser) -> User:
     if user.role != "admin":
+        record_access_denied(project_id=None, user=user, resource="platform_admin_capability", detail={"required_role": "admin"})
         raise ApiError("FORBIDDEN", "需要管理员权限", status_code=403)
     return user
 
@@ -83,14 +100,18 @@ def ensure_project_access(
     project = get_project(session, user, project_id)
     role = project_role(session, user, project_id)
     if role is None:
-        # 不泄露项目是否存在
+        # 不泄露项目是否存在；独立事务保留拒绝事实
+        record_access_denied(project_id=project_id, user=user, resource="project_access", detail={"minimum_role": minimum}, cross_project=True)
         raise ApiError("NOT_FOUND", "项目不存在", status_code=404)
     if ROLE_ORDER.get(role, 0) < ROLE_ORDER.get(minimum, 0):
+        record_access_denied(project_id=project_id, user=user, resource="project_role", detail={"minimum_role": minimum, "role": role})
         raise ApiError(
             "FORBIDDEN",
             f"当前角色 {role} 无权执行该操作（需要 {minimum}）",
             status_code=403,
         )
+    # 通过服务端 ACL 后才写入关联 project_id（日志上下文可信来源）
+    bind_context(project_id=project_id)
     return project
 
 
@@ -108,7 +129,17 @@ def ensure_project_capability(session: Session, user: User, project_id: int, cap
     project = get_project(session, user, project_id)
     role = project_role(session, user, project_id)
     if role is None:
+        record_access_denied(project_id=project_id, user=user, resource="project_capability", detail={"capability": capability}, cross_project=True)
         raise ApiError("NOT_FOUND", "项目不存在", status_code=404)
     if capability not in PROJECT_CAPABILITIES.get(role, frozenset()):
+        record_access_denied(project_id=project_id, user=user, resource="project_capability", detail={"capability": capability, "role": role})
         raise ApiError("FORBIDDEN", "当前项目角色无权执行该操作", status_code=403)
+    bind_context(project_id=project_id)
     return project
+
+
+def ensure_system_capability(user: User, capability: str) -> User:
+    if capability not in SYSTEM_CAPABILITIES or user.role != "admin":
+        record_access_denied(project_id=None, user=user, resource="system_capability", detail={"capability": capability})
+        raise ApiError("FORBIDDEN", "需要平台系统权限", status_code=403)
+    return user

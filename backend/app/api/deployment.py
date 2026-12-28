@@ -8,19 +8,27 @@ from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 
 from app.acceptance import ChecklistCreate, acceptance_coverage, checklist_out, latest_acceptance, latest_checklist, validate_checklist
 from app.access_tickets import consume_read_ticket
 from app.audit import record_audit
 from app.deps import CurrentUser, DbSession, ensure_project_access, ensure_project_capability
+from app.diagnostics.emit import emit_event
 from app.errors import ApiError
 from app.execution.adapters import ensure_diagnostic_scope, ensure_offline_network
 from app.execution.checks import check_name
+from app.execution.recheck import (
+    compute_evidence_fingerprint,
+    enqueue_checks_recheck,
+    lock_logs_for_signed_run,
+)
 from app.jobs.queue import enqueue
 from app.models import (
     AcceptanceChecklist,
     AcceptanceRecord,
+    AcceptanceSignoff,
     Artifact,
     CheckRun,
     CompatibilityRun,
@@ -31,7 +39,6 @@ from app.models import (
     DeploymentStep,
     EnvironmentProfile,
     EnvironmentSnapshot,
-    Job,
     JobEvent,
     Product,
     ProductVersion,
@@ -125,6 +132,11 @@ def run_to_dict(run: DeploymentRun, *, include_steps: bool = False) -> dict[str,
         "artifact_sha256": run.artifact_sha256,
         "checklist_id": run.checklist_id,
         "acceptance_signed_at": run.acceptance_signed_at.isoformat() if run.acceptance_signed_at else None,
+        "check_generation": run.check_generation or 1,
+        "signed_check_generation": run.signed_check_generation,
+        "signoff_state": run.signoff_state or "UNSIGNED",
+        "entry_config_revision": run.entry_config_revision or 1,
+        "evidence_fingerprint": run.evidence_fingerprint or "",
         "result": run.result,
         "drift": run.drift,
         "job_id": run.job_id,
@@ -248,6 +260,11 @@ def create_deployment_record(
         bundle_id=artifact_bundle_id(attempt),
         bundle_manifest_sha256=str((attempt.binding or {}).get("bundle_manifest_sha256", "")) if attempt else "",
         checklist_id=checklist.id if checklist else None,
+        check_generation=1,
+        signed_check_generation=None,
+        signoff_state="UNSIGNED",
+        entry_config_revision=1,
+        evidence_fingerprint="",
         result={"diagnostic_mode": payload.diagnostic_mode, "recipe_version": recipe.version,
                 "image_verification": (sandbox.detail or {}).get("image_probe"),
                 "guest_snapshot_id": (sandbox.detail or {}).get("guest_snapshot_id"),
@@ -362,6 +379,7 @@ def get_deployment_run(project_id: int, run_id: int, user: CurrentUser, session:
     data["check_runs"] = [
         {
             "id": cr.id,
+            "generation": cr.generation,
             "state": cr.state,
             "summary": cr.summary,
             "items": [
@@ -464,34 +482,20 @@ def get_step_log(project_id: int, run_id: int, step_id: int, user: CurrentUser, 
 
 
 @router.post("/projects/{project_id}/deployment-runs/{run_id}/checks", status_code=202)
-def trigger_checks(project_id: int, run_id: int, user: CurrentUser, session: DbSession) -> dict:
+def trigger_checks(
+    project_id: int,
+    run_id: int,
+    user: CurrentUser,
+    session: DbSession,
+    request_key: str = Query(default="", max_length=64),
+) -> dict:
     ensure_project_access(session, user, project_id, "delivery")
     run = session.get(DeploymentRun, run_id, with_for_update=True)
     if run is None or run.project_id != project_id:
         raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
-    if run.state in {"QUEUED", "RUNNING"}:
-        raise ApiError("INVALID_STATE", "部署尚未结束", status_code=409)
-    sandbox = session.get(Sandbox, run.sandbox_id)
-    if sandbox is None or sandbox.project_id != project_id or sandbox.state != "RUNNING":
-        raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，无法检查", status_code=409)
-    active = session.scalar(select(Job.id).where(
-        Job.project_id == project_id,
-        Job.type == "deployment.checks",
-        Job.payload["deployment_run_id"].as_integer() == run_id,
-        Job.status.in_(("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED")),
-    ).order_by(Job.id).limit(1))
-    if active is not None:
-        return {"job_id": active, "duplicate": True}
-    job, created = enqueue(
-        session,
-        project_id=project_id,
-        type="deployment.checks",
-        payload={"deployment_run_id": run.id},
-        created_by=user.id,
-        timeout_seconds=1800,
-    )
+    result = enqueue_checks_recheck(session, project_id, run, user, request_key)
     session.commit()
-    return {"job_id": job.id, "duplicate": not created}
+    return result
 
 
 @router.post("/projects/{project_id}/deployment-runs/{run_id}/acceptance", status_code=201)
@@ -504,8 +508,8 @@ def submit_acceptance(
         raise ApiError("NOT_FOUND", "部署运行不存在", status_code=404)
     if run.state in {"QUEUED", "RUNNING", "UNKNOWN"}:
         raise ApiError("NOT_READY", "部署尚未结束或需要人工恢复", status_code=409)
-    if run.acceptance_signed_at:
-        raise ApiError("ACCEPTANCE_SIGNED", "本次部署已签验；历史记录不得覆盖", status_code=409)
+    if run.acceptance_signed_at or (run.signoff_state == "SIGNED" and run.signed_check_generation == (run.check_generation or 1)):
+        raise ApiError("ACCEPTANCE_SIGNED", "本次部署当前代次已签验；历史记录不得覆盖", status_code=409)
     if not payload.items and not payload.sign:
         raise ApiError("INVALID_ACCEPTANCE", "请至少提交一项验收记录", status_code=422)
     if len({item.item.strip() for item in payload.items}) != len(payload.items) or any(not i.item.strip() for i in payload.items):
@@ -539,8 +543,71 @@ def submit_acceptance(
             raise ApiError("ACCEPTANCE_NOT_SIGNABLE", "缺少固定清单或成功的正式部署，不能签验", status_code=409)
         if coverage["missing"] or coverage["blocked"]:
             raise ApiError("ACCEPTANCE_INCOMPLETE", "必测项尚未完整结论或缺少证据", status_code=422, details=coverage)
-        run.acceptance_signed_at = utcnow()
+        current_generation = run.check_generation or 1
+        check_run = session.scalar(
+            select(CheckRun).where(CheckRun.deployment_run_id == run.id).order_by(CheckRun.id.desc()).limit(1)
+        )
+        if check_run is None or (check_run.generation or 1) != current_generation:
+            raise ApiError(
+                "GENERATION_MISMATCH",
+                "当前检查代次尚未完成或结果不匹配，请先重新执行检查",
+                status_code=409,
+                details={"check_generation": current_generation, "latest_check_generation": check_run.generation if check_run else None},
+            )
+        if check_run.state != "SUCCEEDED" or int((check_run.summary or {}).get("failed") or 0) > 0:
+            raise ApiError("SIGNOFF_NEEDS_REVIEW", "最新自动检查未通过，不能签验", status_code=409)
+        bound_entry_rev = (run.result or {}).get("entry_config_revision")
+        if bound_entry_rev is not None and int(bound_entry_rev) != (run.entry_config_revision or 1):
+            raise ApiError("SIGNOFF_NEEDS_REVIEW", "入口配置已变更，请重新执行检查后再签验", status_code=409)
+        run.result = {
+            **(run.result or {}),
+            "checks_summary": check_run.summary,
+            "last_check_run_id": check_run.id,
+            "check_generation": current_generation,
+        }
+        fp = compute_evidence_fingerprint(session, run, check_run)
+        now = utcnow()
+        signoff = AcceptanceSignoff(
+            project_id=project_id,
+            deployment_run_id=run.id,
+            generation=current_generation,
+            check_run_id=check_run.id,
+            entry_config_revision=run.entry_config_revision or 1,
+            binding_fingerprint=fp,
+            verdict="",
+            signed_by=user.id,
+            signed_by_name=(user.username or "")[:64],
+            signed_at=now,
+        )
+        try:
+            with session.begin_nested():
+                session.add(signoff)
+                session.flush()
+        except IntegrityError as exc:
+            raise ApiError("ACCEPTANCE_SIGNED", "该检查代次已存在签验记录，历史不可覆盖", status_code=409) from exc
+        run.acceptance_signed_at = now
         run.acceptance_signed_by = user.id
+        run.signed_check_generation = current_generation
+        run.signoff_state = "SIGNED"
+        run.evidence_fingerprint = fp
+        lock_logs_for_signed_run(session, run.id)
+        emit_event(
+            "acceptance.signed",
+            "完成当前证据代次验收签验",
+            session=session,
+            dedupe_key=f"signoff:run{run.id}:g{current_generation}",
+            outcome="SUCCEEDED",
+            project_id=project_id,
+            deployment_run_id=run.id,
+            object_type="deployment_run",
+            object_id=str(run.id),
+            attributes={
+                "generation": current_generation,
+                "binding_fingerprint": fp,
+                "check_run_id": check_run.id,
+            },
+            evidence_refs=[f"check:{check_run.id}", f"signoff:{signoff.id or ''}"],
+        )
     record_audit(
         session,
         action="acceptance.submit",
@@ -548,11 +615,22 @@ def submit_acceptance(
         project_id=project_id,
         object_type="deployment_run",
         object_id=run_id,
-        detail={"count": len(payload.items), "signed": payload.sign, "checklist_id": run.checklist_id},
+        detail={
+            "count": len(payload.items),
+            "signed": payload.sign,
+            "checklist_id": run.checklist_id,
+            "generation": run.check_generation,
+            "evidence_fingerprint": run.evidence_fingerprint if payload.sign else "",
+        },
     )
     session.commit()
-    return {"items": [{"item": r.item, "status": r.status, "revision_id": r.id} for r in created],
-            "coverage": coverage, "signed_at": run.acceptance_signed_at.isoformat() if run.acceptance_signed_at else None}
+    return {
+        "items": [{"item": r.item, "status": r.status, "revision_id": r.id} for r in created],
+        "coverage": coverage,
+        "signed_at": run.acceptance_signed_at.isoformat() if run.acceptance_signed_at else None,
+        "generation": run.check_generation,
+        "signoff_state": run.signoff_state or "UNSIGNED",
+    }
 
 
 @router.post("/projects/{project_id}/deployment-runs/{run_id}/reports", status_code=201)

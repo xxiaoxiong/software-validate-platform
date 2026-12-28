@@ -65,6 +65,7 @@ ACTION_BY_BLOCKER = {
     "checks_missing": "declare_entrypoint",
     "endpoint_port_denied": "change_port",
     "arch_mismatch": "provide_target_artifact",
+    "bundle_artifact_arch_mismatch": "review_bundle_arch",
     "image_missing": "admin_images",
     "node_unavailable": "admin_nodes",
     "template_missing": "admin_templates",
@@ -116,6 +117,8 @@ def empty_draft() -> dict[str, Any]:
         "node_id": None,
         "contract_version_id": None,
         "ttl_hours": DEFAULT_TTL_HOURS,
+        "non_web": False,
+        "endpoint_policy": "required",
     }
 
 
@@ -155,7 +158,31 @@ def validate_entrypoint(raw: Any, index: int) -> dict[str, Any]:
     path = str(raw.get("path") or "/").strip() or "/"
     if not path.startswith("/") or len(path) > 256 or any(ch.isspace() or ord(ch) < 32 for ch in path):
         raise ApiError("INVALID_ENDPOINT", f"应用入口 [{index}] 路径无效", status_code=422)
-    return {"name": name, "protocol": protocol, "port": port, "path": path, "guest_host": str(raw.get("guest_host") or "127.0.0.1")[:64]}
+    required = raw.get("required", True)
+    if not isinstance(required, bool):
+        raise ApiError("INVALID_ENDPOINT", f"应用入口 [{index}] required 需要布尔值", status_code=422)
+    raw_expect = raw.get("expect_status")
+    if raw_expect is None:
+        expect_status: list[int] = []
+    else:
+        if not isinstance(raw_expect, list) or len(raw_expect) > 16 or any(
+            type(code) is not int or not 100 <= code <= 599 for code in raw_expect
+        ):
+            raise ApiError("INVALID_ENDPOINT", f"应用入口 [{index}] expect_status 需要不超过 16 个 100–599 的整数", status_code=422)
+        expect_status = list(dict.fromkeys(raw_expect))
+    health_path = str(raw.get("health_path") or "").strip()
+    if health_path:
+        if (
+            not health_path.startswith("/") or len(health_path) > 256
+            or ".." in health_path.split("/")
+            or any(ch.isspace() or ord(ch) < 32 for ch in health_path)
+        ):
+            raise ApiError("INVALID_ENDPOINT", f"应用入口 [{index}] health_path 无效", status_code=422)
+    return {
+        "name": name, "protocol": protocol, "port": port, "path": path,
+        "guest_host": str(raw.get("guest_host") or "127.0.0.1")[:64],
+        "required": required, "expect_status": expect_status, "health_path": health_path,
+    }
 
 
 def normalize_check_specs(raw: Any) -> list[dict[str, Any]]:
@@ -202,6 +229,17 @@ def validate_draft(draft: Any) -> dict[str, Any]:
                 raise ApiError("INVALID_DRAFT", f"草稿字段 {key} 应为正整数", status_code=422)
             normalized[key] = parsed
     normalized["diagnostic"] = bool(draft.get("diagnostic", False))
+    non_web = draft.get("non_web", False)
+    if not isinstance(non_web, bool):
+        raise ApiError("INVALID_DRAFT", "non_web 需要布尔值", status_code=422)
+    normalized["non_web"] = non_web
+    raw_policy = draft.get("endpoint_policy")
+    if raw_policy in (None, ""):
+        normalized["endpoint_policy"] = "none" if non_web else "required"
+    elif isinstance(raw_policy, str) and raw_policy in {"required", "optional", "none"}:
+        normalized["endpoint_policy"] = raw_policy
+    else:
+        raise ApiError("INVALID_DRAFT", "endpoint_policy 仅支持 required、optional 或 none", status_code=422)
     deploy_mode = str(draft.get("deploy_mode") or "")
     if deploy_mode and deploy_mode not in DEPLOY_MODES:
         raise ApiError("INVALID_DRAFT", "安装方式仅支持 Docker Compose、安装脚本/命令或手动安装", status_code=422)
@@ -360,6 +398,76 @@ def candidate_contract_rules(
             "remediation": "安装缺失运行库或使用与目标 glibc 匹配的构建产物",
         })
     return rules
+
+
+def rule_provenance(
+    rules: list[dict[str, Any]],
+    facts: list[EnvironmentFact] | None = None,
+    artifacts: list[Artifact] | None = None,
+    *,
+    source: str = "candidate",
+) -> list[dict[str, Any]]:
+    """规则来源/适用范围/置信度元数据（与 JSON Schema 约束的 rule.scope 分离，规则字典保持兼容）。"""
+    facts = facts or []
+    artifacts = artifacts or []
+    timestamps = [f.collected_at for f in facts if getattr(f, "collected_at", None) is not None]
+    collected_at = max(timestamps).isoformat() if timestamps else None
+    kinds = {artifact.kind for artifact in artifacts}
+    native_pkg = bool(kinds & {"deb", "rpm"})
+    rows: list[dict[str, Any]] = []
+    for rule in rules:
+        rid = str(rule.get("id") or "")
+        severity = rule.get("severity", "warn")
+        required = bool(rule.get("required", severity == "blocker"))
+        if source != "candidate":
+            rows.append({
+                "rule_id": rid,
+                "source": "existing_contract",
+                "scope": rule.get("scope") or "contract_declared",
+                "required": required,
+                "confidence": 0.9 if severity == "blocker" else 0.7,
+                "collected_at": None,
+                "basis": "已发布契约规则（来源以契约发布版本为准）",
+            })
+            continue
+        if rid == "candidate-arch":
+            entry = {
+                "rule_id": rid, "source": "artifact_analysis+customer_profile",
+                "scope": "delivery_target_compatibility", "required": True, "confidence": 0.98,
+                "basis": "交付制品分析架构与客户目标 CPU 架构的交付兼容性约束，不代表软件声明依赖客户 CPU",
+            }
+        elif rid in {"candidate-pkg-deb", "candidate-pkg-rpm"}:
+            entry = {
+                "rule_id": rid, "source": "artifact_analysis", "scope": "software_declared_runtime",
+                "required": required, "confidence": 0.95,
+                "basis": "软件交付包格式本身要求目标包管理器生态（deb→dpkg/apt、rpm→rpm）",
+            }
+        elif rid == "candidate-os":
+            entry = {
+                "rule_id": rid,
+                "source": "artifact_analysis+customer_profile" if native_pkg else "customer_profile",
+                "scope": "software_declared_runtime" if native_pkg else "reproduction_target_consistency",
+                "required": required, "confidence": 0.85 if native_pkg else 0.65,
+                "basis": (
+                    "原生 deb/rpm 包依赖发行版包生态，客户发行版作为目标环境生态约束"
+                    if native_pkg
+                    else "来自客户环境画像的复现目标一致性参考（非软件声明最低 OS 要求），不反推为软件硬依赖"
+                ),
+            }
+        elif rid == "candidate-glibc":
+            entry = {
+                "rule_id": rid, "source": "customer_profile", "scope": "customer_profile_reference",
+                "required": required, "confidence": 0.6,
+                "basis": "客户环境 glibc 实测值仅作 ABI 兼容参考；未经 ELF 符号版本证明的最低需求不从客户值反推",
+            }
+        else:
+            entry = {
+                "rule_id": rid, "source": "rule_engine_builtin", "scope": "software_declared_runtime",
+                "required": required, "confidence": 0.7, "basis": "内置候选规则生成器",
+            }
+        entry["collected_at"] = collected_at
+        rows.append(entry)
+    return rows
 
 
 def confirm_rule_list(rules: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -993,14 +1101,39 @@ def build_preflight(session: Session, project_id: int, task: ValidationTask, use
         assets_dir = Path(get_settings().runtime_assets_dir)
         if not ((assets_dir / "docker-27.5.1.tgz").is_file() and (assets_dir / "docker-compose-linux-x86_64").is_file()):
             items.append(_item("docker_assets", "离线 Docker 运行时", "needs_review", "Worker 未提供授权离线 Docker 运行时资产；目标 Guest 必须已内置 Docker", "admin_setup"))
+    unverified_facts: list[dict[str, Any]] = []
     if snapshot is not None and target_arch and artifacts:
         for artifact, item in pairs:
             archs = artifact_architectures(artifact)
+            logical_path = item.get("logical_path") or artifact.name
             if artifact.kind in ARCH_SPECIFIC_KINDS and archs and target_arch not in archs:
-                message = f"{item['logical_path']} 架构 {', '.join(archs)} 与客户目标 {target_arch} 不一致"
-                blockers.append(_blocker("arch_mismatch", message, action="provide_target_artifact",
-                                         detail={"artifact_id": artifact.id, "architectures": archs, "target": target_arch}))
+                message = f"{logical_path} 架构 {', '.join(archs)} 与客户目标 {target_arch} 不一致"
+                blockers.append(_blocker(
+                    "arch_mismatch", message, action="provide_target_artifact",
+                    detail={"artifact_id": artifact.id, "architectures": archs, "archs": archs,
+                            "target": target_arch, "target_arch": target_arch},
+                ))
                 items.append(_item("arch", "架构匹配", "blocked", message, "provide_target_artifact"))
+            elif archs and target_arch not in archs:
+                message = f"交付文件 {logical_path} 架构 {archs} 与客户目标架构 {target_arch} 不一致"
+                blockers.append(_blocker(
+                    "bundle_artifact_arch_mismatch", message, action="review_bundle_arch",
+                    detail={"artifact_id": artifact.id, "archs": archs, "target_arch": target_arch},
+                ))
+                items.append(_item("arch", "架构匹配", "blocked", message, "review_bundle_arch"))
+            elif not archs and (artifact.kind in {"binary", "docker-archive", "oci-image", "rpm", "deb"}
+                               or (item.get("role") or "") in {"image", "binary", "package"}):
+                unverified_facts.append({
+                    "code": "artifact_arch_unverified",
+                    "artifact_id": artifact.id,
+                    "logical_path": logical_path,
+                    "kind": artifact.kind,
+                    "reason": "未解析到二进制/镜像/包的架构信息，与目标架构兼容性未确认",
+                })
+                items.append(_item(
+                    "arch_unverified", f"{logical_path} 架构未确认", "needs_review",
+                    "未解析到制品架构，需确认与客户目标架构兼容（不静默视为匹配）", "needs_review",
+                ))
 
     # 5. 候选契约规则
     contract_info: dict[str, Any] = {"source": "candidate", "rules": [], "contract_version_id": None, "issues": []}
@@ -1085,12 +1218,20 @@ def build_preflight(session: Session, project_id: int, task: ValidationTask, use
 
     # 7. 容量估算（展示真实依据，不声称固定倍率）
     estimate = estimate_capacity(pairs, mode_for_rules)
-    if bundle_info.get("total_bytes"):
-        storage_free = shutil.disk_usage(get_settings().storage_path).free
-        estimate["platform_storage_free_bytes"] = storage_free
-        if storage_free < 2 * 1024**3:
-            blockers.append(_blocker("storage_low", "平台存储剩余空间低于 2 GiB，可能影响解包、传输与报告归档", action="free_storage"))
-            items.append(_item("capacity", "容量估算", "needs_review", "平台存储剩余不足 2 GiB", "free_storage"))
+    storage_free = estimate.get("host_free_bytes")
+    estimate["platform_storage_free_bytes"] = storage_free
+    settings = get_settings()
+    host_threshold = max(2 * 1024**3, int(getattr(settings, "disk_alert_free_bytes", 5 * 1024**3) or 0))
+    if storage_free is not None and storage_free < host_threshold:
+        blockers.append(_blocker(
+            "storage_low",
+            f"平台存储剩余空间 {round(storage_free / 1024**3, 2)} GiB 低于安全水位 {round(host_threshold / 1024**3, 2)} GiB，可能影响解包、传输与报告归档",
+            action="free_storage",
+            detail={"free_bytes": storage_free, "threshold_bytes": host_threshold,
+                    "disk_alert_free_bytes": getattr(settings, "disk_alert_free_bytes", None),
+                    "required_host_free_bytes": estimate.get("required_host_free_bytes")},
+        ))
+        items.append(_item("capacity", "容量估算", "needs_review", "平台存储剩余低于安全水位", "free_storage"))
     chosen_template_id = draft.get("template_id")
     candidate_templates = (plan_info or {}).get("template_candidates") or []
     if plan_info and candidate_templates:
@@ -1133,15 +1274,21 @@ def build_preflight(session: Session, project_id: int, task: ValidationTask, use
     # 8. 应用入口与检查候选
     declared_eps = draft.get("entrypoints") or []
     endpoints_candidate = declared_eps or compose_ports
+    endpoint_policy = "none" if draft.get("non_web") else (draft.get("endpoint_policy") or "required")
     endpoints_info: dict[str, Any] = {
         "declared": declared_eps,
         "suggested": [ep for ep in compose_ports if ep["port"] not in {d["port"] for d in declared_eps}] if declared_eps else compose_ports,
         "source": "declared" if declared_eps else ("compose" if compose_ports else ""),
+        "policy": endpoint_policy,
+        "non_web": bool(draft.get("non_web")),
     }
-    if selected_recipe is None and mode in {"docker_compose", "script", "commands"} and not endpoints_candidate and not draft.get("service"):
+    if endpoint_policy != "none" and selected_recipe is None and mode in {"docker_compose", "script", "commands"} and not endpoints_candidate and not draft.get("service") and not draft.get("non_web"):
         if not any(b["code"] == "checks_missing" for b in blockers):
             blockers.append(_blocker("checks_missing", "请声明应用端口或服务，以便平台部署后自动探测并生成应用入口", action="declare_entrypoint"))
             items.append(_item("endpoint", "应用入口", "missing", "尚未声明业务端口", "declare_entrypoint"))
+    elif endpoint_policy == "none" or draft.get("non_web"):
+        if not any(b["code"] == "checks_missing" for b in blockers):
+            items.append(_item("endpoint", "应用入口", "ready", "非 Web 应用：以自动检查/命令结果与业务验收为准，不要求 Web 入口", "review_endpoints"))
     elif endpoints_candidate:
         items.append(_item("endpoint", "应用入口", "ready" if declared_eps else "needs_review",
                            "；".join(f"{ep.get('name') or ep['port']} → 127.0.0.1:{ep['port']}{ep.get('path') or '/'}" for ep in endpoints_candidate[:4]),
@@ -1174,6 +1321,14 @@ def build_preflight(session: Session, project_id: int, task: ValidationTask, use
             "checks_source": "recipe" if selected_recipe is not None else ("declared" if draft.get("checks") is not None else "candidate"),
         },
         "contract": contract_info,
+        "rule_provenance": rule_provenance(
+            contract_info.get("rules") or [],
+            facts,
+            artifacts,
+            source="candidate" if contract_info.get("source") == "candidate" else "existing",
+        ),
+        "unverified_facts": unverified_facts,
+        "endpoint_policy": endpoint_policy,
         "precheck": run_info,
         "plan": plan_info,
         "estimate": estimate,
@@ -1195,17 +1350,130 @@ def estimate_capacity(pairs: list[tuple[Artifact, dict[str, Any]]], mode: str) -
     other = total - images
     gib = 1024**3
     if mode == "docker_compose":
-        guest_need = int(images * 3) + int(other * 1.5) + 4 * gib
+        base_reserve = 4 * gib
+        expanded_images = int(images * 3)
+        overlay = int(other * 1.5)
+        lower_need = expanded_images + overlay + base_reserve
     elif mode in {"script", "commands"}:
-        guest_need = int(total * 2.5) + 2 * gib
+        base_reserve = 2 * gib
+        expanded_images = int(images * 2.5)
+        overlay = int(other * 2.5)
+        lower_need = int(total * 2.5) + base_reserve
     else:
-        guest_need = int(total * 2) + int(1 * gib)
+        base_reserve = int(1 * gib)
+        expanded_images = int(images * 2)
+        overlay = int(other * 2)
+        lower_need = int(total * 2) + base_reserve
+    expanded_images = max(expanded_images, images)
+    estimated_expanded = expanded_images + overlay
+    guest_ingress = total
+    snapshot_delta = int(estimated_expanded * 0.25)
+    log_reserve = max(256 * 1024**2, int(total * 0.05))
+    breakdown_sum = guest_ingress + estimated_expanded + snapshot_delta + log_reserve + base_reserve
+    headroom = int(breakdown_sum * 0.2)
+    upper_need = breakdown_sum + headroom
+    lower_need = min(lower_need, upper_need)
+
+    settings = get_settings()
+    host_threshold = max(2 * gib, int(getattr(settings, "disk_alert_free_bytes", 5 * gib) or 0))
+    required_host_free = total + int(total * 0.2) + host_threshold
+    try:
+        host_free = int(shutil.disk_usage(settings.storage_path).free)
+    except OSError:
+        host_free = None
+
     return {
-        "bundle_bytes": total, "image_archive_bytes": images, "other_bytes": other,
-        "estimated_expanded_bytes": guest_need - (4 * gib if mode == "docker_compose" else 2 * gib),
-        "estimated_guest_need_bytes": guest_need,
-        "note": "估算用于选择环境模板，实际以 Guest 内磁盘检查与步骤结果为准；压缩率、镜像层与数据量会改变真实占用",
+        "bundle_bytes": total,
+        "image_archive_bytes": images,
+        "other_bytes": other,
+        "estimated_expanded_bytes": estimated_expanded,
+        "estimated_guest_need_bytes": upper_need,
+        "basis_version": 2,
+        "breakdown": {
+            "host_staging_bytes": total,
+            "guest_ingress_bytes": guest_ingress,
+            "image_layers_expanded_bytes": expanded_images,
+            "overlay_writable_and_data_bytes": overlay,
+            "snapshot_delta_bytes": snapshot_delta,
+            "log_reserve_bytes": log_reserve,
+            "runtime_and_os_reserve_bytes": base_reserve,
+            "concurrency_headroom_bytes": headroom,
+        },
+        "lower_bytes": lower_need,
+        "upper_bytes": upper_need,
+        "unknown_factors": [
+            "压缩镜像层真实展开倍率取决于分层内容与压缩算法",
+            "运行时数据写入、Overlay 可写层与 qcow2 快照增量未知",
+            "业务与部署日志增长取决于实际输出量与保留策略",
+        ],
+        "confidence": "medium",
+        "host_free_bytes": host_free,
+        "required_host_free_bytes": required_host_free,
+        "host_headroom_ok": (host_free >= required_host_free) if host_free is not None else None,
+        "note": "分项估算区间（lower_bytes~upper_bytes，非精确承诺）+ 未知因子与实时 Host 水位；estimated_guest_need_bytes 取保守上界供模板选型，实际以 Guest 内 df 实测为准",
     }
+
+
+def _parse_df_available_bytes(output: str) -> int | None:
+    lines = [line.strip() for line in (output or "").splitlines() if line.strip()]
+    if not lines:
+        return None
+    has_avail_header = any("avail" in line.lower() for line in lines)
+    for line in reversed(lines):
+        lower = line.lower()
+        if "avail" in lower or "filesystem" in lower:
+            continue
+        tokens = line.split()
+        for idx, token in enumerate(tokens):
+            if token.endswith("%") and idx >= 1 and tokens[idx - 1].isdigit():
+                return int(tokens[idx - 1])
+        if has_avail_header and tokens and tokens[-1].isdigit():
+            return int(tokens[-1])
+    return None
+
+
+def check_guest_free_space(
+    connector: Any,
+    required_bytes: int,
+    reserve_bytes: int = 512 * 1024 * 1024,
+    path: str = "/opt/vvp-app",
+) -> dict[str, Any]:
+    """启动/传输前实测 Guest 可用空间；仅明确解析到字节数且不足时阻断，解析失败标 unknown 不误伤。"""
+    target = path if isinstance(path, str) and path.startswith("/") and ".." not in path.split("/") else "/opt/vvp-app"
+    command = (
+        f"df -B1 --output=avail {shlex.quote(target)} 2>/dev/null || "
+        f"df -B1 {shlex.quote(target)} 2>/dev/null || df -Pk /"
+    )
+    try:
+        result = connector.exec(command, timeout=20)
+        output = getattr(result, "stdout", "") or ""
+    except Exception:
+        output = ""
+    available = _parse_df_available_bytes(output)
+    payload = {
+        "available_bytes": available,
+        "required_bytes": int(required_bytes),
+        "reserve_bytes": int(reserve_bytes),
+        "path": target,
+    }
+    if available is None:
+        return {**payload, "ok": None, "unknown": True}
+    needed = int(required_bytes) + int(reserve_bytes)
+    if available < needed:
+        raise ApiError(
+            "INSUFFICIENT_GUEST_SPACE",
+            f"Guest 磁盘可用空间不足：可用 {available} 字节，需要 {needed} 字节（含 {reserve_bytes} 字节预留）",
+            status_code=409,
+            details={
+                "available_bytes": available,
+                "required_bytes": int(required_bytes),
+                "reserve_bytes": int(reserve_bytes),
+                "recoverable": True,
+                "action": "free_guest_space_or_resize",
+                "path": target,
+            },
+        )
+    return {**payload, "ok": True, "unknown": False}
 
 
 def candidate_recipe_for_reverify(recipe: DeploymentRecipe) -> dict[str, Any]:

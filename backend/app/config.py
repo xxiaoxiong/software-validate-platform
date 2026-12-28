@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     app_access_domain: str = ""
     app_access_public_base: str = ""  # 例如 https://verify-apps.example；主机为 <label>.<app_access_domain>
     app_access_ttl_seconds: int = 3600
+    # 控制面 Web 入口（无会话访问 HTML 页面时 302 跳回 /app-auth 完成本人票据授权）
+    web_public_base: str = ""
     # Admin API 访问沙箱 SSH relay 的地址（relay 由 Host Agent 暴露）
     sandbox_ssh_host: str = "127.0.0.1"
     preview_backend_host: str = "127.0.0.1"
@@ -69,6 +71,31 @@ class Settings(BaseSettings):
 
     # 密码策略
     min_password_length: int = 10
+
+    # 构建与版本指纹（由构建/启动脚本注入环境变量）
+    app_version: str = "4.1.0"
+    build_commit: str = ""
+    build_id: str = ""
+    service_name: str = "api"
+
+    # 应用 HTTPS 上游验证（默认强制证书链校验，不静默跳过）
+    app_upstream_ca_bundle: str = ""
+
+    # 审计、诊断、脱敏与导出策略（运行期策略可在 /system/audit-policy 受控调整并落 ResourceSetting）
+    audit_fail_closed: bool = True
+    audit_spool_max_bytes: int = 128 * 1024 * 1024
+    audit_retention_days: int = 180
+    timeline_retention_days: int = 90
+    runtime_retention_days: int = 30
+    debug_retention_days: int = 14
+    export_ttl_days: int = 7
+    export_max_bytes: int = 512 * 1024 * 1024
+    export_max_uncompressed_bytes: int = 2 * 1024**3
+    export_max_concurrent: int = 2
+    export_project_daily_quota_bytes: int = 10 * 1024**3
+    diag_index_queue_maxsize: int = 10000
+    runtime_log_max_bytes: int = 32 * 1024 * 1024
+    runtime_log_backup_count: int = 8
 
     def require_tcg_trust(self, digest: str) -> None:
         from app.errors import ApiError

@@ -6,6 +6,8 @@ import json
 import tarfile
 from pathlib import Path
 
+from tests.upload_finalize_helper import complete_and_finalize, run_finalize_job
+
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_X86 = ROOT / "testdata" / "environment" / "customer-a-ubuntu2204.json"
 FIXTURE_ARM = ROOT / "testdata" / "environment" / "customer-b-kylin-arm64.json"
@@ -76,13 +78,10 @@ def _upload(client, auth, project_id, version_id: int, content: bytes, name: str
             headers={**auth, "Content-Type": "application/octet-stream"},
         )
         assert resp.status_code == 200, resp.text
-    resp = client.post(
-        f"/api/v1/projects/{project_id}/artifacts/upload-sessions/{session_id}/complete",
-        json={"kind": kind, "product_version_id": version_id, "deployment_mode": "docker"},
-        headers=auth,
+    return complete_and_finalize(
+        client, auth, project_id, session_id,
+        {"kind": kind, "product_version_id": version_id, "deployment_mode": "docker"},
     )
-    assert resp.status_code == 201, resp.text
-    return resp.json()
 
 
 def test_chunk_upload_checksum_and_download(client, auth, project_id):
@@ -131,8 +130,14 @@ def test_checksum_mismatch_rejected(client, auth, project_id):
         json={"kind": "binary"},
         headers=auth,
     )
-    assert resp.status_code == 422
-    assert resp.json()["error_code"] == "CHECKSUM_MISMATCH"
+    assert resp.status_code == 202, resp.text
+    run_finalize_job(resp.json()["finalize_job_id"])
+    status = client.get(
+        f"/api/v1/projects/{project_id}/artifacts/upload-sessions/{session['id']}", headers=auth
+    ).json()
+    assert status["state"] == "ABORTED"
+    assert status["error"]["error_code"] == "CHECKSUM_MISMATCH"
+    assert status["artifact"] is None and status["artifact_id"] is None
 
 
 def _create_contract(client, auth, project_id, version_id, rules):

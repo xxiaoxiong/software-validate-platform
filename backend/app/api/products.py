@@ -10,7 +10,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
@@ -20,8 +20,10 @@ from app.deps import CurrentUser, DbSession, ensure_project_access
 from app.errors import ApiError
 from app.execution.checks import CHECK_TYPES, validate_check_definition
 from app.execution.recipe_inputs import recipe_asset_entries, recipe_step_credentials
-from app.models import Artifact, DeploymentRecipe, Product, ProductVersion, UploadSession, User, utcnow
+from app.jobs.queue import enqueue
+from app.models import Artifact, DeploymentRecipe, Job, Product, ProductVersion, UploadSession, User, utcnow
 from app.product.analysis import analyze_file, normalize_arch
+from app.product.catalog import find_or_resolve_product_version, normalize_product_name, suggest_from_filenames
 from app.product.history import product_version_summaries, version_history
 from app.storage.local import storage
 from app.storage.uploads import find_upload, prepare_upload, remove_staging, upload_status, upload_storage_write
@@ -40,7 +42,9 @@ KINDS = {
     "script",
     "config",
     "offline-bundle",
+    "zip",
 }
+_ACTIVE_FINALIZE_JOBS = ("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED")
 
 
 class ProductCreate(BaseModel):
@@ -67,6 +71,18 @@ class UploadComplete(BaseModel):
     deployment_mode: str = Field(default="", pattern=r"^(|docker|native)$")
     product_version_id: int | None = None
     sha256: str = ""
+
+
+class ProductSuggest(BaseModel):
+    filenames: list[str] = Field(default_factory=list, max_length=500)
+    product_id: int | None = None
+
+
+class ProductResolve(BaseModel):
+    product_name: str = Field(default="", max_length=160)
+    version_name: str = Field(default="", max_length=64)
+    filenames: list[str] = Field(default_factory=list, max_length=500)
+    create: bool = True
 
 
 class RecipeCreate(BaseModel):
@@ -161,6 +177,84 @@ def edit_product(project_id: int, product_id: int, payload: ProductCreate, user:
     record_audit(session, action="product.update", user=user, project_id=project_id, object_type="product", object_id=product.id)
     session.commit()
     return {"id": product.id, "name": product.name, "description": product.description}
+
+
+@router.post("/projects/{project_id}/products/suggest")
+def suggest_product(
+    project_id: int, payload: ProductSuggest, user: CurrentUser, session: DbSession
+) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    suggestion = suggest_from_filenames(payload.filenames)
+    lookup_name = suggestion["product_name"]
+    if payload.product_id is not None:
+        product = session.get(Product, payload.product_id)
+        if product is None or product.project_id != project_id:
+            raise ApiError("NOT_FOUND", "产品不存在", status_code=404)
+        lookup_name = product.name
+    existing = session.scalars(
+        select(Product)
+        .where(Product.project_id == project_id, func.lower(func.btrim(Product.name)) == normalize_product_name(lookup_name).lower())
+        .order_by(Product.id)
+        .limit(1)
+    ).first()
+    existing_version_id = None
+    if existing is not None:
+        existing_version_id = session.scalar(
+            select(ProductVersion.id).where(
+                ProductVersion.product_id == existing.id, ProductVersion.version == suggestion["version"]
+            )
+        )
+    return {
+        **suggestion,
+        "product_name": lookup_name if payload.product_id is not None else suggestion["product_name"],
+        "existing_product_id": existing.id if existing else None,
+        "existing_version_id": existing_version_id,
+        "exists": existing is not None,
+    }
+
+
+@router.post("/projects/{project_id}/products/resolve")
+def resolve_product(
+    project_id: int, payload: ProductResolve, user: CurrentUser, session: DbSession
+) -> dict:
+    ensure_project_access(session, user, project_id, "engineer")
+    suggestion = suggest_from_filenames(payload.filenames)
+    name = normalize_product_name(payload.product_name) or suggestion["product_name"]
+    version_name = (payload.version_name or "").strip() or suggestion["version"]
+    product, version, created_product, created_version = find_or_resolve_product_version(
+        session, project_id, name, version_name, user.id, create=payload.create,
+    )
+    reused = not created_product and not created_version
+    record_audit(
+        session,
+        action="product.resolve",
+        user=user,
+        project_id=project_id,
+        object_type="product_version",
+        object_id=version.id,
+        detail={
+            "product_id": product.id, "product_version_id": version.id,
+            "created_product": created_product, "created_version": created_version, "reused": reused,
+        },
+    )
+    session.commit()
+    return {
+        "product": {
+            "id": product.id, "name": product.name, "description": product.description,
+            "created_at": product.created_at.isoformat() if product.created_at else None,
+        },
+        "version": {
+            "id": version.id, "product_id": product.id, "version": version.version, "name": version.version,
+            "notes": version.notes, "created_at": version.created_at.isoformat() if version.created_at else None,
+        },
+        "product_id": product.id,
+        "product_version_id": version.id,
+        "created_product": created_product,
+        "created_version": created_version,
+        "reused": reused,
+        "reused_product": not created_product,
+        "suggestion": suggestion,
+    }
 
 
 @router.get("/projects/{project_id}/products/{product_id}")
@@ -349,7 +443,9 @@ def _store_chunk(session: DbSession, owner_id: int, project_id: int, session_id:
 @router.get("/projects/{project_id}/artifacts/upload-sessions/{session_id}")
 def get_upload_session(project_id: int, session_id: str, user: CurrentUser, session: DbSession) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
-    return upload_status(find_upload(session, project_id, user.id, session_id))
+    upload = find_upload(session, project_id, user.id, session_id)
+    artifact = session.get(Artifact, upload.artifact_id) if upload.artifact_id else None
+    return {**upload_status(upload, session), "artifact": artifact_to_dict(artifact) if artifact else None}
 
 
 @router.delete("/projects/{project_id}/artifacts/upload-sessions/{session_id}", status_code=204)
@@ -359,6 +455,13 @@ def abort_upload_session(project_id: int, session_id: str, user: CurrentUser, se
     if upload.state == "COMPLETED":
         raise ApiError("INVALID_STATE", "上传已完成，无法取消", status_code=409)
     if upload.state not in {"ABORTED", "EXPIRED"}:
+        if upload.finalize_job_id:
+            job = session.get(Job, upload.finalize_job_id, with_for_update=True)
+            if job is not None and job.status in _ACTIVE_FINALIZE_JOBS:
+                job.cancel_requested = True
+                if job.status == "QUEUED":
+                    job.status = "CANCELLED"
+                    job.finished_at = utcnow()
         upload.state = "ABORTED"
         session.commit()
     cleaned = remove_staging(upload)
@@ -368,97 +471,138 @@ def abort_upload_session(project_id: int, session_id: str, user: CurrentUser, se
     return Response(status_code=204)
 
 
-@router.post("/projects/{project_id}/artifacts/upload-sessions/{session_id}/complete", status_code=201)
+def _finalizing_payload(upload: UploadSession, *, job_id: int | None, duplicate: bool, generation: int) -> dict:
+    return {
+        "upload_id": upload.id,
+        "id": upload.id,
+        "state": "FINALIZING",
+        "status": "FINALIZING",
+        "finalize_job_id": job_id,
+        "artifact_id": upload.artifact_id,
+        "duplicate": duplicate,
+        "generation": generation,
+        "phases": upload.phases or {},
+        "message": "分片已接收，后台正在校验哈希与安全分析，可凭 upload_id 查询进度",
+    }
+
+
+@router.post("/projects/{project_id}/artifacts/upload-sessions/{session_id}/complete", status_code=202)
 def complete_upload(
-    project_id: int, session_id: str, payload: UploadComplete, user: CurrentUser, session: DbSession
+    project_id: int,
+    session_id: str,
+    payload: UploadComplete,
+    user: CurrentUser,
+    session: DbSession,
+    response: Response,
 ) -> dict:
     ensure_project_access(session, user, project_id, "engineer")
     upload = find_upload(session, project_id, user.id, session_id, lock=True)
     if upload.guest_target is not None:
         raise ApiError("INVALID_STATE", "请从目标沙箱完成 Guest 文件上传", status_code=409)
-    if upload.state == "COMPLETED" and upload.artifact_id:
-        artifact = session.get(Artifact, upload.artifact_id)
-        return artifact_to_dict(artifact) if artifact else {}
-    if upload.state != "UPLOADING":
-        raise ApiError("INVALID_STATE", f"上传会话状态 {upload.state} 不允许完成", status_code=409)
-    received = set(upload.received_chunks or [])
-    total_chunks = (upload.size_bytes + upload.chunk_size - 1) // upload.chunk_size
-    missing = sorted(set(range(total_chunks)) - received)
-    if missing:
-        raise ApiError("INCOMPLETE_UPLOAD", "分片未全部上传", status_code=409, details={"missing": missing[:50]})
 
-    if payload.sha256 and upload.sha256_declared and payload.sha256.lower() != upload.sha256_declared:
-        raise ApiError("CHECKSUM_MISMATCH", "完成请求中的 SHA-256 与创建会话时声明不同", status_code=422)
-    try:
-        if storage.object_path(upload.temp_path).stat().st_size != upload.size_bytes:
-            raise ApiError("UPLOAD_DATA_LOST", "上传暂存文件长度与声明不符，请重新上传", status_code=409)
-        actual_sha = storage.hash_file(upload.temp_path)
-    except FileNotFoundError as exc:
-        raise ApiError("UPLOAD_DATA_LOST", "上传暂存文件缺失，请重新上传", status_code=409) from exc
-    declared = upload.sha256_declared or payload.sha256
-    if declared and declared.lower() != actual_sha:
-        upload.state = "ABORTED"
-        session.commit()
-        remove_staging(upload)
-        session.commit()
-        raise ApiError("CHECKSUM_MISMATCH", "SHA-256 校验失败，已丢弃上传内容", status_code=422)
-
-    kind = payload.kind or _infer_kind(upload.filename)
+    stored_params = dict((upload.phases or {}).get("request") or {})
+    kind = payload.kind or stored_params.get("kind") or _infer_kind(upload.filename)
     if kind not in KINDS:
         raise ApiError("INVALID_FIELD", f"未知制品类型: {kind}", status_code=400)
-
-    version = None
-    if payload.product_version_id is not None:
-        version = session.get(ProductVersion, payload.product_version_id)
+    deployment_mode = payload.deployment_mode or stored_params.get("deployment_mode") or ""
+    if deployment_mode not in {"", "docker", "native"}:
+        raise ApiError("INVALID_FIELD", f"未知部署模式: {deployment_mode}", status_code=400)
+    product_version_id = payload.product_version_id if payload.product_version_id is not None else stored_params.get("product_version_id")
+    if product_version_id is not None:
+        version = session.get(ProductVersion, product_version_id)
         if version is None:
             raise ApiError("NOT_FOUND", "产品版本不存在", status_code=404)
         product = session.get(Product, version.product_id)
         if product is None or product.project_id != project_id:
             raise ApiError("NOT_FOUND", "产品版本不属于当前项目", status_code=404)
 
-    target_rel = storage.artifact_relative(project_id, upload.filename, upload_id=upload.id)
-    analysis = analyze_file(str(storage.object_path(upload.temp_path)), kind, upload.filename)
-    with upload_storage_write():
-        storage.link_upload(upload.temp_path, target_rel)
-    artifact = Artifact(
+    if upload.state == "COMPLETED" and upload.artifact_id:
+        artifact = session.get(Artifact, upload.artifact_id)
+        if artifact is None:
+            raise ApiError("INVALID_STATE", "上传会话已完成但制品不存在", status_code=409)
+        if artifact.state in {"READY", "ANALYZED_WITH_WARNINGS"}:
+            response.status_code = 200
+            return {
+                **artifact_to_dict(artifact),
+                "upload_id": upload.id,
+                "upload_state": "COMPLETED",
+                "state": artifact.state,
+                "artifact_id": artifact.id,
+            }
+        return _finalizing_payload(
+            upload, job_id=upload.finalize_job_id, duplicate=True, generation=upload.finalization_generation or 0
+        )
+
+    if upload.state == "FINALIZING":
+        job = session.get(Job, upload.finalize_job_id) if upload.finalize_job_id else None
+        if job is not None and job.status in _ACTIVE_FINALIZE_JOBS:
+            return _finalizing_payload(
+                upload, job_id=job.id, duplicate=True, generation=upload.finalization_generation or 0
+            )
+    elif upload.state in {"ABORTED", "EXPIRED"}:
+        raise ApiError("INVALID_STATE", f"上传会话状态 {upload.state} 不允许完成", status_code=409)
+    elif upload.state == "UPLOADING":
+        received = set(upload.received_chunks or [])
+        total_chunks = (upload.size_bytes + upload.chunk_size - 1) // upload.chunk_size if upload.size_bytes > 0 else 0
+        missing = sorted(set(range(total_chunks)) - received)
+        if missing:
+            raise ApiError("INCOMPLETE_UPLOAD", "分片未全部上传", status_code=409, details={"missing": missing[:50]})
+        if payload.sha256 and upload.sha256_declared and payload.sha256.lower() != upload.sha256_declared:
+            raise ApiError("CHECKSUM_MISMATCH", "完成请求中的 SHA-256 与创建会话时声明不同", status_code=422)
+        try:
+            staged_size = storage.object_path(upload.temp_path).stat().st_size if upload.temp_path else -1
+        except OSError:
+            staged_size = -1
+        if staged_size != upload.size_bytes:
+            raise ApiError("UPLOAD_DATA_LOST", "上传暂存文件缺失或长度不符，请重新上传", status_code=409)
+    elif upload.state != "FAILED":
+        raise ApiError("INVALID_STATE", f"上传会话状态 {upload.state} 不允许完成", status_code=409)
+
+    clean_params = {
+        "name": ((payload.name or stored_params.get("name") or upload.filename).strip()[:256] or upload.filename),
+        "kind": kind,
+        "arch": normalize_arch(payload.arch or stored_params.get("arch") or ""),
+        "os_family": (payload.os_family or stored_params.get("os_family") or "")[:32],
+        "deployment_mode": deployment_mode,
+        "product_version_id": product_version_id,
+        "sha256": payload.sha256 or upload.sha256_declared or stored_params.get("sha256") or "",
+    }
+    upload.state = "FINALIZING"
+    upload.finalization_generation = (upload.finalization_generation or 0) + 1
+    upload.finalize_error = {}
+    upload.phases = {
+        "upload": {"status": "SUCCEEDED", "percent": 100},
+        "hash": {"status": "PENDING", "percent": 0},
+        "verify": {"status": "PENDING", "percent": 0},
+        "analysis": {"status": "PENDING", "percent": 0},
+        "request": clean_params,
+    }
+    upload.updated_at = utcnow()
+    job, created = enqueue(
+        session,
         project_id=project_id,
-        product_version_id=payload.product_version_id,
-        name=payload.name or upload.filename,
-        kind=kind,
-        arch=normalize_arch(payload.arch),
-        os_family=payload.os_family,
-        deployment_mode=payload.deployment_mode,
-        size_bytes=upload.size_bytes,
-        sha256=actual_sha,
-        storage_path=target_rel,
-        state="ANALYZING",
-        uploaded_by=user.id,
+        type="artifact.finalize",
+        payload={"upload_id": upload.id, "project_id": project_id, "generation": upload.finalization_generation},
+        created_by=user.id,
+        idempotency_key=f"artifact.finalize:{upload.id}:g{upload.finalization_generation}",
+        timeout_seconds=7200,
+        max_attempts=2,
     )
-    session.add(artifact)
-    session.flush()
-    artifact.analysis = analysis
-    artifact.state = "READY" if analysis["status"] == "OK" else "ANALYZED_WITH_WARNINGS"
-    if "architectures" in analysis or not artifact.arch:
-        artifact.arch = normalize_arch(analysis.get("architecture"))
-    if not artifact.os_family:
-        artifact.os_family = analysis.get("os", "")
-    upload.state = "COMPLETED"
-    upload.artifact_id = artifact.id
+    upload.finalize_job_id = job.id
     record_audit(
         session,
-        action="artifact.upload_complete",
+        action="artifact.upload_finalizing",
         user=user,
         project_id=project_id,
-        object_type="artifact",
-        object_id=artifact.id,
-        detail={"sha256": actual_sha, "size": upload.size_bytes, "kind": kind},
+        object_type="upload_session",
+        object_id=upload.id,
+        outcome="STARTED",
+        detail={"size": upload.size_bytes, "kind": kind, "job_id": job.id, "generation": upload.finalization_generation},
     )
     session.commit()
-    try:
-        storage.delete(upload.temp_path)
-    except OSError:
-        logger.warning("Completed upload %s staging link not removed", upload.id)
-    return artifact_to_dict(artifact)
+    return _finalizing_payload(
+        upload, job_id=job.id, duplicate=not created, generation=upload.finalization_generation
+    )
 
 
 def artifact_to_dict(artifact: Artifact | None) -> dict:
@@ -594,6 +738,11 @@ def delete_artifact(project_id: int, artifact_id: int, user: CurrentUser, sessio
         raise ApiError("ARTIFACT_REFERENCED", "制品已被部署运行引用，不能删除", status_code=409)
     if session.scalar(select(func.count()).select_from(AcceptanceRecord).where(AcceptanceRecord.evidence_artifact_id == artifact.id)):
         raise ApiError("ARTIFACT_REFERENCED", "制品已被验收记录作为证据引用，不能删除", status_code=409)
+    if session.scalar(select(UploadSession.id).where(
+        UploadSession.artifact_id == artifact.id, UploadSession.state == "FINALIZING"
+    ).limit(1)):
+        raise ApiError("ARTIFACT_FINALIZING", "制品仍有进行中的异步最终化引用，请稍后重试", status_code=409)
+    session.execute(update(UploadSession).where(UploadSession.artifact_id == artifact.id).values(artifact_id=None))
     path = artifact.storage_path
     record_audit(session, action="artifact.delete", user=user, project_id=project_id, object_type="artifact",
                  object_id=artifact.id, detail={"name": artifact.name, "size_bytes": artifact.size_bytes})

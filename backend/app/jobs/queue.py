@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import secrets
 from typing import Any
 
 from sqlalchemy import select, text, update
@@ -9,7 +10,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import DeploymentRun, Job, JobAttempt, JobEvent, Sandbox, SandboxOperation, utcnow
+from app.diagnostics.emit import build_event_row, deterministic_event_id
+from app.models import (
+    DeploymentRun, Job, JobAttempt, JobEvent, Sandbox, SandboxOperation,
+    ValidationAttempt, ValidationTask, utcnow,
+)
+from app.observability import context_snapshot
+from app.redaction import redact_text, redact_value
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 logger = logging.getLogger("app.jobs")
 
@@ -23,6 +31,35 @@ def _now() -> dt.datetime:
     return utcnow()
 
 
+def build_job_context(payload: dict[str, Any] | None = None, *, created_by: int | None = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """持久化可信关联上下文（只取服务端 ContextVar 与显式可信来源，不原样信任外部 payload 伪造关联）。"""
+    snap = context_snapshot()
+    ctx: dict[str, Any] = {
+        "trace_id": snap.get("trace_id") or "",
+        "root_trace_id": snap.get("root_trace_id") or snap.get("trace_id") or "",
+        "request_id": snap.get("request_id") or "",
+        "initiator_user_id": snap.get("initiator_user_id") or created_by,
+        "operation_id": snap.get("operation_id") or ("op-" + secrets.token_hex(10)),
+        "source": snap.get("source") or "api",
+    }
+    for key in ("task_id", "attempt_id"):
+        if snap.get(key) is not None:
+            ctx[key] = snap[key]
+    if isinstance(extra, dict):
+        for key in ("trace_id", "root_trace_id", "request_id", "initiator_user_id", "operation_id", "task_id", "attempt_id", "stage", "sandbox_id"):
+            if extra.get(key) is not None and extra.get(key) != "":
+                ctx[key] = extra[key]
+    if payload:
+        # payload 由服务端代码构造；若显式包含这些业务主键则作为候选并需在读取侧验证归属
+        for key in ("task_id", "attempt_id", "sandbox_id", "deployment_run_id"):
+            if key not in ctx and isinstance(payload.get(key), int):
+                ctx[key] = payload[key]
+    if not ctx["root_trace_id"] and ctx["trace_id"]:
+        ctx["root_trace_id"] = ctx["trace_id"]
+    ctx = {k: v for k, v in ctx.items() if v is not None and v != ""}
+    return ctx
+
+
 def enqueue(
     session: Session,
     *,
@@ -34,52 +71,206 @@ def enqueue(
     timeout_seconds: int | None = None,
     priority: int = 100,
     max_attempts: int | None = None,
+    context: dict[str, Any] | None = None,
 ) -> tuple[Job, bool]:
-    """创建任务；相同幂等键返回既有任务，避免重复副作用。"""
+    """创建任务；相同幂等键返回既有任务。
+
+    使用 SAVEPOINT (`begin_nested`) 隔离唯一约束竞争，不再 `session.rollback()` 抹掉调用方未提交事务。
+    """
     settings = get_settings()
-    if idempotency_key:
+    lookup_key = idempotency_key
+    if lookup_key:
         import hashlib
 
-        digest = hashlib.sha256(f"{project_id}:{type}:{idempotency_key}".encode()).hexdigest()
-        idempotency_key = f"p{project_id}:{digest}"
-        existing = session.scalar(select(Job).where(Job.idempotency_key == idempotency_key))
+        digest = hashlib.sha256(f"{project_id}:{type}:{lookup_key}".encode()).hexdigest()
+        lookup_key = f"p{project_id}:{digest}"
+        existing = session.scalar(select(Job).where(Job.idempotency_key == lookup_key))
         if existing is not None:
             return existing, False
+    job_context = build_job_context(payload, created_by=created_by, extra=context)
     job = Job(
         project_id=project_id,
         type=type,
         payload=payload or {},
+        context=job_context,
         created_by=created_by,
-        idempotency_key=idempotency_key,
+        idempotency_key=lookup_key,
         timeout_seconds=timeout_seconds or 3600,
         priority=priority,
         max_attempts=max_attempts or settings.job_max_attempts,
         status="QUEUED",
         event_seq=0,
     )
-    session.add(job)
     try:
-        session.flush()
+        with session.begin_nested():
+            session.add(job)
+            session.flush()
+            append_event(session, job, "queued", "任务已入队")
     except IntegrityError:
-        session.rollback()
-        existing = session.scalar(select(Job).where(Job.idempotency_key == idempotency_key))
+        if not lookup_key:
+            raise
+        session.expire_all()
+        existing = session.scalar(select(Job).where(Job.idempotency_key == lookup_key))
         if existing is None:
             raise
         return existing, False
-    append_event(session, job, "queued", "任务已入队")
     return job, True
 
 
+def _job_outcome(event_type: str, payload: dict[str, Any]) -> tuple[str, str, str]:
+    stage_state = str(payload.get("state") or payload.get("status") or "").upper()
+    et = event_type.lower()
+    error_code = str(payload.get("error_code") or "")[:96]
+    if stage_state == "TIMED_OUT" or et == "timed_out":
+        return "FAILED", "ERROR", error_code or "TIMED_OUT"
+    mapping = {
+        "SUCCEEDED": ("SUCCEEDED", "INFO"),
+        "COMPLETED": ("SUCCEEDED", "INFO"),
+        "FAILED": ("FAILED", "ERROR"),
+        "BLOCKED": ("BLOCKED", "WARNING"),
+        "DENIED": ("DENIED", "WARNING"),
+        "CANCELLED": ("CANCELLED", "WARNING"),
+        "SKIPPED": ("SKIPPED", "INFO"),
+        "RUNNING": ("STARTED", "INFO"),
+        "QUEUED": ("STARTED", "INFO"),
+        "WAITING_MANUAL": ("STARTED", "INFO"),
+        "NEEDS_MANUAL_RECOVERY": ("BLOCKED", "WARNING"),
+    }
+    if stage_state in mapping:
+        o, s = mapping[stage_state]
+        return o, s, error_code
+    if et in {"succeeded", "job_finished_success"}:
+        return "SUCCEEDED", "INFO", error_code
+    if et in {"failed", "job_error", "error"} or "error_code" in payload and payload.get("error_code"):
+        return "FAILED", "ERROR", error_code
+    if et in {"cancelled", "canceled"}:
+        return "CANCELLED", "WARNING", error_code
+    if et in {"queued", "claimed", "running", "stage_started", "sandbox_stage_started", "stage", "retry"}:
+        return "STARTED", "INFO", error_code
+    return "UNKNOWN", "INFO", error_code
+
+
+def _resolve_job_links(session: Session, job: Job) -> dict[str, Any]:
+    cached = getattr(job, "_diag_link_cache", None)
+    if cached is not None:
+        return cached
+    ctx = job.context or {}
+    links: dict[str, Any] = {
+        "task_id": ctx.get("task_id"), "attempt_id": ctx.get("attempt_id"),
+        "sandbox_id": ctx.get("sandbox_id"), "deployment_run_id": ctx.get("deployment_run_id"),
+    }
+    # 交叉验证关联确实属于 job.project_id，禁止 payload 伪造跨项目关联
+    if links["task_id"] is not None:
+        ok = session.scalar(select(ValidationTask.id).where(
+            ValidationTask.id == links["task_id"], ValidationTask.project_id == job.project_id
+        ))
+        if not ok:
+            links["task_id"] = None
+            links["attempt_id"] = None
+    if links["attempt_id"] is not None:
+        aid = session.scalar(select(ValidationAttempt.id).join(
+            ValidationTask, ValidationTask.id == ValidationAttempt.task_id
+        ).where(
+            ValidationAttempt.id == links["attempt_id"],
+            ValidationTask.project_id == job.project_id,
+            ValidationAttempt.task_id == (links["task_id"] or ValidationAttempt.task_id),
+        ))
+        if aid:
+            if links["task_id"] is None:
+                links["task_id"] = session.scalar(select(ValidationAttempt.task_id).where(ValidationAttempt.id == aid))
+        else:
+            links["attempt_id"] = None
+    if links["attempt_id"] is None:
+        row = session.execute(select(ValidationAttempt.id, ValidationAttempt.task_id).join(
+            ValidationTask, ValidationTask.id == ValidationAttempt.task_id
+        ).where(
+            ValidationTask.project_id == job.project_id,
+            (ValidationAttempt.sandbox_job_id == job.id) | (ValidationAttempt.deployment_job_id == job.id),
+        ).limit(1)).first()
+        if row:
+            links["attempt_id"], links["task_id"] = row[0], row[1]
+    if links["attempt_id"] is None and job.type == "validation.orchestrate":
+        raw_aid = (job.payload or {}).get("attempt_id")
+        if isinstance(raw_aid, int):
+            row = session.execute(select(ValidationAttempt.id, ValidationAttempt.task_id).join(
+                ValidationTask, ValidationTask.id == ValidationAttempt.task_id
+            ).where(ValidationAttempt.id == raw_aid, ValidationTask.project_id == job.project_id).limit(1)).first()
+            if row:
+                links["attempt_id"], links["task_id"] = row[0], row[1]
+    if links["sandbox_id"] is not None:
+        ok = session.scalar(select(Sandbox.id).where(Sandbox.id == links["sandbox_id"], Sandbox.project_id == job.project_id))
+        if not ok:
+            links["sandbox_id"] = None
+    if links["deployment_run_id"] is not None:
+        ok = session.scalar(select(DeploymentRun.id).where(
+            DeploymentRun.id == links["deployment_run_id"], DeploymentRun.project_id == job.project_id
+        ))
+        if not ok:
+            links["deployment_run_id"] = None
+    links["job_attempt_no"] = job.attempts or None
+    job._diag_link_cache = links  # type: ignore[attr-defined]
+    return links
+
+
 def append_event(session: Session, job: Job, event_type: str, message: str = "", payload: dict | None = None) -> JobEvent:
-    job.event_seq += 1
+    now = utcnow()
+    seq = session.scalar(
+        text("UPDATE jobs SET event_seq = COALESCE(event_seq, 0) + 1 WHERE id = :id RETURNING event_seq"),
+        {"id": job.id},
+    )
+    job.event_seq = int(seq or ((job.event_seq or 0) + 1))
+    safe_payload = redact_value(payload or {})
+    if not isinstance(safe_payload, dict):
+        safe_payload = {"value": safe_payload}
+    safe_message = redact_text(message or "", max_length=2000)
+    outcome, severity, error_code = _job_outcome(event_type, safe_payload)
     event = JobEvent(
         job_id=job.id,
         seq=job.event_seq,
-        type=event_type,
-        message=message[:2000],
-        payload=payload or {},
+        type=str(event_type)[:32],
+        message=safe_message,
+        payload=safe_payload,
+        event_id=deterministic_event_id(f"vvp:job_event:{job.id}:{job.event_seq}"),
+        severity=severity,
+        outcome=outcome,
+        error_code=error_code,
+        occurred_at=now,
     )
     session.add(event)
+
+    links = _resolve_job_links(session, job)
+    stage_name = str(safe_payload.get("stage") or job.stage or "")[:48]
+    proj_row = build_event_row(
+        event_id=event.event_id,
+        category="timeline",
+        origin="job_event",
+        source="worker",
+        source_seq=job.event_seq,
+        occurred_at=now,
+        project_id=job.project_id,
+        task_id=links["task_id"],
+        attempt_id=links["attempt_id"],
+        job_id=job.id,
+        job_attempt_no=links["job_attempt_no"],
+        sandbox_id=links["sandbox_id"],
+        deployment_run_id=links["deployment_run_id"],
+        stage=stage_name,
+        event_type=f"job.{event.type}" if not str(event.type).startswith("stage") else "stage.transition",
+        severity=severity,
+        outcome=outcome,
+        error_code=error_code,
+        message=safe_message or f"job.{event.type}",
+        object_type="job",
+        object_id=str(job.id),
+        attributes={"job_type": job.type, "event": event.type, **{k: v for k, v in safe_payload.items() if k in ("state", "stage", "attempt", "job_attempt_no", "probe_status")}},
+    )
+    from app.models import DiagnosticEvent
+
+    if session.get_bind().dialect.name == "postgresql":
+        stmt = pg_insert(DiagnosticEvent).values(**proj_row).on_conflict_do_nothing(index_elements=["event_id"])
+        session.execute(stmt)
+    else:
+        session.add(DiagnosticEvent(**proj_row))
     return event
 
 
@@ -304,7 +495,7 @@ def recover_expired_leases(session: Session) -> int:
             update(JobAttempt).where(JobAttempt.job_id == job.id, JobAttempt.fencing_token == old_token)
             .values(status="LEASE_EXPIRED", finished_at=now, error=job.error)
         )
-        append_event(session, job, "lease_recovered", message, {"status": job.status})
+        append_event(session, job, "lease_recovered", message, {"status": job.status, "error_code": "LEASE_EXPIRED", "retryable": not unsafe})
     session.commit()
     if jobs:
         logger.warning("jobs.leases_recovered", extra={"status": "RECOVERED", "event": "lease_recovered"})

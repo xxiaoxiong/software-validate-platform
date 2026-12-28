@@ -68,28 +68,71 @@ class HostAgentClient:
         operation_id: str = "",
         timeout: float | None = None,
     ) -> dict[str, Any]:
+        import time
+
+        from app.observability import context_snapshot
+
+        ctx = context_snapshot()
+        effective_op = operation_id or str(ctx.get("operation_id") or "")[:80]
         headers = {"Content-Type": "application/json", "X-VVP-Caller": caller}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
-        if operation_id:
-            headers["X-VVP-Operation-Id"] = operation_id
+        if effective_op:
+            headers["X-VVP-Operation-Id"] = effective_op
+        if ctx.get("trace_id"):
+            headers["X-Trace-ID"] = str(ctx["trace_id"])[:64]
         transport = self._transport
-        with httpx.Client(transport=transport, base_url=self.base_url, timeout=timeout or self.settings.agent_timeout_seconds) as client:
-            try:
-                response = client.request(method, path, json=payload, headers=headers)
-            except httpx.HTTPError as exc:
-                raise AgentError(f"无法连接执行节点 {self.node.name}: {exc}") from exc
+        started = time.monotonic()
+        project_id = ctx.get("project_id")
+        try:
+            with httpx.Client(transport=transport, base_url=self.base_url, timeout=timeout or self.settings.agent_timeout_seconds) as client:
+                try:
+                    response = client.request(method, path, json=payload, headers=headers)
+                except httpx.HTTPError as exc:
+                    duration_ms = int((time.monotonic() - started) * 1000)
+                    self._emit_rpc_event(path, method, 0, duration_ms, effective_op, "FAILED", "AGENT_UNREACHABLE", project_id)
+                    raise AgentError(f"无法连接执行节点 {self.node.name}: {exc}") from exc
+        except ApiError:
+            raise
+        duration_ms = int((time.monotonic() - started) * 1000)
         if response.status_code >= 400:
             try:
                 body = response.json()
             except json.JSONDecodeError:
                 body = {"message": response.text[:500]}
+            safe_body = body if isinstance(body, dict) else {"message": str(body)[:200]}
+            self._emit_rpc_event(path, method, response.status_code, duration_ms, effective_op, "FAILED", str(safe_body.get("code") or safe_body.get("error_code") or "AGENT_ERROR")[:64], project_id)
             raise AgentError(
-                f"Agent 操作失败: {body.get('message', response.text[:200])}",
-                details={"status": response.status_code, "body": body},
+                f"Agent 操作失败: {str(safe_body.get('message', response.text[:200]))[:500]}",
+                details={"status": response.status_code, "body": safe_body},
                 status_code=502,
             )
+        if method.upper() != "GET" or path not in {"/v1/ping", "/v1/node"}:
+            self._emit_rpc_event(path, method, response.status_code, duration_ms, effective_op, "SUCCEEDED", "", project_id)
         return response.json()
+
+    def _emit_rpc_event(self, path: str, method: str, status_code: int, duration_ms: int, operation_id: str, outcome: str, error_code: str, project_id: int | None) -> None:
+        try:
+            from app.diagnostics.emit import emit_event
+
+            emit_event(
+                "agent.rpc.request",
+                f"执行节点 RPC {method} {path}",
+                source="host-agent",
+                origin="agent_rpc",
+                outcome=outcome,
+                severity="ERROR" if outcome == "FAILED" else "INFO",
+                error_code=error_code,
+                node_id=self.node.id,
+                project_id=project_id,
+                operation_id=operation_id,
+                duration_ms=duration_ms,
+                object_type="execution_node",
+                object_id=str(self.node.id),
+                attributes={"method": method, "rpc_path": path, "http_status": status_code},
+            )
+        except Exception:
+            pass
 
     # --- 只读 -------------------------------------------------------------
     def ping(self) -> dict[str, Any]:

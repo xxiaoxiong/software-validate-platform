@@ -163,10 +163,13 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
     guest_snapshot_id = bound.get("guest_snapshot_id")
     repro_status = bound.get("repro_status", "UNVERIFIED")
     guest_snapshot = session.get(EnvironmentSnapshot, guest_snapshot_id) if guest_snapshot_id else None
-    check_runs = session.scalars(
-        select(CheckRun).where(CheckRun.deployment_run_id == run.id).order_by(CheckRun.id.desc())
-    ).all()
-    latest_checks = check_runs[0] if check_runs else None
+    current_generation = run.check_generation or 1
+    latest_checks = session.scalar(
+        select(CheckRun)
+        .where(CheckRun.deployment_run_id == run.id, CheckRun.generation == current_generation)
+        .order_by(CheckRun.id.desc())
+        .limit(1)
+    )
     records = latest_acceptance(session, run)
     acceptance = list(records.values())
     checklist = session.get(AcceptanceChecklist, run.checklist_id) if run.checklist_id else None
@@ -184,7 +187,12 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
     drift = run.drift or {"status": "UNKNOWN", "changes": [], "unexpected": []}
 
     coverage = acceptance_coverage(checklist, records)
-    acceptance_done = bool(checklist and run.acceptance_signed_at and not coverage["missing"] and not coverage["blocked"])
+    signoff_valid = bool(
+        run.acceptance_signed_at is not None
+        and run.signoff_state != "NEEDS_REVIEW"
+        and (run.signed_check_generation is None or run.signed_check_generation == current_generation)
+    )
+    acceptance_done = bool(checklist and signoff_valid and not coverage["missing"] and not coverage["blocked"])
     acceptance_all_pass = acceptance_done and not coverage["failed"]
     manual_failed = any(a.status == "FAIL" for a in acceptance)
     checks_failed = any(i.status in {"FAIL", "ERROR"} for i in latest_checks.items) if latest_checks else False
@@ -221,7 +229,7 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
         {"stage": "自动检查", "result": "PASS" if checks_ok else ("FAIL" if checks_failed else "INCOMPLETE"), "note": str(checks_summary)},
         {"stage": "人工验收", "result": "FAIL" if manual_failed else ("PASS" if acceptance_all_pass else "INCOMPLETE"),
          "note": f"完成 {coverage['completed_count']}/{coverage['required_count']} 项必测；"
-                 + ("已签验" if run.acceptance_signed_at else "未签验")},
+                 + ("已签验" if signoff_valid else ("待复核（复检后签验已失效）" if run.signoff_state == "NEEDS_REVIEW" else "未签验"))},
     ]
 
     if run.state not in {"SUCCEEDED"}:
@@ -261,6 +269,14 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
         verdict = "PASS_IN_SCOPE"
         reason = "关键检查、自动检查与人工验收均通过（范围见未验证项）"
 
+    if verdict in {"PASS_IN_SCOPE", "CONDITIONAL"} and not signoff_valid:
+        verdict = "INCOMPLETE"
+        reason = "当前证据代次尚未完成有效签验或复检后待复核"
+        for conclusion in conclusions:
+            if conclusion["stage"] == "人工验收":
+                conclusion["result"] = "INCOMPLETE"
+                conclusion["note"] = conclusion["note"] + "；未有效签验/代次已变更待复核"
+
     limitations = [
         "仅覆盖本次登记制品与目标环境组合，不构成全部客户环境结论",
         "CPU 可见能力与指令探测分别记录；隐藏 flag 不代表指令必然被禁止",
@@ -282,6 +298,14 @@ def build_content(session, run: DeploymentRun) -> dict[str, Any]:
         "acceptance_coverage": coverage,
         "acceptance_signed_at": run.acceptance_signed_at.isoformat() if run.acceptance_signed_at else None,
         "acceptance_signed_by": run.acceptance_signed_by,
+        "check_generation": current_generation,
+        "signoff_state": run.signoff_state or ("SIGNED" if run.acceptance_signed_at else "UNSIGNED"),
+        "evidence_fingerprint": run.evidence_fingerprint or "",
+        "signoff": {
+            "valid": signoff_valid,
+            "signed_at": run.acceptance_signed_at.isoformat() if run.acceptance_signed_at else None,
+            "signed_generation": run.signed_check_generation,
+        },
         "environment": {
             "客户快照": f"{customer_snapshot.anonymous_host_alias} @ {customer_snapshot.collected_at.isoformat()}" if customer_snapshot else "未绑定",
             "复现计划": run.plan_id,

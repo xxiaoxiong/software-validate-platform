@@ -22,6 +22,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -198,6 +199,8 @@ class Artifact(Base, TimestampMixin):
     state: Mapped[str] = mapped_column(String(24), default="UPLOADED")
     analysis: Mapped[dict] = mapped_column(JSONB, default=dict)
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    finalize_job_id: Mapped[int | None] = mapped_column(BigInteger)
+    finalize_error: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
 
 
 class UploadSession(Base, TimestampMixin):
@@ -218,6 +221,12 @@ class UploadSession(Base, TimestampMixin):
     guest_target: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     guest_receipt: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    # FINALIZING 异步 finalize 状态与进度阶段
+    finalize_job_id: Mapped[int | None] = mapped_column(BigInteger)
+    sha256_actual: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    phases: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    finalize_error: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    finalization_generation: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
 
 class DeploymentRecipe(Base, TimestampMixin):
@@ -466,6 +475,7 @@ class Job(Base, TimestampMixin):
     result: Mapped[dict] = mapped_column(JSONB, default=dict)
     error: Mapped[dict] = mapped_column(JSONB, default=dict)
     event_seq: Mapped[int] = mapped_column(Integer, default=0)
+    context: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
@@ -495,20 +505,44 @@ class JobEvent(Base):
     type: Mapped[str] = mapped_column(String(32), default="progress")
     message: Mapped[str] = mapped_column(Text, default="")
     payload: Mapped[dict] = mapped_column(JSONB, default=dict)
+    event_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    severity: Mapped[str] = mapped_column(String(16), default="INFO", nullable=False)
+    outcome: Mapped[str] = mapped_column(String(24), default="UNKNOWN", nullable=False)
+    error_code: Mapped[str] = mapped_column(String(96), default="", nullable=False)
+    occurred_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class LogFile(Base):
     __tablename__ = "log_files"
+    __table_args__ = (
+        Index("ix_log_file_project_created", "project_id", "created_at", "id"),
+        Index("ix_log_file_attempt", "project_id", "attempt_id"),
+        Index("ix_log_file_path", "path"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
-    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
-    sandbox_id: Mapped[int | None] = mapped_column(ForeignKey("sandboxes.id", ondelete="CASCADE"))
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
+    # 日志归档生命周期独立于 Job/Sandbox/Project 行删除：外键置空而非级联删索引
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"))
+    sandbox_id: Mapped[int | None] = mapped_column(ForeignKey("sandboxes.id", ondelete="SET NULL"))
+    task_id: Mapped[int | None] = mapped_column(Integer)
+    attempt_id: Mapped[int | None] = mapped_column(Integer)
+    deployment_run_id: Mapped[int | None] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(32), default="deployment", nullable=False)
+    source: Mapped[str] = mapped_column(String(32), default="backend", nullable=False)
+    segment_seq: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    byte_end: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     name: Mapped[str] = mapped_column(String(256), default="")
     path: Mapped[str] = mapped_column(String(512), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     sha256: Mapped[str] = mapped_column(String(64), default="")
+    started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    redaction_version: Mapped[str] = mapped_column(String(16), default="1", nullable=False)
+    retention_class: Mapped[str] = mapped_column(String(24), default="evidence", nullable=False)
+    protected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), default="AVAILABLE", nullable=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -529,6 +563,7 @@ class DeliveryBundle(Base, TimestampMixin):
     """版本化交付集合：多个真实交付文件 + 角色/相对路径，发布后冻结 manifest 摘要。"""
 
     __tablename__ = "delivery_bundles"
+    __table_args__ = (Index("ix_delivery_bundle_project_version", "project_id", "product_version_id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
@@ -572,6 +607,11 @@ class DeploymentRun(Base, TimestampMixin):
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    check_generation: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    signed_check_generation: Mapped[int | None] = mapped_column(Integer)
+    signoff_state: Mapped[str] = mapped_column(String(24), default="UNSIGNED", nullable=False)
+    entry_config_revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    evidence_fingerprint: Mapped[str] = mapped_column(String(64), default="", nullable=False)
 
     steps: Mapped[list["DeploymentStep"]] = relationship(
         back_populates="run", cascade="all, delete-orphan", lazy="selectin", order_by="DeploymentStep.seq"
@@ -610,9 +650,14 @@ class ValidationAttempt(Base, TimestampMixin):
     compatibility_run_id: Mapped[int | None] = mapped_column(ForeignKey("compatibility_runs.id"), unique=True)
     plan_id: Mapped[int | None] = mapped_column(ForeignKey("reproduction_plans.id"), unique=True)
     sandbox_id: Mapped[int | None] = mapped_column(ForeignKey("sandboxes.id"), unique=True)
-    sandbox_job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    sandbox_job_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("jobs.id"))
     deployment_run_id: Mapped[int | None] = mapped_column(ForeignKey("deployment_runs.id"), unique=True)
-    deployment_job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    deployment_job_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("jobs.id"))
+    state_revision: Mapped[int] = mapped_column(BigInteger, default=1, nullable=False)
+    run_generation: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    aggregate_state: Mapped[str] = mapped_column(String(32), default="PENDING", nullable=False)
+    current_stage: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    last_transition_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DeploymentStep(Base):
@@ -643,6 +688,7 @@ class CheckRun(Base, TimestampMixin):
         ForeignKey("deployment_runs.id", ondelete="CASCADE"), nullable=False
     )
     kind: Mapped[str] = mapped_column(String(16), default="auto")  # auto / manual
+    generation: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     state: Mapped[str] = mapped_column(String(16), default="RUNNING")
     summary: Mapped[dict] = mapped_column(JSONB, default=dict)
     started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
@@ -705,6 +751,7 @@ class KnowledgeNote(Base, TimestampMixin):
     """常见问题与修复方案（P6-12）：结构化标签 + 检索 + 报告/部署运行关联。"""
 
     __tablename__ = "knowledge_notes"
+    __table_args__ = (Index("ix_knowledge_notes_project", "project_id"), Index("ix_knowledge_notes_report", "report_id"))
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
@@ -735,8 +782,9 @@ class PreviewSession(Base, TimestampMixin):
     # path: /p/<token>/ 轻量诊断预览；origin: 独立站点域 Host 路由应用访问
     access_mode: Mapped[str] = mapped_column(String(16), default="path", nullable=False)
     endpoint_id: Mapped[int | None] = mapped_column(ForeignKey("application_endpoints.id", ondelete="SET NULL"))
-    # origin 模式下的完整 Host（<label>.<app_access_domain>[:port]），用于 Host 路由授权
+    # origin 模式下的完整 Host（<origin_key>.<app_access_domain>[:port]），用于 Host 路由匹配
     app_host: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    origin_key: Mapped[str] = mapped_column(String(32), default="", nullable=False)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
@@ -756,6 +804,7 @@ class StageOperation(Base, TimestampMixin):
     stage: Mapped[str] = mapped_column(String(32), nullable=False)
     # PENDING / RUNNING / SUCCEEDED / FAILED / BLOCKED / WAITING_MANUAL / SKIPPED
     state: Mapped[str] = mapped_column(String(24), default="PENDING", nullable=False)
+    revision: Mapped[int] = mapped_column(BigInteger, default=1, nullable=False)
     job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
     progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     counters: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
@@ -784,11 +833,20 @@ class ApplicationEndpoint(Base, TimestampMixin):
     path: Mapped[str] = mapped_column(String(256), default="/", nullable=False)
     # declared（用户声明）/ compose（Compose 端口解析）/ discovered（Guest 监听发现）
     source: Mapped[str] = mapped_column(String(16), default="declared", nullable=False)
-    # UNKNOWN / REACHABLE / UNREACHABLE / LISTEN_LOCAL_ONLY / NOT_LISTENING / GATEWAY_ERROR / SANDBOX_NOT_RUNNING
-    probe_status: Mapped[str] = mapped_column(String(24), default="UNKNOWN", nullable=False)
+    # UNKNOWN / REACHABLE / UNREACHABLE / HTTP_UNHEALTHY / AUTH_OR_REDIRECT / LISTEN_LOCAL_ONLY / NOT_LISTENING / GATEWAY_ERROR / SANDBOX_NOT_RUNNING
+    probe_status: Mapped[str] = mapped_column(String(32), default="UNKNOWN", nullable=False)
     probe_detail: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
     # pending（未授权暴露）/ active / revoked
     access_state: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    # 稳定非秘密 origin 路由键（绝不含 bearer token）
+    origin_key: Mapped[str | None] = mapped_column(String(32), unique=True)
+    entry_kind: Mapped[str] = mapped_column(String(16), default="web", nullable=False)
+    required: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    expect_status: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    health_path: Mapped[str] = mapped_column(String(256), default="", nullable=False)
+    tls_server_name: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    last_probe_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    entry_revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
 
 
@@ -845,7 +903,14 @@ class TerminalSession(Base, TimestampMixin):
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
-    __table_args__ = (Index("ix_audit_project_time", "project_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_audit_project_time", "project_id", "created_at"),
+        Index("ix_audit_project_task_time", "project_id", "task_id", "created_at"),
+        Index("ix_audit_project_attempt_time", "project_id", "attempt_id", "created_at"),
+        Index("ix_audit_scope_created", "scope", "created_at"),
+        Index("ix_audit_trace", "trace_id", postgresql_where=text("trace_id <> ''")),
+        Index("ix_audit_error_code", "error_code", postgresql_where=text("error_code <> ''")),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
@@ -857,6 +922,235 @@ class AuditLog(Base):
     detail: Mapped[dict] = mapped_column(JSONB, default=dict)
     ip: Mapped[str] = mapped_column(String(64), default="")
     request_id: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    event_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    schema_version: Mapped[str] = mapped_column(String(16), default="1.0", nullable=False)
+    scope: Mapped[str] = mapped_column(String(24), default="project", nullable=False)
+    project_scope_key: Mapped[str] = mapped_column(String(96), default="", nullable=False)
+    source: Mapped[str] = mapped_column(String(32), default="api", nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), default="INFO", nullable=False)
+    outcome: Mapped[str] = mapped_column(String(24), default="SUCCEEDED", nullable=False)
+    error_code: Mapped[str] = mapped_column(String(96), default="", nullable=False)
+    trace_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    task_id: Mapped[int | None] = mapped_column(Integer)
+    attempt_id: Mapped[int | None] = mapped_column(Integer)
+    job_id: Mapped[int | None] = mapped_column(BigInteger)
+    stage: Mapped[str] = mapped_column(String(48), default="", nullable=False)
+    actor_type: Mapped[str] = mapped_column(String(16), default="user", nullable=False)
+    initiator_user_id: Mapped[int | None] = mapped_column(Integer)
+    user_agent: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    attributes: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    redaction_version: Mapped[str] = mapped_column(String(16), default="1", nullable=False)
+    integrity_status: Mapped[str] = mapped_column(String(24), default="VERIFIED", nullable=False)
+    prev_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    row_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+
+
+class TaskActionRecord(Base):
+    """任务动作幂等记录：与任务行锁配合保证同键重放、异键并发仅一个活动操作。"""
+
+    __tablename__ = "task_action_records"
+    __table_args__ = (
+        UniqueConstraint("task_id", "action", "request_key", name="uq_task_action_request"),
+        Index("ix_task_action_task_created", "task_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    task_id: Mapped[int] = mapped_column(ForeignKey("validation_tasks.id", ondelete="CASCADE"), nullable=False)
+    attempt_id: Mapped[int | None] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    request_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    run_generation: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    job_id: Mapped[int | None] = mapped_column(BigInteger)
+    response: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class DiagnosticEvent(Base):
+    """统一诊断读模型投影（可重建）：category=audit/timeline/runtime，事实仍在源表。"""
+
+    __tablename__ = "diagnostic_events"
+    __table_args__ = (
+        Index("ix_diag_proj_time_ev", "project_id", "occurred_at", "event_id"),
+        Index("ix_diag_proj_cat_time", "project_id", "category", "occurred_at", "event_id"),
+        Index("ix_diag_proj_task_time", "project_id", "task_id", "occurred_at", "event_id"),
+        Index("ix_diag_proj_attempt_time", "project_id", "attempt_id", "occurred_at", "event_id"),
+        Index("ix_diag_scope_time", "scope", "occurred_at", "event_id"),
+        Index("ix_diag_trace_time", "trace_id", "occurred_at", postgresql_where=text("trace_id <> ''")),
+        Index("ix_diag_error_time", "project_id", "error_code", "occurred_at", postgresql_where=text("error_code <> ''")),
+        Index("ix_diag_job_time", "job_id", "occurred_at", postgresql_where=text("job_id IS NOT NULL")),
+        Index("ix_diag_request_id", "request_id", postgresql_where=text("request_id <> ''")),
+        Index("ix_diag_operation_id", "operation_id", postgresql_where=text("operation_id <> ''")),
+        Index("ix_diag_observed_id", "observed_at", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(16), default="1.0", nullable=False)
+    category: Mapped[str] = mapped_column(String(16), nullable=False)
+    origin: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    source: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    source_seq: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    occurred_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    observed_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    project_id: Mapped[int | None] = mapped_column(Integer)
+    project_scope_key: Mapped[str] = mapped_column(String(96), default="", nullable=False)
+    scope: Mapped[str] = mapped_column(String(24), default="project", nullable=False)
+    actor_type: Mapped[str] = mapped_column(String(16), default="service", nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    initiator_user_id: Mapped[int | None] = mapped_column(Integer)
+    username: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    task_id: Mapped[int | None] = mapped_column(Integer)
+    attempt_id: Mapped[int | None] = mapped_column(Integer)
+    job_id: Mapped[int | None] = mapped_column(BigInteger)
+    job_attempt_no: Mapped[int | None] = mapped_column(Integer)
+    sandbox_id: Mapped[int | None] = mapped_column(Integer)
+    deployment_run_id: Mapped[int | None] = mapped_column(Integer)
+    check_run_id: Mapped[int | None] = mapped_column(Integer)
+    endpoint_id: Mapped[int | None] = mapped_column(Integer)
+    node_id: Mapped[int | None] = mapped_column(Integer)
+    trace_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    request_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    span_id: Mapped[str] = mapped_column(String(16), default="", nullable=False)
+    operation_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    stage: Mapped[str] = mapped_column(String(48), default="", nullable=False)
+    event_type: Mapped[str] = mapped_column(String(96), nullable=False)
+    action: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), default="INFO", nullable=False)
+    outcome: Mapped[str] = mapped_column(String(24), default="UNKNOWN", nullable=False)
+    error_code: Mapped[str] = mapped_column(String(96), default="", nullable=False)
+    message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    duration_ms: Mapped[int | None] = mapped_column(BigInteger)
+    object_type: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    object_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    attributes: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    evidence_refs: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    redaction_version: Mapped[str] = mapped_column(String(16), default="1", nullable=False)
+    integrity_status: Mapped[str] = mapped_column(String(24), default="VERIFIED", nullable=False)
+    audit_id: Mapped[int | None] = mapped_column(BigInteger)
+    job_event_id: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class DiagnosticExport(Base):
+    __tablename__ = "diagnostic_exports"
+    __table_args__ = (
+        Index("ix_export_project_created", "project_id", "created_at", "id"),
+        Index("ix_export_state_created", "state", "created_at"),
+        Index("ix_export_expires", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id: Mapped[int | None] = mapped_column(Integer)
+    project_scope_key: Mapped[str] = mapped_column(String(96), default="", nullable=False)
+    scope: Mapped[str] = mapped_column(String(16), default="project", nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    task_id: Mapped[int | None] = mapped_column(Integer)
+    attempt_ids: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
+    from_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    to_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    requested_from: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    requested_to: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    categories: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    formats: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    detail: Mapped[str] = mapped_column(String(16), default="standard", nullable=False)
+    filters: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    high_watermark: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    state: Mapped[str] = mapped_column(String(24), default="QUEUED", nullable=False)
+    progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    estimated_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    file_path: Mapped[str] = mapped_column(String(512), default="", nullable=False)
+    file_name: Mapped[str] = mapped_column(String(256), default="", nullable=False)
+    file_size: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    file_sha256: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    manifest: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    coverage: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    error: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), unique=True)
+    job_id: Mapped[int | None] = mapped_column(BigInteger)
+    requested_by: Mapped[int | None] = mapped_column(Integer)
+    requester_name: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AcceptanceSignoff(Base):
+    """不可变签验代次记录：重检/入口变更只追加 invalidated_at，不删除或覆盖历史。"""
+
+    __tablename__ = "acceptance_signoffs"
+    __table_args__ = (
+        UniqueConstraint("deployment_run_id", "generation", name="uq_signoff_run_generation"),
+        Index("ix_signoff_project_time", "project_id", "signed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    deployment_run_id: Mapped[int] = mapped_column(ForeignKey("deployment_runs.id", ondelete="CASCADE"), nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    check_run_id: Mapped[int | None] = mapped_column(Integer)
+    entry_config_revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    binding_fingerprint: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    verdict: Mapped[str] = mapped_column(String(16), default="", nullable=False)
+    signed_by: Mapped[int | None] = mapped_column(Integer)
+    signed_by_name: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    signed_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    invalidated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    invalidation_reason: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+
+
+class AccessTicket(Base):
+    """一次性 bootstrap 票据与显式时间限制分享票据（只存 hash）。"""
+
+    __tablename__ = "access_tickets"
+    __table_args__ = (
+        Index("ix_access_ticket_endpoint_kind", "endpoint_id", "kind"),
+        Index("ix_access_ticket_expires", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    endpoint_id: Mapped[int] = mapped_column(ForeignKey("application_endpoints.id", ondelete="CASCADE"), nullable=False)
+    sandbox_id: Mapped[int] = mapped_column(ForeignKey("sandboxes.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16), default="bootstrap", nullable=False)
+    label: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+    created_by: Mapped[int | None] = mapped_column(Integer)
+    max_uses: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    used_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AccessSession(Base):
+    """独立源短期 HttpOnly 会话（Cookie 为 <id>.<secret>，库中只存 hash）。"""
+
+    __tablename__ = "access_sessions"
+    __table_args__ = (
+        Index("ix_access_session_endpoint_user", "endpoint_id", "user_id"),
+        Index("ix_access_session_user", "user_id"),
+        Index("ix_access_session_expires", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    endpoint_id: Mapped[int] = mapped_column(ForeignKey("application_endpoints.id", ondelete="CASCADE"), nullable=False)
+    sandbox_id: Mapped[int] = mapped_column(ForeignKey("sandboxes.id", ondelete="CASCADE"), nullable=False)
+    preview_id: Mapped[str] = mapped_column(ForeignKey("preview_sessions.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    ticket_id: Mapped[str | None] = mapped_column(ForeignKey("access_tickets.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(16), default="user", nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    created_ip: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -883,4 +1177,9 @@ class WorkerHeartbeat(Base):
     current_stage: Mapped[str] = mapped_column(String(64), default="")
     pid: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+from app.audit_immutable import install_audit_model_guards  # noqa: E402
+
+install_audit_model_guards(AuditLog, Base)
 

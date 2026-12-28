@@ -11,6 +11,8 @@ import json
 import tarfile
 from pathlib import Path
 
+from tests.upload_finalize_helper import complete_and_finalize
+
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_X86 = ROOT / "testdata" / "environment" / "customer-a-ubuntu2204.json"
 
@@ -51,12 +53,10 @@ def _setup_artifact(client, auth, project_id) -> dict:
         headers={**auth, "Content-Type": "application/octet-stream"},
     )
     assert resp.status_code == 200, resp.text
-    artifact = client.post(
-        f"/api/v1/projects/{project_id}/artifacts/upload-sessions/{session['id']}/complete",
-        json={"kind": "docker-archive", "product_version_id": version["id"], "deployment_mode": "docker"},
-        headers=auth,
+    artifact = complete_and_finalize(
+        client, auth, project_id, session["id"],
+        {"kind": "docker-archive", "product_version_id": version["id"], "deployment_mode": "docker"},
     )
-    assert artifact.status_code == 201, artifact.text
     contract = client.post(
         f"/api/v1/projects/{project_id}/product-versions/{version['id']}/contracts",
         json={"rules": [{"id": "KB-OS", "fact_key": "os.id", "operator": "eq", "expected": "ubuntu", "severity": "warn"}]},
@@ -64,7 +64,7 @@ def _setup_artifact(client, auth, project_id) -> dict:
     ).json()
     published = client.post(f"/api/v1/projects/{project_id}/contracts/{contract['id']}/publish", headers=auth)
     assert published.status_code == 200, published.text
-    return {"version": version, "artifact": artifact.json(), "contract": published.json()}
+    return {"version": version, "artifact": artifact, "contract": published.json()}
 
 
 def _run(client, auth, project_id, bundle: dict, report_path: Path) -> dict:

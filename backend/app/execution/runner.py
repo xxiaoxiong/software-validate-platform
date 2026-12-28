@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.audit import record_audit
 from app.config import get_settings
 from app.db import SessionLocal
 from app.errors import ApiError
@@ -37,6 +38,10 @@ from app.models import (
     OSImage,
     Sandbox,
     SandboxTemplate,
+    StageOperation,
+    User,
+    ValidationAttempt,
+    ValidationTask,
     utcnow,
 )
 from app.sandbox.service import _collector_binary, _ssh_connector, collect_guest_facts, verify_environment_config
@@ -243,6 +248,14 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
         before = collect_key_facts(connector, collector_path)
         remote_dir = "/opt/vvp-artifacts"
         remote_path = f"{remote_dir}/{safe_filename(artifact.name)}"
+        from app.workbench.planning import check_guest_free_space
+
+        transfer_required = (
+            sum(int(entry.get("size_bytes") or 0) for entry in bundle_files)
+            if bundle_files
+            else int(artifact.size_bytes or 0)
+        )
+        check_guest_free_space(connector, transfer_required, path="/opt/vvp-app" if bundle_files else remote_dir)
         if bundle_files:
             bundle_root = "/opt/vvp-app"
             directories = sorted({posixpath.dirname(f"{bundle_root}/{entry['logical_path']}") or bundle_root for entry in bundle_files})
@@ -416,7 +429,7 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                     checking.exit_code = int(any(check["status"] in {"FAIL", "ERROR", "UNKNOWN"} for check in check_results))
                     checking.stdout = "\n".join(f"{check['name']} · {check['status']}" for check in check_results)
             before_step()
-            check_run = _persist_checks(session, run, check_results, checks_started)
+            check_run = _persist_checks(session, run, check_results, checks_started, generation=run.check_generation or 1)
             after = collect_key_facts(connector, collector_path)
             guard_job(session, job)
             drift = compare_drift(before, after, expected_changes)
@@ -425,10 +438,16 @@ def execute_deployment(run_id: int, job: Job | None = None) -> dict[str, Any]:
                 **(run.result or {}),
                 "facts": execution.facts,
                 "checks_summary": check_run.summary,
+                "last_check_run_id": check_run.id,
+                "check_generation": run.check_generation or 1,
+                "entry_config_revision": run.entry_config_revision or 1,
                 "drift_status": drift["status"],
             }
             run.state = "CHECKS_FAILED" if check_run.summary["failed"] else "SUCCEEDED"
             run.finished_at = utcnow()
+            from app.execution.recheck import compute_evidence_fingerprint
+
+            run.evidence_fingerprint = compute_evidence_fingerprint(session, run, check_run)
             _record_logs(session, run, artifact)
             session.commit()
             connector.close()
@@ -473,7 +492,11 @@ def mark_deployment_failed(run_id: int, error: str) -> None:
 
 
 def rerun_checks(run_id: int, job: Job | None = None) -> dict[str, Any]:
-    """对已完成部署重新执行自动检查（不重新部署）。"""
+    """对已完成部署重新执行自动检查（不重新部署），按目标代次同步 StageOperation。"""
+    from app.execution.recheck import compute_evidence_fingerprint, sync_check_stage_for_run
+
+    payload_dict = dict(job.payload or {}) if job is not None else {}
+    actor_id = job.created_by if job is not None else None
     with SessionLocal() as session:
         guard_job(session, job)
         run = session.get(DeploymentRun, run_id)
@@ -485,8 +508,35 @@ def rerun_checks(run_id: int, job: Job | None = None) -> dict[str, Any]:
             raise ApiError("INVALID_RUN", "部署运行关联对象缺失", status_code=409)
         if sandbox.state != "RUNNING":
             raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，无法检查", status_code=409)
-        checks = list((recipe.spec or {}).get("checks", []))
+        recipe_spec = dict(recipe.spec or {})
+        target_generation = int(payload_dict.get("generation") or run.check_generation or 1)
+        if actor_id is None:
+            actor_id = run.created_by
+        attempts = list(session.scalars(
+            select(ValidationAttempt)
+            .join(ValidationTask, ValidationTask.id == ValidationAttempt.task_id)
+            .where(ValidationAttempt.deployment_run_id == run.id, ValidationTask.project_id == run.project_id)
+        ).all())
+        for attempt in attempts:
+            row = session.scalar(select(StageOperation).where(
+                StageOperation.attempt_id == attempt.id, StageOperation.stage == "checks"
+            ))
+            if row is not None and row.state != "RUNNING":
+                row.state = "RUNNING"
+                row.finished_at = None
+                row.started_at = utcnow()
+                row.error = {}
+                row.recovery_hint = "正在执行新代次自动检查复检"
+                row.counters = {**(row.counters or {}), "generation": target_generation, "recheck": True}
+                if job is not None:
+                    row.job_id = job.id
+                row.revision = (row.revision or 1) + 1
+                attempt.state_revision = (attempt.state_revision or 1) + 1
+                attempt.last_transition_at = utcnow()
+        checks = list(recipe_spec.get("checks", []))
         connector = _ssh_connector(session, sandbox)
+        session.commit()
+
     def checkpoint() -> None:
         if job is not None:
             with SessionLocal() as session:
@@ -496,9 +546,9 @@ def rerun_checks(run_id: int, job: Job | None = None) -> dict[str, Any]:
     try:
         connector.wait_ready(timeout=60)
         results = run_checks(
-            connector, checks, observe_seconds=int((recipe.spec or {}).get("observe_seconds", 5)),
-            ready_timeout_seconds=int((recipe.spec or {}).get("ready_timeout_seconds", 0)),
-            check_interval_seconds=float((recipe.spec or {}).get("check_interval_seconds", 2)),
+            connector, checks, observe_seconds=int(recipe_spec.get("observe_seconds", 5)),
+            ready_timeout_seconds=int(recipe_spec.get("ready_timeout_seconds", 0)),
+            check_interval_seconds=float(recipe_spec.get("check_interval_seconds", 2)),
             checkpoint=checkpoint)
     finally:
         connector.close()
@@ -506,12 +556,42 @@ def rerun_checks(run_id: int, job: Job | None = None) -> dict[str, Any]:
         run = session.get(DeploymentRun, run_id, with_for_update=True)
         assert run is not None
         guard_job(session, job)
-        check_run = _persist_checks(session, run, results, checks_started)
-        run.result = {**(run.result or {}), "checks_summary": check_run.summary}
+        check_run = _persist_checks(session, run, results, checks_started, generation=target_generation)
+        if target_generation != (run.check_generation or 1):
+            existing_result = dict(run.result or {})
+            superseded = list(existing_result.get("superseded_check_runs") or [])
+            if check_run.id not in superseded:
+                superseded.append(check_run.id)
+            run.result = {
+                **existing_result,
+                "superseded_check_runs": superseded,
+                "superseded_check_run_ids": list(superseded),
+            }
+            session.commit()
+            return {"check_run_id": check_run.id, "summary": check_run.summary, "superseded": True, "generation": target_generation}
+        run.result = {
+            **(run.result or {}),
+            "checks_summary": check_run.summary,
+            "last_check_run_id": check_run.id,
+            "check_generation": target_generation,
+            "entry_config_revision": run.entry_config_revision or 1,
+        }
         if run.state in {"SUCCEEDED", "CHECKS_FAILED"}:
             run.state = "CHECKS_FAILED" if check_run.summary["failed"] else "SUCCEEDED"
+        run.evidence_fingerprint = compute_evidence_fingerprint(session, run, check_run)
+        actor_user = session.get(User, actor_id) if actor_id else None
+        sync_check_stage_for_run(session, run, check_run, target_generation, actor=actor_user)
+        record_audit(
+            session,
+            action="checks.rerun",
+            user=actor_user,
+            project_id=run.project_id,
+            object_type="deployment_run",
+            object_id=run.id,
+            detail={"generation": target_generation, "check_run_id": check_run.id, "summary": check_run.summary},
+        )
         session.commit()
-        return {"check_run_id": check_run.id, "summary": check_run.summary}
+        return {"check_run_id": check_run.id, "summary": check_run.summary, "generation": target_generation}
 
 
 def _bounded_step_name(name: str, limit: int = 128) -> str:
@@ -563,11 +643,15 @@ def _failed_step_name(session: Session, run_id: int) -> str:
     return row[0] if row else ""
 
 
-def _persist_checks(session: Session, run: DeploymentRun, checks: list[dict], started_at: dt.datetime) -> CheckRun:
+def _persist_checks(
+    session: Session, run: DeploymentRun, checks: list[dict], started_at: dt.datetime, *, generation: int | None = None
+) -> CheckRun:
+    gen = int(generation if generation is not None else (getattr(run, "check_generation", 1) or 1))
     check_run = CheckRun(
         project_id=run.project_id,
         deployment_run_id=run.id,
         kind="auto",
+        generation=gen,
         state="SUCCEEDED",
         started_at=started_at,
     )
@@ -603,21 +687,60 @@ def _persist_checks(session: Session, run: DeploymentRun, checks: list[dict], st
 
 
 def _record_logs(session: Session, run: DeploymentRun, artifact: Artifact) -> None:
+    session.execute(select(DeploymentRun.id).where(DeploymentRun.id == run.id).with_for_update())
+    session.flush()
     steps = session.scalars(select(DeploymentStep).where(DeploymentStep.run_id == run.id)).all()
+    attempt = session.scalar(
+        select(ValidationAttempt)
+        .join(ValidationTask, ValidationTask.id == ValidationAttempt.task_id)
+        .where(ValidationAttempt.deployment_run_id == run.id, ValidationTask.project_id == run.project_id)
+        .order_by(ValidationAttempt.id)
+        .limit(1)
+    )
+    protected = bool(run.signoff_state == "SIGNED" and run.acceptance_signed_at is not None)
+    paths = sorted({s.log_path for s in steps if s.log_path})
+    by_path = {
+        row.path: row
+        for row in (session.scalars(select(LogFile).where(LogFile.path.in_(paths)).order_by(LogFile.id)).all() if paths else [])
+    }
     for step in steps:
         if not step.log_path:
             continue
         path = storage.object_path(step.log_path)
-        size = path.stat().st_size if path.is_file() else 0
-        session.add(
-            LogFile(
-                project_id=run.project_id,
-                name=f"deploy-{run.id}-step{step.seq}-{step.name}",
-                path=step.log_path,
-                size_bytes=size,
-                sha256=(step.detail or {}).get("log_sha256", ""),
-            )
+        exists = path.is_file()
+        size = path.stat().st_size if exists else 0
+        existing = by_path.get(step.log_path)
+        values = {
+            "project_id": run.project_id,
+            "job_id": run.job_id,
+            "sandbox_id": run.sandbox_id,
+            "task_id": attempt.task_id if attempt else None,
+            "attempt_id": attempt.id if attempt else None,
+            "deployment_run_id": run.id,
+            "kind": "deployment",
+            "source": "guest",
+            "size_bytes": size,
+            "byte_end": size,
+            "sha256": (step.detail or {}).get("log_sha256", "") if exists else "",
+            "started_at": step.started_at,
+            "ended_at": step.finished_at,
+            "retention_class": "evidence",
+            "state": "AVAILABLE" if exists else "MISSING",
+        }
+        if existing is not None:
+            for key, value in values.items():
+                setattr(existing, key, value)
+            existing.protected = bool(existing.protected or protected)
+            continue
+        row = LogFile(
+            **values,
+            name=f"deploy-{run.id}-step{step.seq}-{step.name}",
+            path=step.log_path,
+            protected=protected,
         )
+        session.add(row)
+        by_path[step.log_path] = row
+    session.flush()
 
 
 def _update_artifact_path(spec: dict, remote_path: str) -> None:

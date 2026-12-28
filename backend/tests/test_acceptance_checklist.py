@@ -2,7 +2,7 @@
 from sqlalchemy import func, select
 
 from app.db import SessionLocal
-from app.models import AcceptanceRecord, Artifact, DeploymentRun, Sandbox
+from app.models import AcceptanceRecord, Artifact, CheckItem, CheckRun, DeploymentRun, Sandbox, utcnow
 from app.reports.render import build_content
 
 
@@ -49,6 +49,13 @@ def test_checklist_is_immutable_and_unsigned_or_diagnostic_runs_do_not_pass(clie
         scoped = append_run(first.json()["id"])
         legacy = append_run(None)
         diagnostic = append_run(first.json()["id"], diagnostic=True)
+        session.flush()
+        session.add(CheckRun(
+            project_id=project_id, deployment_run_id=scoped, kind="auto", generation=1, state="SUCCEEDED",
+            summary={"passed": 1, "failed": 0, "skipped": 0, "unknown": 0, "total": 1},
+            started_at=utcnow(), finished_at=utcnow(),
+            items=[CheckItem(name="business", status="PASS", expected="ok", actual="ok")],
+        ))
         session.commit()
 
     def submit(run, data):

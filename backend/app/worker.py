@@ -18,8 +18,68 @@ from app.jobs.queue import (
     recover_expired_leases,
     start_running,
 )
-from app.models import DeploymentRun, Job, WorkerHeartbeat, utcnow
-from app.observability import bind_job, clear_job, setup_logging
+from sqlalchemy import select
+
+from app.models import DeploymentRun, Job, User, ValidationAttempt, ValidationTask, WorkerHeartbeat, utcnow
+from app.observability import bind_context, bind_job, clear_context, reset_tokens, set_actor, setup_logging
+from app.redaction import redact_text
+
+
+def _restore_job_context(session, job: Job) -> list:
+    """从持久化 job.context 恢复上下文并交叉验证项目归属；失败不跨项目串链。"""
+    ctx = dict(job.context or {})
+    trace_id = str(ctx.get("trace_id") or "")
+    root_trace = str(ctx.get("root_trace_id") or trace_id)
+    fields = {
+        "trace_id": trace_id,
+        "root_trace_id": root_trace,
+        "request_id": str(ctx.get("request_id") or ""),
+        "operation_id": str(ctx.get("operation_id") or f"job-{job.id}-{job.fencing_token}"),
+        "initiator_user_id": ctx.get("initiator_user_id") or job.created_by,
+        "source": "worker",
+        "job_id": job.id,
+        "job_attempt_no": job.attempts,
+        "stage": job.stage or "",
+    }
+    actor_uid = fields["initiator_user_id"]
+    fields["user_id"] = actor_uid
+    fields["username"] = "system"
+    fields["actor_type"] = "service"
+    if job.created_by:
+        initiator = session.get(User, job.created_by)
+        if initiator is not None:
+            fields["username"] = initiator.username
+            fields["actor_type"] = "service"
+    attempt_id = ctx.get("attempt_id")
+    task_id = ctx.get("task_id")
+    if isinstance(attempt_id, int):
+        verified = session.execute(
+            select(ValidationAttempt.id, ValidationAttempt.task_id)
+            .join(ValidationTask, ValidationTask.id == ValidationAttempt.task_id)
+            .where(ValidationAttempt.id == attempt_id, ValidationTask.project_id == job.project_id)
+        ).first()
+        if verified:
+            fields["attempt_id"] = verified[0]
+            fields["task_id"] = verified[1]
+        else:
+            task_id = None
+            attempt_id = None
+            fields["attributes_link"] = "UNLINKED"
+    if fields.get("task_id") and not fields.get("attempt_id") and isinstance(task_id, int):
+        ok = session.scalar(select(ValidationTask.id).where(
+            ValidationTask.id == task_id, ValidationTask.project_id == job.project_id
+        ))
+        if ok:
+            fields["task_id"] = task_id
+    for k in ("sandbox_id",):
+        if isinstance(ctx.get(k), int):
+            fields[k] = ctx[k]
+    if isinstance(ctx.get("sandbox_id"), int):
+        fields["sandbox_id"] = ctx["sandbox_id"]
+    fields["project_id"] = job.project_id
+    tokens = bind_context(**fields)
+    set_actor(actor_uid, fields.get("username") or "system", "service")
+    return tokens
 
 logger = logging.getLogger("app.worker")
 
@@ -77,6 +137,10 @@ def process_job(job: Job) -> None:
     raw_sandbox = payload.get("sandbox_id")
     sandbox_id = int(raw_sandbox) if isinstance(raw_sandbox, (int, str)) and str(raw_sandbox).isdigit() else None
     bind_job(job.id, sandbox_id)
+    ctx_tokens = []
+    with SessionLocal() as ctx_session:
+        ctx_tokens = _restore_job_context(ctx_session, job)
+    bind_context(job_id=job.id, sandbox_id=sandbox_id, job_attempt_no=job.attempts)
     started = time.time()
     outcome = "UNKNOWN"
     hb = Heartbeat(job.id, job.fencing_token, max(5.0, settings.job_heartbeat_seconds / 2))
@@ -132,9 +196,9 @@ def process_job(job: Job) -> None:
             if fresh is None:
                 return
             error = {
-                "error_code": getattr(exc, "error_code", type(exc).__name__),
-                "message": str(exc)[:2000],
-                "trace": traceback.format_exc()[-4000:],
+                "error_code": str(getattr(exc, "error_code", type(exc).__name__))[:96],
+                "message": redact_text(str(exc), max_length=2000),
+                "trace": redact_text(traceback.format_exc(), max_length=4000),
             }
             logger.error(
                 "job.error",
@@ -174,7 +238,9 @@ def process_job(job: Job) -> None:
             },
         )
         touch_worker(job.lease_owner or "unknown", job_id=job.id, stage=outcome)
-        clear_job()
+        clear_context()
+        reset_tokens(ctx_tokens)
+        bind_context(source="worker")
 
 
 def run_reaper_once(worker_id: str) -> list[dict]:
@@ -216,14 +282,53 @@ def deregister_worker(worker_id: str) -> None:
         logger.warning("worker.deregister_failed", exc_info=True, extra={"worker_id": worker_id})
 
 
+def run_diagnostics_maintenance(worker_id: str = "worker") -> None:
+    """周期维护：运行段索引、spool 重放、投影补齐与过期导出/保留清理（失败只记录日志不影响部署主循环）。"""
+    from app.audit import replay_audit_spool
+    from app.diagnostics.runtime_index import index_runtime_segments
+    from app.observability import flush_runtime_index
+
+    try:
+        flush_runtime_index(1000)
+    except Exception:
+        pass
+    try:
+        with SessionLocal() as session:
+            index_runtime_segments(session)
+            session.commit()
+    except Exception:
+        logger.warning("worker.diag_segment_index_failed", exc_info=True, extra={"worker_id": worker_id})
+    try:
+        replay_audit_spool(500)
+    except Exception:
+        logger.warning("worker.audit_spool_replay_failed", exc_info=True, extra={"worker_id": worker_id})
+    try:
+        from app.diagnostics.retention import run_scheduled_retention
+
+        run_scheduled_retention(worker_id=worker_id)
+    except ImportError:
+        pass
+    except Exception:
+        logger.warning("worker.retention_failed", exc_info=True, extra={"worker_id": worker_id})
+    try:
+        from app.workbench.state_contract import reconcile_stuck_attempt_states
+
+        reconcile_stuck_attempt_states()
+    except ImportError:
+        pass
+    except Exception:
+        logger.warning("worker.attempt_state_reconcile_failed", exc_info=True, extra={"worker_id": worker_id})
+
+
 def run_worker(worker_id: str | None = None, *, once: bool = False) -> None:
     settings = get_settings()
-    setup_logging()
+    setup_logging("worker")
     worker_id = worker_id or f"worker-{int(time.time())}"
     last_recover = 0.0
     last_beat = 0.0
     last_reap = 0.0
     last_reconcile = 0.0
+    last_diag_maint = 0.0
     reconcile_interval = settings.node_reconcile_interval_seconds
     logger.info("worker.started", extra={"worker_id": worker_id, "event": "worker_started"})
     try:
@@ -248,6 +353,9 @@ def run_worker(worker_id: str | None = None, *, once: bool = False) -> None:
                     last_reconcile = time.monotonic()
                     with SessionLocal() as session:
                         schedule_node_reconciliation(session, reconcile_interval)
+                if time.monotonic() - last_diag_maint >= 30:
+                    last_diag_maint = time.monotonic()
+                    run_diagnostics_maintenance(worker_id)
                 with SessionLocal() as session:
                     job = claim_next(session, worker_id)
                 if job is None:

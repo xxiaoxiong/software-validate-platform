@@ -145,6 +145,24 @@ def handle_validation_orchestrate(payload: dict, job: Job) -> dict[str, Any]:
     return run(payload, job)
 
 
+def handle_artifact_finalize(payload: dict, job: Job) -> dict[str, Any]:
+    from app.product.finalize import handle_artifact_finalize as run
+
+    return run(payload, job)
+
+
+def handle_diagnostic_export(payload: dict, job: Job) -> dict[str, Any]:
+    from app.diagnostics.export import handle_diagnostic_export as run
+
+    return run(payload, job)
+
+
+def handle_audit_retention(payload: dict, job: Job) -> dict[str, Any]:
+    from app.diagnostics.retention import run_retention_job
+
+    return run_retention_job(payload, job)
+
+
 HANDLERS: dict[str, Callable[[dict, Job], dict[str, Any]]] = {
     "validation.orchestrate": handle_validation_orchestrate,
     "sandbox.create": handle_sandbox_create,
@@ -159,4 +177,7 @@ HANDLERS: dict[str, Callable[[dict, Job], dict[str, Any]]] = {
     "report.generate": handle_report_generate,
     "node.reconcile": handle_node_reconcile,
     "image.validate": handle_image_validation,
+    "artifact.finalize": handle_artifact_finalize,
+    "diagnostic.export": handle_diagnostic_export,
+    "audit.retention": handle_audit_retention,
 }

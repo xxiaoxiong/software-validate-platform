@@ -13,6 +13,13 @@ from app.config import get_settings  # noqa: E402
 from app.db import Base  # noqa: E402
 from app import models  # noqa: F401,E402  确保模型被导入
 
+def include_object(obj, name, type_, reflected, compare_to):  # noqa: ANN001
+    # use_alter=True 循环外键由历史迁移手工管理，Alembic autogenerate 对 deferred FK 有已知误报
+    if type_ == "foreign_key_constraint" and name == "fk_env_snapshot_sandbox":
+        return False
+    return True
+
+
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
@@ -28,6 +35,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -40,7 +48,7 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
+        context.configure(connection=connection, target_metadata=target_metadata, compare_type=True, include_object=include_object)
         with context.begin_transaction():
             context.run_migrations()
 

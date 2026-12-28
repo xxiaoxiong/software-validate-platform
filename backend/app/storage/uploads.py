@@ -9,12 +9,13 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.errors import ApiError
-from app.models import Project, UploadSession, utcnow
+from app.models import Job, Project, UploadSession, utcnow
 from app.storage.local import safe_filename, storage
 
 logger = logging.getLogger(__name__)
 _ACTIVE = ("INIT", "UPLOADING")
 _FINAL = ("ABORTED", "EXPIRED", "COMPLETED")
+_FINALIZE_TERMINAL_FAILURES = ("FAILED", "TIMED_OUT", "CANCELLED", "NEEDS_MANUAL_RECOVERY")
 
 
 @contextmanager
@@ -60,11 +61,41 @@ def find_upload(session: Session, project_id: int, owner_id: int, session_id: st
     return upload
 
 
-def upload_status(upload: UploadSession) -> dict:
-    missing = upload.state in _ACTIVE and not storage.object_path(upload.temp_path).is_file()
-    return {"id": upload.id, "filename": upload.filename, "size_bytes": upload.size_bytes, "chunk_size": upload.chunk_size,
-            "sha256": upload.sha256_declared, "received_chunks": upload.received_chunks or [], "received_bytes": upload.received_bytes,
-            "state": "MISSING" if missing else upload.state, "artifact_id": upload.artifact_id, "guest_receipt": upload.guest_receipt}
+def upload_status(upload: UploadSession, session: Session | None = None) -> dict:
+    missing = upload.state in _ACTIVE and (
+        not upload.temp_path or not storage.object_path(upload.temp_path).is_file()
+    )
+    raw_phases = upload.phases if isinstance(upload.phases, dict) else {}
+    upload_done = upload.state in {"FINALIZING", "COMPLETED"} or (upload.size_bytes == 0 and upload.state == "COMPLETED")
+    percent = 100 if upload_done or (upload.size_bytes and (upload.received_bytes or 0) >= upload.size_bytes) else 0
+    phases: dict[str, dict] = {}
+    for key, default in (
+        ("upload", {"status": "SUCCEEDED" if upload_done else ("RUNNING" if upload.state == "UPLOADING" else "PENDING"), "percent": int(percent or 0)}),
+        ("hash", {"status": "PENDING", "percent": 0}),
+        ("verify", {"status": "PENDING", "percent": 0}),
+        ("analysis", {"status": "PENDING", "percent": 0}),
+    ):
+        patch = raw_phases.get(key)
+        phases[key] = {**default, **patch} if isinstance(patch, dict) else dict(default)
+
+    state = "MISSING" if missing else upload.state
+    error: dict = dict(upload.finalize_error or {})
+    if session is not None and upload.state == "FINALIZING" and upload.finalize_job_id:
+        job = session.get(Job, upload.finalize_job_id)
+        if job is not None and job.status in _FINALIZE_TERMINAL_FAILURES:
+            state = "FAILED"
+            if not error:
+                job_error = job.error if isinstance(job.error, dict) else {}
+                error = {k: v for k, v in job_error.items() if k in {"error_code", "message", "details"}}
+                if not error:
+                    error = {"error_code": "FINALIZE_FAILED", "message": f"后台最终化任务已终止（{job.status}）"}
+    return {
+        "id": upload.id, "filename": upload.filename, "size_bytes": upload.size_bytes, "chunk_size": upload.chunk_size,
+        "sha256": upload.sha256_declared, "received_chunks": upload.received_chunks or [], "received_bytes": upload.received_bytes,
+        "state": state, "artifact_id": upload.artifact_id, "guest_receipt": upload.guest_receipt,
+        "phases": phases, "finalize_job_id": upload.finalize_job_id, "sha256_actual": upload.sha256_actual or None,
+        "generation": upload.finalization_generation or 0, "error": error,
+    }
 
 
 def remove_staging(upload: UploadSession) -> bool:
@@ -91,12 +122,19 @@ def reap_upload_sessions(session: Session) -> int:
         and_(UploadSession.state.in_(_ACTIVE), UploadSession.updated_at <= cutoff),
         and_(UploadSession.state.in_(_FINAL), UploadSession.temp_path != ""),
     )).order_by(UploadSession.updated_at).limit(100).with_for_update(skip_locked=True)).all()
-    if not uploads:
-        return 0
-    for upload in uploads:
-        if upload.state in _ACTIVE:
-            upload.state = "EXPIRED"
-    session.commit()
-    cleaned = sum(remove_staging(upload) for upload in uploads)
-    session.commit()
+    cleaned = 0
+    if uploads:
+        for upload in uploads:
+            if upload.state in _ACTIVE:
+                upload.state = "EXPIRED"
+        session.commit()
+        cleaned = sum(remove_staging(upload) for upload in uploads)
+        session.commit()
+    try:
+        from app.product.finalize import recover_stalled_finalizations
+
+        recover_stalled_finalizations(session)
+    except Exception:
+        logger.warning("Stalled upload finalize recovery failed", exc_info=True)
+        session.rollback()
     return cleaned
