@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vvp.local/schemas/diagnostic-export-manifest-1.0.json",
+  "title": "VVP Diagnostic Export Manifest v1.0",
+  "type": "object",
+  "required": [
+    "schema_version", "export_id", "requested_by", "scope", "mode", "timezone",
+    "created_at", "expires_at", "source_versions", "files", "record_counts",
+    "per_source_coverage", "missing_ranges", "truncated", "redaction_policy_version",
+    "integrity_status", "high_watermark", "consistency_note"
+  ],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "export_id": {"type": "string"},
+    "requested_by": {
+      "type": "object",
+      "required": ["user_id", "display_alias"],
+      "properties": {"user_id": {"type": ["integer", "null"]}, "display_alias": {"type": "string"}}
+    },
+    "scope": {"enum": ["project", "system"]},
+    "project_id": {"type": ["integer", "null"]},
+    "mode": {"enum": ["time", "task"]},
+    "from": {"type": ["string", "null"]},
+    "to": {"type": ["string", "null"]},
+    "requested_from": {"type": ["string", "null"]},
+    "requested_to": {"type": ["string", "null"]},
+    "timezone": {"type": "string"},
+    "task_ids": {"type": "array", "items": {"type": "integer"}},
+    "attempt_ids": {"type": "array", "items": {"type": "integer"}},
+    "categories": {"type": "array", "items": {"type": "string"}},
+    "detail": {"enum": ["compact", "standard", "detailed"]},
+    "filter": {"type": "object"},
+    "cutoffs": {"type": "object"},
+    "high_watermark": {"type": "object"},
+    "created_at": {"type": "string", "format": "date-time"},
+    "expires_at": {"type": "string", "format": "date-time"},
+    "source_versions": {"type": "object"},
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "size_bytes", "sha256"],
+        "properties": {
+          "path": {"type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9._/-]+$"},
+          "size_bytes": {"type": "integer", "minimum": 0},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "record_count": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "record_counts": {"type": "object"},
+    "per_source_coverage": {"type": "object"},
+    "missing_ranges": {"type": "array"},
+    "truncated": {"type": "boolean"},
+    "redaction_policy_version": {"type": "string"},
+    "redaction_failures": {"type": "integer"},
+    "integrity_status": {"enum": ["VERIFIED", "DEGRADED"]},
+    "consistency_note": {"type": "string"}
+  }
+}

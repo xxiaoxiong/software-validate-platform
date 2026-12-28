@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vvp.local/schemas/acceptance-manifest-1.0.json",
+  "title": "VVP Dynamic Acceptance Evidence Manifest",
+  "type": "object",
+  "required": ["schema_version", "suite_id", "git_sha", "dirty", "generated_at", "status", "runner", "environment", "steps", "artifacts", "cleanup"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "suite_id": {"type": "string"},
+    "task_ids": {"type": "array", "items": {"type": "string"}},
+    "scenario_ids": {"type": "array", "items": {"type": "string"}},
+    "git_sha": {"type": "string"},
+    "git_tree": {"type": "string"},
+    "dirty": {"type": "boolean"},
+    "relevant_files_sha256": {"type": "string"},
+    "generated_at": {"type": "string"},
+    "status": {"enum": ["PASS", "FAIL", "BLOCKED", "NOT_RUN", "STALE"]},
+    "runner": {
+      "type": "object",
+      "required": ["type", "command", "user"],
+      "properties": {
+        "type": {"type": "string"},
+        "command": {"type": "array", "items": {"type": "string"}},
+        "user": {"type": "string"},
+        "exit_code": {"type": ["integer", "null"]}
+      }
+    },
+    "environment": {"type": "object"},
+    "fixture_sha256": {"type": "object"},
+    "started_at": {"type": "string"},
+    "finished_at": {"type": "string"},
+    "duration_ms": {"type": "number"},
+    "steps": {"type": "array"},
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "sha256", "size_bytes"],
+        "properties": {"path": {"type": "string"}, "sha256": {"type": "string"}, "size_bytes": {"type": "integer"}}
+      }
+    },
+    "failure_or_block_reason": {"type": ["string", "null"]},
+    "cleanup": {"type": "object"},
+    "baseline_commit": {"type": ["string", "null"]}
+  }
+}

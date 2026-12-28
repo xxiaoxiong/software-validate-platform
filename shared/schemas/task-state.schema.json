@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vvp.local/schemas/task-state-1.0.json",
+  "title": "VVP Aggregated Verification Task State",
+  "type": "object",
+  "required": ["schema_version", "state_contract_version", "task_id", "state_revision", "phase", "aggregate_state", "business_outcome", "primary_action", "allowed_actions", "server_time", "stale"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "state_contract_version": {"const": 1},
+    "task_id": {"type": "integer"},
+    "attempt_id": {"type": ["integer", "null"]},
+    "state_revision": {"type": "integer", "minimum": 0},
+    "phase": {"type": "string"},
+    "aggregate_state": {"type": "string"},
+    "business_outcome": {"type": "string"},
+    "state_label": {"type": "string"},
+    "primary_action": {
+      "type": "object",
+      "required": ["id", "label"],
+      "properties": {"id": {"type": "string"}, "label": {"type": "string"}, "reason": {"type": "string"}}
+    },
+    "allowed_actions": {"type": "array", "items": {"type": "string"}},
+    "server_time": {"type": "string"},
+    "stale": {"type": "boolean"}
+  }
+}
