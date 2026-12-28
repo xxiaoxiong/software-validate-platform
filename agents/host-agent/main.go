@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -46,37 +45,9 @@ func main() {
 	node := newState(cfg)
 	hdlr := &handler{node: node}
 
-	allowed := map[string]bool{}
-	for _, caller := range cfg.AllowedCallers {
-		allowed[caller] = true
-	}
-
 	var server *http.Server
 	instrumented := func(isTCP bool) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			started := time.Now()
-			recorder := &statusRecorder{ResponseWriter: w, status: 200}
-			caller := r.Header.Get("X-VVP-Caller")
-			if caller == "" {
-				caller = "local"
-			}
-			if !allowed[caller] {
-				writeError(recorder, http.StatusForbidden, "CALLER_NOT_ALLOWED", "调用方未登记: "+caller, nil)
-				logRequest(isTCP, caller, r, recorder.status, started, "rejected")
-				return
-			}
-			if isTCP {
-				auth := r.Header.Get("Authorization")
-				token := strings.TrimPrefix(auth, "Bearer ")
-				if !strings.HasPrefix(auth, "Bearer ") || subtle.ConstantTimeCompare([]byte(token), []byte(cfg.Token)) != 1 {
-					writeError(recorder, http.StatusUnauthorized, "UNAUTHORIZED", "Bearer token 无效", nil)
-					logRequest(isTCP, caller, r, recorder.status, started, "unauthorized")
-					return
-				}
-			}
-			hdlr.ServeHTTP(recorder, r)
-			logRequest(isTCP, caller, r, recorder.status, started, "")
-		})
+		return newInstrumentedHandler(isTCP, cfg, hdlr, defaultSummaryRing)
 	}
 
 	server = &http.Server{

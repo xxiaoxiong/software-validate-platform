@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, not_, select
 from starlette.concurrency import run_in_threadpool
 
 from app.access_tickets import consume_read_ticket
@@ -16,10 +16,27 @@ from app.deps import ADMIN_ONLY_JOBS, CurrentUser, DbSession, ensure_job_access,
 from app.db import SessionLocal
 from app.errors import ApiError
 from app.models import DeploymentRun, Job, JobAttempt, JobEvent, ReadTicket, Sandbox, User, utcnow
+from app.redaction import redact_text, redact_value
 
 router = APIRouter(tags=["jobs"])
 
 TERMINAL = {"SUCCEEDED", "FAILED", "TIMED_OUT", "CANCELLED", "NEEDS_MANUAL_RECOVERY"}
+
+
+def _guard_system_export_job(job: Job, user: User) -> None:
+    """系统范围导出借用队列 project_id 仅作技术载体，非平台 admin 不可经业务 Job 接口查看。"""
+    if job.type == "diagnostic.export" and (job.context or {}).get("export_scope") == "system" and user.role != "admin":
+        raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
+
+
+def _event_item(row: JobEvent) -> dict[str, Any]:
+    return {
+        "seq": row.seq,
+        "type": row.type,
+        "message": redact_text(row.message or ""),
+        "payload": redact_value(row.payload or {}),
+        "created_at": row.created_at.isoformat(),
+    }
 
 
 def job_to_dict(job: Job) -> dict[str, Any]:
@@ -35,8 +52,8 @@ def job_to_dict(job: Job) -> dict[str, Any]:
         "max_attempts": job.max_attempts,
         "cancel_requested": job.cancel_requested,
         "timeout_seconds": job.timeout_seconds,
-        "result": job.result or {},
-        "error": job.error or {},
+        "result": redact_value(job.result or {}),
+        "error": redact_value(job.error or {}),
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "started_at": job.started_at.isoformat() if job.started_at else None,
         "finished_at": job.finished_at.isoformat() if job.finished_at else None,
@@ -57,7 +74,10 @@ def list_jobs(
     page_size: int = Query(default=20, ge=1, le=200),
 ) -> dict[str, Any]:
     ensure_project_access(session, user, project_id)
-    filters = [Job.project_id == project_id]
+    filters = [
+        Job.project_id == project_id,
+        not_(and_(Job.type == "diagnostic.export", Job.context.contains({"export_scope": "system"}))),
+    ]
     if user.role != "admin":
         filters.append(Job.type.not_in(ADMIN_ONLY_JOBS))
     if status:
@@ -78,6 +98,7 @@ def get_project_job(project_id: int, job_id: int, user: CurrentUser, session: Db
     if job is None or job.project_id != project_id:
         raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
     ensure_job_access(session, user, job)
+    _guard_system_export_job(job, user)
     return job_to_dict(job)
 
 
@@ -87,6 +108,7 @@ def get_job(job_id: int, user: CurrentUser, session: DbSession) -> dict[str, Any
     if job is None:
         raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
     ensure_job_access(session, user, job)
+    _guard_system_export_job(job, user)
     return job_to_dict(job)
 
 
@@ -102,6 +124,7 @@ def list_events(
     if job is None:
         raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
     ensure_job_access(session, user, job)
+    _guard_system_export_job(job, user)
     rows = session.scalars(
         select(JobEvent)
         .where(JobEvent.job_id == job_id, JobEvent.seq > last_seq)
@@ -109,16 +132,7 @@ def list_events(
         .limit(limit)
     ).all()
     return {
-        "items": [
-            {
-                "seq": e.seq,
-                "type": e.type,
-                "message": e.message,
-                "payload": e.payload or {},
-                "created_at": e.created_at.isoformat(),
-            }
-            for e in rows
-        ],
+        "items": [_event_item(e) for e in rows],
         "job_status": job.status,
         "last_seq": rows[-1].seq if rows else last_seq,
     }
@@ -133,14 +147,14 @@ def _stream_event_batch(job_id: int, user_id: int, seq: int, ticket_id: str | No
         if job is None:
             raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
         ensure_job_access(session, user, job)
+        _guard_system_export_job(job, user)
         if ticket_id:
             ticket = session.get(ReadTicket, ticket_id)
             if ticket is None or ticket.revoked_at is not None:
                 raise ApiError("READ_TICKET_INVALID", "事件票据已撤销", status_code=401)
         rows = session.scalars(select(JobEvent).where(JobEvent.job_id == job_id, JobEvent.seq > seq)
                                .order_by(JobEvent.seq).limit(200)).all()
-        return job.status, [{"seq": row.seq, "type": row.type, "message": row.message,
-                             "payload": row.payload or {}, "created_at": row.created_at.isoformat()} for row in rows]
+        return job.status, [_event_item(row) for row in rows]
 
 
 @router.get("/jobs/{job_id}/stream")
@@ -155,6 +169,7 @@ async def stream_events(
     if job is None:
         raise ApiError("NOT_FOUND", "任务不存在", status_code=404)
     ensure_job_access(session, user, job)
+    _guard_system_export_job(job, user)
     ticket = consume_read_ticket(request, session, user, "job.stream", job.project_id, job_id)
     user_id = user.id
     session.close()

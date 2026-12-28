@@ -1,12 +1,10 @@
 """系统管理、执行节点、审计、资源、预览授权与兼容性矩阵。"""
 from __future__ import annotations
 
-import re
 import secrets
 from typing import Any
 
-from fastapi import Header
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
@@ -17,7 +15,6 @@ from app.errors import ApiError
 from app.jobs.queue import enqueue
 from app.models import (
     Artifact,
-    AuditLog,
     CompatibilityRun,
     Customer,
     DeploymentRecipe,
@@ -26,7 +23,6 @@ from app.models import (
     EnvironmentSnapshot,
     ExecutionNode,
     Job,
-    PreviewSession,
     Product,
     ProductVersion,
     Project,
@@ -35,7 +31,6 @@ from app.models import (
     ReproductionPlan,
     Reservation,
     Sandbox,
-    User,
     ValidationTask,
     utcnow,
 )
@@ -349,40 +344,23 @@ def audit_logs(
     project_id: int,
     user: CurrentUser,
     session: DbSession,
+    response: Response,
     action: str | None = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
+    task_id: int | None = Query(default=None, gt=0),
+    attempt_id: int | None = Query(default=None, gt=0),
+    outcome: str | None = Query(default=None, max_length=24),
 ) -> dict:
+    # 向后兼容原响应结构；严格只返回本项目记录，不混入 project_id=NULL 的全局/历史记录（F20）
     ensure_project_access(session, user, project_id, "delivery")
-    scope = AuditLog.project_id == project_id
-    if user.role == "admin":
-        scope = scope | AuditLog.project_id.is_(None)
-    stmt = select(AuditLog).where(scope)
-    count_stmt = select(func.count(AuditLog.id)).where(scope)
-    if action:
-        stmt = stmt.where(AuditLog.action == action)
-        count_stmt = count_stmt.where(AuditLog.action == action)
-    total = session.scalar(count_stmt) or 0
-    rows = session.scalars(
-        stmt.order_by(AuditLog.id.desc()).offset((page - 1) * page_size).limit(page_size)
-    ).all()
-    return {
-        "items": [
-            {
-                "id": a.id,
-                "username": a.username,
-                "action": a.action,
-                "object_type": a.object_type,
-                "object_id": a.object_id,
-                "detail": a.detail,
-                "created_at": a.created_at.isoformat(),
-            }
-            for a in rows
-        ],
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-    }
+    response.headers["Cache-Control"] = "private, no-store"
+    from app.diagnostics.query import legacy_audit_logs
+
+    return legacy_audit_logs(
+        session, project_id=project_id, action=action, page=page, page_size=page_size,
+        task_id=task_id, attempt_id=attempt_id, outcome=outcome,
+    )
 
 
 @router.get("/system/settings")
@@ -438,51 +416,23 @@ def trigger_reap(user: CurrentUser, session: DbSession, project_id: int | None =
 
 
 @router.get("/preview/authorize")
-def preview_authorize(session: DbSession, x_preview_token: str = Header(default=""), host: str = Header(default="")) -> Response:
-    """Nginx auth_request 子请求：校验预览令牌并返回上游 relay 地址。
+def preview_authorize(
+    request: Request,
+    session: DbSession,
+    x_preview_token: str = Header(default=""),
+    host: str = Header(default=""),
+) -> Response:
+    """Nginx auth_request 子请求：薄委托到统一授权会话/遗留路径令牌实现。"""
+    from app.workbench.access_session import preview_authorize as _authorize
 
-    - 路径模式（/p/<token>/）：X-Preview-Token 为路径令牌；
-    - 独立站点域模式（<label>.<app_access_domain>）：Host 首标签为令牌，且 Host 必须与签发记录一致。
-    """
-    settings = get_settings()
-    if x_preview_token:
-        preview = session.scalar(select(PreviewSession).where(PreviewSession.token_hash == token_hash(x_preview_token)))
-        if preview is not None and preview.access_mode != "path":
-            preview = None
-    else:
-        host_value = host.strip().lower().rstrip(".")
-        label = host_value.split(":", 1)[0].split(".", 1)[0] if host_value else ""
-        preview = None
-        if label and re.fullmatch(r"[a-f0-9]{16,64}", label):
-            candidate = session.scalar(select(PreviewSession).where(PreviewSession.token_hash == token_hash(label)))
-            if candidate is not None and candidate.access_mode == "origin" and candidate.app_host.lower() == host_value:
-                preview = candidate
-    if preview is None or preview.state != "ACTIVE":
-        raise ApiError("PREVIEW_DENIED", "预览链接无效或已撤销", status_code=403)
-    if preview.expires_at and preview.expires_at < utcnow():
-        raise ApiError("PREVIEW_EXPIRED", "预览链接已过期", status_code=403)
-    sandbox = session.get(Sandbox, preview.sandbox_id)
-    if sandbox is None or sandbox.state != "RUNNING":
-        raise ApiError("SANDBOX_NOT_RUNNING", "沙箱未运行，预览已关闭", status_code=403)
-    # 授权用户必须仍然有效且保有项目访问权限（移除角色/停用账号后旧链接立即拒绝）。
-    if preview.created_by:
-        from app.deps import project_role
-
-        owner = session.get(User, preview.created_by)
-        if owner is None or not owner.is_active or project_role(session, owner, preview.project_id) is None:
-            raise ApiError("PREVIEW_DENIED", "授权用户已失效或已无项目访问权限", status_code=403)
-    preview.last_access_at = utcnow()
-    session.commit()
-    host_address = (sandbox.gateway_config or {}).get("preview_host") or settings.preview_backend_host
-    upstream = f"{host_address}:{preview.relay_port}"
-    return Response(
-        status_code=200,
-        headers={
-            "X-Preview-Upstream": upstream,
-            "X-Preview-Sandbox": str(preview.sandbox_id),
-            "X-Preview-Mode": preview.access_mode or "path",
-        },
+    response = _authorize(
+        session,
+        x_preview_token=x_preview_token,
+        host=host or request.headers.get("host", ""),
+        cookie_header=request.headers.get("cookie", ""),
     )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.get("/projects/{project_id}/compatibility-matrix")

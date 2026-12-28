@@ -6,7 +6,7 @@ from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from app.audit import record_audit
+from app.audit import record_access_denied, record_audit
 from app.deps import (
     CurrentUser,
     DbSession,
@@ -92,14 +92,17 @@ def update_project(project_id: int, payload: dict[str, Any], user: CurrentUser, 
     ensure_project_access(session, user, project_id, "engineer")
     project = session.get(Project, project_id)
     assert project is not None
+    previous = {k: getattr(project, k) for k in ("name", "description", "archived") if k in payload}
     for key in ("name", "description"):
         if key in payload:
             setattr(project, key, str(payload[key]))
     if "archived" in payload:
         if user.role != "admin":
+            session.rollback()
+            record_access_denied(project_id=project_id, user=user, resource="project.archive", detail={"role": project_role(session, user, project_id)})
             raise ApiError("FORBIDDEN", "仅管理员可归档项目", status_code=403)
         project.archived = bool(payload["archived"])
-    record_audit(session, action="project.update", user=user, project_id=project_id, object_type="project", object_id=project_id, detail=payload)
+    record_audit(session, action="project.update", user=user, project_id=project_id, object_type="project", object_id=project_id, detail={**payload, "previous": previous})
     session.commit()
     return ProjectOut.of(project, project_role(session, user, project_id) or "viewer")
 
@@ -165,6 +168,7 @@ def add_member(project_id: int, payload: MemberAdd, user: CurrentUser, session: 
     existing = session.scalar(
         select(ProjectMember).where(ProjectMember.project_id == project_id, ProjectMember.user_id == payload.user_id)
     )
+    prev_role = existing.role if existing is not None else None
     if existing is not None:
         existing.role = payload.role
         member = existing
@@ -178,7 +182,10 @@ def add_member(project_id: int, payload: MemberAdd, user: CurrentUser, session: 
         project_id=project_id,
         object_type="project_member",
         object_id=payload.user_id,
-        detail={"role": payload.role},
+        detail={
+            "role": payload.role, "previous_role": prev_role,
+            "change_type": ("role_change" if prev_role is not None and prev_role != payload.role else ("member_add" if prev_role is None else "member_unchanged")),
+        },
     )
     session.commit()
     return {"id": member.id, "user_id": payload.user_id, "role": payload.role}
@@ -192,7 +199,8 @@ def remove_member(project_id: int, user_id: int, user: CurrentUser, session: DbS
     )
     if member is None:
         raise ApiError("NOT_FOUND", "成员不存在", status_code=404)
+    removed_role = member.role
     session.delete(member)
-    record_audit(session, action="project.member_remove", user=user, project_id=project_id, object_type="project_member", object_id=user_id)
+    record_audit(session, action="project.member_remove", user=user, project_id=project_id, object_type="project_member", object_id=user_id, detail={"previous_role": removed_role, "removed_user_id": user_id})
     session.commit()
     return Response(status_code=204)

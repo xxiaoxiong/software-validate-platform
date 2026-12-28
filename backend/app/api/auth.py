@@ -3,14 +3,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
-from app.audit import record_audit
+from app.audit import record_audit, record_audit_independent
 from app.deps import CurrentUser, DbSession, require_admin
 from app.errors import ApiError
-from app.models import User
+from app.models import AccessSession, User, utcnow
+from app.redaction import redact_text
 from app.security import create_access_token, hash_password, verify_password
 from app.user_directory import match_account
 
@@ -59,19 +60,56 @@ class PasswordChange(BaseModel):
 
 
 @router.post("/auth/login", response_model=LoginResponse)
-def login(payload: LoginRequest, session: DbSession) -> LoginResponse:
+def login(payload: LoginRequest, request: Request, session: DbSession) -> LoginResponse:
     user = session.scalar(select(User).where(User.username == payload.username))
+    ip = request.client.host if request.client else ""
+    safe_username = redact_text(payload.username[:64], max_length=64)
     if user is None or not verify_password(payload.password, user.password_hash):
+        uid = user.id if user is not None else None
+        session.rollback()
+        record_audit_independent(
+            action="auth.login_failed", user=None, username=safe_username,
+            project_id=None, object_type="user", object_id=(str(uid) if uid is not None else ""),
+            detail={"reason": "invalid_credentials", "username": safe_username},
+            ip=ip, outcome="DENIED", severity="WARNING", error_code="INVALID_CREDENTIALS", scope="system",
+        )
         raise ApiError("INVALID_CREDENTIALS", "用户名或密码错误", status_code=401)
     if not user.is_active:
+        uid, uname = user.id, user.username
+        session.rollback()
+        record_audit_independent(
+            action="auth.account_disabled", user=None, username=uname,
+            project_id=None, object_type="user", object_id=str(uid),
+            detail={"username": uname}, ip=ip, outcome="DENIED", severity="WARNING",
+            error_code="ACCOUNT_DISABLED", scope="system",
+        )
         raise ApiError("ACCOUNT_DISABLED", "账号已禁用", status_code=403)
-    from app.models import utcnow
+    from app.models import utcnow as _utcnow
 
-    user.last_login_at = utcnow()
+    user.last_login_at = _utcnow()
     record_audit(session, action="auth.login", user=user)
     session.commit()
     token = create_access_token(user_id=user.id, username=user.username, role=user.role)
     return LoginResponse(access_token=token, user=UserOut.of(user))
+
+
+@router.post("/auth/logout")
+def logout(user: CurrentUser, session: DbSession) -> dict[str, bool]:
+    try:
+        from app.workbench.access_session import revoke_user_sessions
+
+        revoke_user_sessions(session, user.id)
+    except ImportError:
+        pass
+    # 幂等 SQL 兜底：即使 P0-2 模块尚未就绪，也确保当前用户所有未撤销 AccessSession 被注销
+    session.execute(
+        update(AccessSession)
+        .where(AccessSession.user_id == user.id, AccessSession.revoked_at.is_(None))
+        .values(revoked_at=utcnow())
+    )
+    record_audit(session, action="auth.logout", user=user, project_id=None, scope="system")
+    session.commit()
+    return {"ok": True}
 
 
 @router.get("/me", response_model=UserOut)
@@ -85,6 +123,14 @@ def change_password(payload: PasswordChange, user: CurrentUser, session: DbSessi
     if user is None or not user.is_active:
         raise ApiError("UNAUTHORIZED", "账号不存在或已禁用", status_code=401)
     if not verify_password(payload.old_password, user.password_hash):
+        uid, uname = user.id, user.username
+        session.rollback()
+        record_audit_independent(
+            action="auth.password_change_failed", user=None, username=uname,
+            project_id=None, object_type="user", object_id=str(uid),
+            detail={"reason": "old_password_mismatch", "username": uname},
+            outcome="DENIED", severity="WARNING", error_code="INVALID_CREDENTIALS", scope="system",
+        )
         raise ApiError("INVALID_CREDENTIALS", "原密码错误", status_code=400)
     user.password_hash = hash_password(payload.new_password)
     record_audit(session, action="auth.password_change", user=user)
