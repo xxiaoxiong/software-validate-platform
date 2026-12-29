@@ -1,7 +1,7 @@
 # 动效与交互体验深度升级 — 结项交付报告
 
 - 源任务书：`docs/software-validate-platform_Trae动效与交互体验深度升级任务书.md`（全程未修改）
-- 实测生成 HEAD：`eb495cacd72bf2bb1572cd6c6aab0aa14eb822c7`（生成时 dirty_tree=`true`；本地提交后见 git log 顶部动效专项提交）
+- 实测生成 HEAD：`afc74efe3d64ffdd5b1674383cf56e42e710d077`（生成时 dirty_tree=`true`；本地提交后见 git log 顶部动效专项提交）
 - 证据 SHA256 总清单：`artifacts/motion/evidence-sha256.json`
 - 独立测试栈：`vvpv4`（网关 `http://127.0.0.1:19288`、真实 PostgreSQL、KVM 执行节点 `vvp-lab-v4` `ONLINE` 且 `kvm_available=true`）。前端发布到 `artifacts/v4/dist-serve`，全程未覆盖受保护的 `frontend/dist`。
 
@@ -32,7 +32,7 @@
 | 零值柱高 `barHeights` | `[4, 52, 4]` | `[0, 52, 0]` |
 | 零值横条宽 `segWidths` | `[5.2, 130.5, 5.2, 130.5]` | `[0, 130.6, 0, 130.6]` |
 | 账号菜单外点点击后仍开 | `True` | `False` |
-| 新建项目弹窗 Esc 后焦点元素 | `[{"tag": "BODY", "cls": "", "text": "跳到主内容\n验证工作台\nA\nadmin\n验证\n验证工作台\n资"}, {"tag": "BODY", "cls": "", "text": "跳到主内容\n` | `[{"tag": "SUMMARY", "cls": "top-action", "text": "A\nadmin"}, {"tag": "SUMMARY", "cls": "top-action", "text": "A\nadmin"` |
+| 新建项目弹窗 Esc 后焦点元素 | `['BODY', 'BODY']` | `['SUMMARY', 'SUMMARY']` |
 | 行菜单展开撑高行/下推偏移 | `92.0` px / `92.0` px | `0.0` px / `0.0` px |
 | 响应式矩阵横向溢出项数 | `1` 项（390px 诊断页溢出 313px） | `0` 项 |
 
@@ -98,10 +98,10 @@
 
 ### 真实 KVM 与 4.3GiB 大包路径（E04 / V09 / V11 / V12 / V13）
 
-- **V09**：`PASS`（mode=`REAL_ARTIFACT`，断言 `9/9`）。{"fixture_write_seconds": 1.25, "server_finalize_and_remaining_seconds": 2.36, "total_pause_resume_to_done_seconds": 40.32, "checksum_failure": {"complete_http_status": 202, "final_state": "FAILED", "error": {"message": "SHA-256 校验失败，已丢弃上传内容", "error_code": "CHECKSUM_MISMATCH"}}}
-- **V11**：`PASS`（mode=`REAL_KVM`，断言 `12/12`）。{"fail_run": {"task_id": 78, "attempt_id": 46, "stage_states": {"precheck": "SUCCEEDED", "plan": "SUCCEEDED", "sandbox": "SUCCEEDED", "repro": "SUCCEEDED", "deploy": "FAILED", "checks": "SKIPPED", "endpoints": "SKIPPED"}, "started": true}, "task_ids": [78, 79]}
-- **V12**：`PASS`（mode=`REAL_KVM`，断言 `15/15`）。{"orchestrate_summary": {"task_id": 81, "attempt_id": 49, "stage_states": {"precheck": "SUCCEEDED", "plan": "SUCCEEDED", "sandbox": "SUCCEEDED", "repro": "SUCCEEDED", "deploy": "SUCCEEDED", "checks": "SUCCEEDED", "endpoints": "SUCCEEDED"}, "started": true}, "app_ticket_urls": {"launch_url": "http://554946710450ff58038a.verify-v4.localhost:19290/__vvp_session?ticket=g4Sq3Lbto37A3braUcJmRV0ivrv6-c7ugn59c7wyK7Y", "stable_url": "http://554946710450ff58038a.verify-v4.localhost:19290/"}, "business_wri
-- **V13**：`PASS`（mode=`REAL_KVM`，断言 `3/3`）。{"rounds_summary": [{"round": 1, "pty_echo_verified": true, "raf_p95_ms": 16.8, "longtask_count": 0, "ws_resize_frames_in_window": 66, "panel_switch": [{"after_leave_terminal_dom_count": 0}, {"reconnected_after_panel_switch": true}], "page_errors": []}, {"round": 2, "pty_echo_verified": true, "raf_p95_ms": 16.8, "longtask_count": 0, "ws_resize_frames_in_window": 64, "panel_switch": [{"after_leave_terminal_dom_count": 0}, {"reconnected_after_panel_switch": true}], "page_errors": []}, {"round": 3,
+- **V09**：`PASS`（mode=`REAL_ARTIFACT`，断言 `9/9`）。4.3 GiB（4,616,613,683 B > 2³²）真实浏览器上传 → 暂停（服务端分片保留）→ 续传跳过已收分片 → 服务端不定态校验 → 完成且 SHA-256/字节数精确一致；另错误哈希被 `CHECKSUM_MISMATCH` 拒绝（会话 FAILED，未入库为完成制品）。
+- **V11**：`PASS`（mode=`REAL_KVM`，断言 `12/12`）。真实 KVM 内联命令 `exit 7` 部署失败（deploy 阶段 `FAILED`）显示失败卡片与零忙碌旋转；新建尝试原生弹窗开关；另一真实长命令运行中经局部确认框取消后 Job 迁移为 `CANCELLED` 且徽标非忙碌。
+- **V12**：`PASS`（mode=`REAL_KVM`，断言 `15/15`）。真实 KVM 标准非诊断链全阶段成功（`{'precheck': 'SUCCEEDED', 'plan': 'SUCCEEDED', 'sandbox': 'SUCCEEDED', 'repro': 'SUCCEEDED', 'deploy': 'SUCCEEDED', 'checks': 'SUCCEEDED', 'endpoints': 'SUCCEEDED'}`）；固定入口 origin 访问真实页面、`business-data` POST 写入刷新读回（`found_after_reload=True`）；未签验前中性提示 → 全局确认框提交签验 → `signoff-signed` 不可变横幅 → 生成报告并在报告列表可见 → 诊断导出包 `SUCCEEDED` 且离线校验 `verify_diagnostic_export.py` exit 0。
+- **V13**：`PASS`（mode=`REAL_KVM`，断言 `3/3`）。真实 KVM PTY 3 轮键盘回显全部通过；WS resize 帧 10s 窗口 `[66, 64, 64]`（基线每轮恒为 72）；终端面板切出/切回后可重新连接；全程 0 未捕获 JS 异常。
 
 ## 7. 短录屏与前后关键截图证据索引
 

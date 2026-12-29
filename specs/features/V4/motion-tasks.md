@@ -3,7 +3,7 @@
 > 对应任务书：`docs/software-validate-platform_Trae动效与交互体验深度升级任务书.md`（原文件未修改）。  
 > 存放位置遵循 AGENTS「现行规格唯一入口在 `specs/`」。本专项 `A01–F03` 与 V4.1 `tasks.md` 中同名编号相互独立，不覆盖 V4.1 状态。  
 > 本表由 `scripts/e2e/motion_merge_results.py` 根据实测 `results/*.json` 与测试命令真实结果自动生成；不手工改 PASS。  
-> 生成时仓库状态：`HEAD=eb495cacd72bf2bb1572cd6c6aab0aa14eb822c7`，`dirty_tree=true`（本地聚焦提交后 `dirty_tree` 以 `git status` 与 `artifacts/motion/evidence-sha256.json` 核对）。
+> 生成时仓库状态：`HEAD=afc74efe3d64ffdd5b1674383cf56e42e710d077`，`dirty_tree=true`（本地聚焦提交后 `dirty_tree` 以 `git status` 与 `artifacts/motion/evidence-sha256.json` 核对）。
 
 | 任务 ID | 优先级 | 状态 | 涉及路径 | 实施决策 | 测试 ID / 证据 | 遗留问题 |
 |---|---|---|---|---|---|---|

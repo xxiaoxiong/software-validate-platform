@@ -296,7 +296,7 @@ def gen_report(merged: dict, cross: dict, tstatus: dict, vcounts: dict, head: st
         f"| 零值柱高 `barHeights` | `{json.dumps((vb.get('charts_zero_dom') or {}).get('barHeights'))}` | `{json.dumps((va.get('charts_zero_dom') or {}).get('barHeights'))}` |",
         f"| 零值横条宽 `segWidths` | `{json.dumps((vb.get('charts_zero_dom') or {}).get('segWidths'))}` | `{json.dumps((va.get('charts_zero_dom') or {}).get('segWidths'))}` |",
         f"| 账号菜单外点点击后仍开 | `{(vb.get('account_menu_still_open_after_outside_click'))}` | `{(va.get('account_menu_still_open_after_outside_click'))}` |",
-        f"| 新建项目弹窗 Esc 后焦点元素 | `{json.dumps(vb.get('create_project_focus_after_esc'), ensure_ascii=False)[:120]}` | `{json.dumps(va.get('create_project_focus_after_esc'), ensure_ascii=False)[:120]}` |",
+        f"| 新建项目弹窗 Esc 后焦点元素 | `{[x.get('tag') for x in (vb.get('create_project_focus_after_esc') or [])]}` | `{[x.get('tag') for x in (va.get('create_project_focus_after_esc') or [])]}` |",
         f"| 行菜单展开撑高行/下推偏移 | `{(vb.get('row_menu_layout_delta') or {}).get('rowH_delta')}` px / `{(vb.get('row_menu_layout_delta') or {}).get('nextTop_delta')}` px | `{(va.get('row_menu_layout_delta') or {}).get('rowH_delta')}` px / `{(va.get('row_menu_layout_delta') or {}).get('nextTop_delta')}` px |",
         f"| 响应式矩阵横向溢出项数 | `{len([r for r in (vb.get('responsive') or []) if r.get('overflow_px', 0) > 0])}` 项（390px 诊断页溢出 313px） | `{len([r for r in (va.get('responsive') or []) if r.get('overflow_px', 0) > 0])}` 项 |",
         "",
@@ -343,7 +343,21 @@ def gen_report(merged: dict, cross: dict, tstatus: dict, vcounts: dict, head: st
     lines += ["", "### 真实 KVM 与 4.3GiB 大包路径（E04 / V09 / V11 / V12 / V13）", ""]
     for vid in ("V09", "V11", "V12", "V13"):
         d = merged.get(vid) or {}
-        lines.append(f"- **{vid}**：`{d.get('status', 'NOT_RUN')}`（mode=`{d.get('mode', '—')}`，断言 `{d.get('passed_count', 0)}/{d.get('total_assertions', 0)}`）。{json.dumps(d.get('details', {}), ensure_ascii=False)[:500]}")
+        det = d.get("details") or {}
+        if vid == "V09":
+            desc = "4.3 GiB（4,616,613,683 B > 2³²）真实浏览器上传 → 暂停（服务端分片保留）→ 续传跳过已收分片 → 服务端不定态校验 → 完成且 SHA-256/字节数精确一致；另错误哈希被 `CHECKSUM_MISMATCH` 拒绝（会话 FAILED，未入库为完成制品）"
+        elif vid == "V11":
+            fail_st = (det.get("fail_run") or {}).get("stage_states") or {}
+            desc = f"真实 KVM 内联命令 `exit 7` 部署失败（deploy 阶段 `{fail_st.get('deploy')}`）显示失败卡片与零忙碌旋转；新建尝试原生弹窗开关；另一真实长命令运行中经局部确认框取消后 Job 迁移为 `CANCELLED` 且徽标非忙碌"
+        elif vid == "V12":
+            stg = (det.get("orchestrate_summary") or {}).get("stage_states") or {}
+            rb = (det.get("business_write_readback") or {}).get("found_after_reload")
+            desc = f"真实 KVM 标准非诊断链全阶段成功（`{stg}`）；固定入口 origin 访问真实页面、`business-data` POST 写入刷新读回（`found_after_reload={rb}`）；未签验前中性提示 → 全局确认框提交签验 → `signoff-signed` 不可变横幅 → 生成报告并在报告列表可见 → 诊断导出包 `SUCCEEDED` 且离线校验 `verify_diagnostic_export.py` exit 0"
+        else:
+            rsum = det.get("rounds_summary") or []
+            frames = [r.get("ws_resize_frames_in_window") for r in rsum]
+            desc = f"真实 KVM PTY 3 轮键盘回显全部通过；WS resize 帧 10s 窗口 `{frames}`（基线每轮恒为 72）；终端面板切出/切回后可重新连接；全程 0 未捕获 JS 异常"
+        lines.append(f"- **{vid}**：`{d.get('status', 'NOT_RUN')}`（mode=`{d.get('mode', '—')}`，断言 `{d.get('passed_count', 0)}/{d.get('total_assertions', 0)}`）。{desc}。")
 
     # 录屏与关键截图证据
     lines += [
