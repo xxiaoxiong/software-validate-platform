@@ -88,4 +88,25 @@ describe('LogViewerDialog 原生 modal 与敏感内容关闭清理（C03/C09/V04
     expect(w.html()).not.toContain('private-content')
     w.unmount()
   })
+
+  it('logId 为 null（未打开）时保持非 open 隐藏态，点击分页或关闭按钮不触发请求、后续仍能正常打开', async () => {
+    const w = mount(LogViewerDialog, { props: { logId: null, projectId: 1 }, attachTo: document.body })
+    await nextTick()
+    const dlg = w.find('dialog').element as HTMLDialogElement
+    expect(dlg.open).toBe(false)
+    expect(mocks.fetchLogSlice).not.toHaveBeenCalled()
+
+    const toolbarBtns = w.findAll('.log-toolbar button')
+    for (const b of toolbarBtns) await b.trigger('click')
+    await w.find('[data-testid="close-log-viewer"]').trigger('click')
+    await nextTick()
+    expect(dlg.open).toBe(false)
+    expect(mocks.fetchLogSlice).not.toHaveBeenCalled()
+
+    mocks.fetchLogSlice.mockResolvedValue({ text: 'visible-log', offset: 0, next_offset: 10, total_bytes: 10 })
+    await w.setProps({ logId: 88 })
+    await vi.waitFor(() => expect(w.text()).toContain('visible-log'))
+    expect(dlg.open).toBe(true)
+    w.unmount()
+  })
 })

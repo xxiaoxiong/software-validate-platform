@@ -115,4 +115,33 @@ describe('动效与交互治理门禁（D03 / motion-spec §7）', () => {
     }
     expect(offenders).toEqual([])
   })
+
+  it('原生 <dialog> 未带 open 时绝不被作者 CSS display 强撑可见（防幽灵弹窗常驻挡屏）', () => {
+    const motionCss = stripCssComments(fs.readFileSync(path.join(SRC_DIR, 'styles/motion.css'), 'utf-8'))
+    expect(motionCss).toMatch(/dialog:not\(\[open\]\)\s*\{[^}]*display:\s*none/)
+
+    const offenders: string[] = []
+    for (const f of allFiles) {
+      const cssText = f.endsWith('.vue')
+        ? extractStyles(fs.readFileSync(f, 'utf-8'))
+        : f.endsWith('.css') ? stripCssComments(fs.readFileSync(f, 'utf-8')) : ''
+      for (const m of cssText.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const sel = m[1].trim()
+        const body = m[2]
+        if (!body || sel.startsWith('@') || sel.startsWith('from') || sel.startsWith('to')) continue
+        // 只看最右侧复合选择器（真正的目标元素是否为 <dialog> 本体），排除 .dialog-form、.recipe-dialog label 等内部/后代元素
+        const cleaned = sel.replace(/:(?:has|not|is|where)\([^()]*\)/g, ':pseudo')
+        const targetsDialogEl = cleaned.split(',').some(raw => {
+          const parts = raw.trim().split(/[\s>+~]+/).filter(Boolean)
+          const last = parts[parts.length - 1] || ''
+          return /^dialog(?=$|[.:[#])/i.test(last) || /^\.[a-z0-9_-]*dialog(?=$|[.:[#])/i.test(last)
+        })
+        if (!targetsDialogEl) continue
+        if (/display\s*:/.test(body) && !/\[open\]/.test(sel)) {
+          offenders.push(`${path.relative(SRC_DIR, f)}: ${sel.split('\n').pop()?.trim()} 未限定 [open] 却设置 display`)
+        }
+      }
+    }
+    expect(offenders).toEqual([])
+  })
 })

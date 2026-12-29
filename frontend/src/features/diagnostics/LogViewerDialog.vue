@@ -149,8 +149,9 @@ function onDialogClick(e: MouseEvent) {
   width: min(1000px, calc(100% - 32px)); max-width: calc(100vw - 32px);
   max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px);
   background: var(--panel); color: var(--text); border-radius: var(--r); border: 1px solid var(--line);
-  box-shadow: var(--shadow-popover); display: flex; flex-direction: column; padding: 14px 16px; gap: 10px; overflow: hidden;
+  box-shadow: var(--shadow-popover); flex-direction: column; padding: 14px 16px; gap: 10px; overflow: hidden;
 }
+.log-viewer-dialog:not([open]) { display: none; }
 .log-viewer-dialog[open] { display: flex; }
 .log-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .log-head h2 { font-size: 16px; overflow-wrap: anywhere; }
