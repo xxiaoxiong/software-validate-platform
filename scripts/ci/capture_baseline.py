@@ -43,6 +43,14 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _taskbook_sha256() -> str | None:
+    name = "software-validate-platform_V4.1产品体验_AI工程化_代码治理与审计诊断改造任务书.md"
+    for p in (ROOT / "docs" / name, ROOT / "docs" / "history" / name):
+        if p.is_file():
+            return sha256_file(p)
+    return None
+
+
 def git_value(args: list[str]) -> str:
     proc = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
     return proc.stdout.strip() if proc.returncode == 0 else ""
@@ -410,7 +418,7 @@ def cmd_baseline(_args: list[str]) -> int:
             "baseline_database_alembic_head": "d5e6f7a8b9c0",
             "post_baseline_migration_revision": alembic_ver,
             "initial_git_status": "仅未跟踪原始任务书 V4.1（SHA256=8E9441EC...）",
-            "taskbook_sha256": sha256_file(ROOT / "docs" / "software-validate-platform_V4.1产品体验_AI工程化_代码治理与审计诊断改造任务书.md"),
+            "taskbook_sha256": _taskbook_sha256(),
         },
         "started_at": "2026-12-28T06:45:00Z",
         "finished_at": utcnow(),

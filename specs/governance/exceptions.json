@@ -1,3 +1,76 @@
 {
-  "exceptions": []
+  "exceptions": [
+    {
+      "id": "HIST-MOVE-EB495CA-01",
+      "category": "broken_link",
+      "target": "docs/history/software-validate-platform_Codex第三轮_真实交付闭环与用户体验重构任务书_v3.0.md -> ../specs/",
+      "reason": "用户提交 eb495ca 将 CG08 去重指针文件从 docs/ 移至 docs/history/，其内部相对链接（v3/TASKBOOK.md 与 ../specs/...）按原目录深度书写；按 AGENTS 约束保留用户归档文件不改动，并已恢复 docs/ 下原规范指针路径（深链可用、test_governance_tools_v4 通过）。本例外仅覆盖 docs/history 下副本的相对路径解析。",
+      "owner": "repo-maintainers",
+      "expires_at": "2027-12-31"
+    },
+    {
+      "id": "HIST-MOVE-EB495CA-02",
+      "category": "broken_link",
+      "target": "docs/history/software-validate-platform_Codex第三轮_真实交付闭环与用户体验重构任务书_v3.0.md -> ../specs/adr/ADR-0005-code-governance-and-compatibility.md",
+      "reason": "用户提交 eb495ca 将 CG08 去重指针文件从 docs/ 移至 docs/history/，其内部相对链接（v3/TASKBOOK.md 与 ../specs/...）按原目录深度书写；按 AGENTS 约束保留用户归档文件不改动，并已恢复 docs/ 下原规范指针路径（深链可用、test_governance_tools_v4 通过）。本例外仅覆盖 docs/history 下副本的相对路径解析。",
+      "owner": "repo-maintainers",
+      "expires_at": "2027-12-31"
+    },
+    {
+      "id": "HIST-MOVE-EB495CA-03",
+      "category": "broken_link",
+      "target": "docs/history/software-validate-platform_Codex第三轮_真实交付闭环与用户体验重构任务书_v3.0.md -> ../specs/architecture.md",
+      "reason": "用户提交 eb495ca 将 CG08 去重指针文件从 docs/ 移至 docs/history/，其内部相对链接（v3/TASKBOOK.md 与 ../specs/...）按原目录深度书写；按 AGENTS 约束保留用户归档文件不改动，并已恢复 docs/ 下原规范指针路径（深链可用、test_governance_tools_v4 通过）。本例外仅覆盖 docs/history 下副本的相对路径解析。",
+      "owner": "repo-maintainers",
+      "expires_at": "2027-12-31"
+    },
+    {
+      "id": "HIST-MOVE-EB495CA-04",
+      "category": "broken_link",
+      "target": "docs/history/software-validate-platform_Codex第三轮_真实交付闭环与用户体验重构任务书_v3.0.md -> ../specs/features/V4/spec.md",
+      "reason": "用户提交 eb495ca 将 CG08 去重指针文件从 docs/ 移至 docs/history/，其内部相对链接（v3/TASKBOOK.md 与 ../specs/...）按原目录深度书写；按 AGENTS 约束保留用户归档文件不改动，并已恢复 docs/ 下原规范指针路径（深链可用、test_governance_tools_v4 通过）。本例外仅覆盖 docs/history 下副本的相对路径解析。",
+      "owner": "repo-maintainers",
+      "expires_at": "2027-12-31"
+    },
+    {
+      "id": "HIST-MOVE-EB495CA-05",
+      "category": "broken_link",
+      "target": "docs/history/software-validate-platform_Codex第三轮_真实交付闭环与用户体验重构任务书_v3.0.md -> ../specs/governance/code-inventory-summary.md",
+      "reason": "用户提交 eb495ca 将 CG08 去重指针文件从 docs/ 移至 docs/history/，其内部相对链接（v3/TASKBOOK.md 与 ../specs/...）按原目录深度书写；按 AGENTS 约束保留用户归档文件不改动，并已恢复 docs/ 下原规范指针路径（深链可用、test_governance_tools_v4 通过）。本例外仅覆盖 docs/history 下副本的相对路径解析。",
+      "owner": "repo-maintainers",
+      "expires_at": "2027-12-31"
+    },
+    {
+      "id": "HIST-MOVE-EB495CA-06",
+      "category": "broken_link",
+      "target": "docs/history/software-validate-platform_Codex第三轮_真实交付闭环与用户体验重构任务书_v3.0.md -> ../specs/governance/code-inventory.csv",
+      "reason": "用户提交 eb495ca 将 CG08 去重指针文件从 docs/ 移至 docs/history/，其内部相对链接（v3/TASKBOOK.md 与 ../specs/...）按原目录深度书写；按 AGENTS 约束保留用户归档文件不改动，并已恢复 docs/ 下原规范指针路径（深链可用、test_governance_tools_v4 通过）。本例外仅覆盖 docs/history 下副本的相对路径解析。",
+      "owner": "repo-maintainers",
+      "expires_at": "2027-12-31"
+    },
+    {
+      "id": "HIST-MOVE-EB495CA-07",
+      "category": "broken_link",
+      "target": "docs/history/software-validate-platform_Codex第三轮_真实交付闭环与用户体验重构任务书_v3.0.md -> ../specs/product.md",
+      "reason": "用户提交 eb495ca 将 CG08 去重指针文件从 docs/ 移至 docs/history/，其内部相对链接（v3/TASKBOOK.md 与 ../specs/...）按原目录深度书写；按 AGENTS 约束保留用户归档文件不改动，并已恢复 docs/ 下原规范指针路径（深链可用、test_governance_tools_v4 通过）。本例外仅覆盖 docs/history 下副本的相对路径解析。",
+      "owner": "repo-maintainers",
+      "expires_at": "2027-12-31"
+    },
+    {
+      "id": "HIST-MOVE-EB495CA-08",
+      "category": "broken_link",
+      "target": "docs/history/software-validate-platform_Codex第三轮_真实交付闭环与用户体验重构任务书_v3.0.md -> v3/TASKBOOK.md",
+      "reason": "用户提交 eb495ca 将 CG08 去重指针文件从 docs/ 移至 docs/history/，其内部相对链接（v3/TASKBOOK.md 与 ../specs/...）按原目录深度书写；按 AGENTS 约束保留用户归档文件不改动，并已恢复 docs/ 下原规范指针路径（深链可用、test_governance_tools_v4 通过）。本例外仅覆盖 docs/history 下副本的相对路径解析。",
+      "owner": "repo-maintainers",
+      "expires_at": "2027-12-31"
+    },
+    {
+      "id": "HIST-MOVE-EB495CA-V2",
+      "category": "broken_link",
+      "target": "docs/v2/BASELINE.md -> ../software-validate-platform_Codex改造任务书_v2.0.md",
+      "reason": "用户提交 eb495ca 将 docs/software-validate-platform_Codex改造任务书_v2.0.md 全文移入 docs/history/；docs/v2/BASELINE.md 为历史基线记录不改写，保留该搬迁断链的显式到期例外。",
+      "owner": "repo-maintainers",
+      "expires_at": "2027-12-31"
+    }
+  ]
 }

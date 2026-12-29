@@ -18,7 +18,11 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TASKBOOK = ROOT / "docs" / "software-validate-platform_V4.1产品体验_AI工程化_代码治理与审计诊断改造任务书.md"
+_TASKBOOK_NAME = "software-validate-platform_V4.1产品体验_AI工程化_代码治理与审计诊断改造任务书.md"
+TASKBOOK = next(
+    (p for p in (ROOT / "docs" / _TASKBOOK_NAME, ROOT / "docs" / "history" / _TASKBOOK_NAME) if p.is_file()),
+    ROOT / "docs" / _TASKBOOK_NAME,
+)
 FEATURE_DIR = ROOT / "specs" / "features" / "V4"
 TASKS_MD = FEATURE_DIR / "tasks.md"
 ACCEPT_MD = FEATURE_DIR / "acceptance.md"
