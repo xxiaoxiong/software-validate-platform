@@ -194,8 +194,8 @@
 |---|---|---|
 | `@keyframes spin` × 2（`DeliveryStep.vue:709`、`DeployConfirmStep.vue:507`） | Grep 确认仅这两处定义 `.spin` 局部动画，而 `StatusBadge`/`StatePanel` 的 Loader 反而没用到 | **删除两处重复定义**，统一到 `styles/motion.css` `.motion-spin` |
 | `@keyframes v4-skeleton-shimmer` 与 `background-size:200%`（`v4-system.css:91–99`） | 被替换为静态/合成属性骨架方案 | **删除** `v4-skeleton-shimmer` keyframes 与渐变背景规则 |
-| `.validation-phases` 系列 CSS（`styles/workflow.css:55,59,63,66,68`） | 全仓 `Grep validation-phases` **仅出现在 `workflow.css` 自身**，无任何 `.vue`/`.js` 模板或脚本引用 | **删除 `.validation-phases` 选择器分支**（`.section-nav`/`.validation-steps` 仍在使用，保留它们并去字重跳变） |
-| `.task-context` 系列 CSS（`styles/workflow.css:76–79,98–99`） | 全仓 `Grep task-context` **仅出现在 `workflow.css` 自身**，无模板引用 | **删除 `.task-context` 死 CSS 规则** |
+| `.validation-phases` 系列 CSS（`styles/workflow.css`） | 全仓 `Grep validation-phases` **仅出现在 `workflow.css` 自身**，无任何 `.vue`/`.js` 模板或脚本引用（改造后源码计数 **0**） | **已删除 `.validation-phases` 选择器分支**；`.section-nav` 确认在用故保留并去字重跳变；复核另发现同组 `.validation-steps` 在基线与当前模板引用也均为 0，因与 `.section-nav` 共用选择器组，本轮仅去其字重跳变并在结项报告 §10 如实登记，未做越界大删 |
+| `.task-context` 系列 CSS（`styles/workflow.css`） | 全仓模板 `task-context` 引用为 0（基线即无模板引用） | **已删除 `dl`/`dl > div`/`dt` 等主要死 CSS 规则**；完成度审计复扫确认尚余 1 行孤儿规则 `.task-context dd { margin: 0; }`（全前端源码 `task-context` 仅 CSS 自身这 1 处命中），不匹配任何真实 DOM，已如实登记于结项报告清理记录与 §10 遗留项 |
 | `--v4-border`、`--v4-shadow-md`（`styles/v4-system.css:12,14`） | 全仓 Grep 无 `var(--v4-border)` / `var(--v4-shadow-md)` 引用（`--v4-shadow-sm` 在 `:35` 有使用，保留） | **删除未引用变量** |
 | `.job-summary progress`（`styles/workflow.css:34`） | `.job-summary` 仅在 `Reports.vue:281` 使用，Grep `Reports.vue` 内无 `<progress>`（归档信息为 dl/字段，无 progress 子元素） | 复核 Reports.vue 确认无 progress 后代后删除该无效子选择器（安全） |
 | 自定义 `.log-modal-backdrop` / `.log-modal` scoped CSS（`LogViewerDialog.vue:91–92`） | `LogViewerDialog` 改原生 `<dialog>` 后自定义遮罩 div 不再存在 | **删除**自定义 backdrop CSS，替换为 `dialog::backdrop` 共享 token |
