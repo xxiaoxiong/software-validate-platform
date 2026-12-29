@@ -100,7 +100,7 @@ function onSizeChange(e: Event) {
             <span class="count-tag">{{ g.rows.length }} 条</span>
           </header>
           <ul class="timeline-list">
-            <li v-for="row in g.rows" :key="row.event_id" class="timeline-item" :data-outcome="row.outcome" :data-testid="'tl-row-' + row.event_id" @click="onRowClick($event, row)">
+            <li v-for="row in g.rows" :key="row.event_id" class="timeline-item" :data-outcome="row.outcome" @click="onRowClick($event, row)">
               <div class="tl-top">
                 <time :title="row.occurred_at + '（UTC）'">{{ formatLocalTime(row.occurred_at, true) }}</time>
                 <StatusBadge :status="row.outcome" :label="outcomeLabel(row.outcome)" />
@@ -134,7 +134,7 @@ function onSizeChange(e: Event) {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in events" :key="row.event_id" :data-outcome="row.outcome" :data-event-id="row.event_id" :data-testid="'row-' + row.event_id" @click="onRowClick($event, row)">
+            <tr v-for="row in events" :key="row.event_id" :data-outcome="row.outcome" :data-event-id="row.event_id" @click="onRowClick($event, row)">
               <td class="nowrap" :title="'UTC: ' + row.occurred_at + (row.observed_at ? ' / 入库: ' + row.observed_at : '')">
                 <time>{{ formatLocalTime(row.occurred_at, true) }}</time>
               </td>

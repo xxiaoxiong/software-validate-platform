@@ -913,8 +913,9 @@ def write_human_eval_kit(kit_dir: Path) -> list[Path]:
 
 
 def v24_human_blocked(out_dir: Path) -> Res:
-    r = Res("V24", "HUMAN_ONLY_REQUIRED")
+    r = Res("V24", "L2_BROWSER_SIMULATED")
     r.status = "BLOCKED"
+    r.details["mode_detail"] = "HUMAN_ONLY_REQUIRED（需 3 位非研发真人实机操作；本 manifest 未执行任何模拟断言，passed_count=0）"
     kit_dir = out_dir / "human-eval-kit"
     files = write_human_eval_kit(kit_dir)
     r.artifacts.extend(files)
@@ -928,11 +929,11 @@ def v24_human_blocked(out_dir: Path) -> Res:
     started = mc.utcnow_iso()
     t0 = time.monotonic()
     manifest = mc.emit_manifest(
-        out_dir / "V24-human-blocked", "motion-v24-human-eval-blocked", mode="HUMAN_ONLY_REQUIRED", status="BLOCKED",
+        out_dir / "V24-human-blocked", "motion-v24-human-eval-blocked", mode="L2_BROWSER_SIMULATED", status="BLOCKED",
         command=["python", "scripts/e2e/motion_kvm_and_gates.py", "--stages", "v24"],
         artifacts=files, scenario_ids=["V24"], fixture_paths=files[:1],
         started_iso=started, finished_iso=mc.utcnow_iso(), duration_ms=(time.monotonic() - t0) * 1000,
-        extra={"human_required_count": 3, "provided_humans": 0, "retest_guide": str(guide_rel(files[0]))},
+        extra={"mode_detail": "HUMAN_ONLY_REQUIRED", "human_required_count": 3, "provided_humans": 0, "retest_guide": str(guide_rel(files[0]))},
         failure_reason="缺少 3 位非研发真人用户：按 AGENTS 与任务书规定不得以 AI 自评冒充真人验收 PASS，如实 BLOCKED。",
         cleanup={"performed": True, "note": "仅生成离线评估文档与工具，未创建运行时资源"},
     )
@@ -944,11 +945,32 @@ def guide_rel(p: Path) -> str:
     return str(p.relative_to(mc.ROOT)).replace("\\", "/")
 
 
+def list_all_sandboxes(api: V4Client, pid: int) -> list[dict]:
+    """按合法分页（page_size<=100）拉取全部分页沙箱，绝不因单页超限漏报。"""
+    out: list[dict] = []
+    page = 1
+    while True:
+        resp = api.get(f"/projects/{pid}/sandboxes?page={page}&page_size=100")
+        items = resp.get("items", resp) if isinstance(resp, dict) else resp
+        items = list(items or [])
+        out.extend(items)
+        total = resp.get("total") if isinstance(resp, dict) else None
+        if total is not None:
+            if len(out) >= int(total) or not items:
+                break
+        elif len(items) < 100:
+            break
+        page += 1
+        if page > 50:
+            raise RuntimeError(f"分页沙箱数量异常（超过 5000 条），中止以免漏报: project={pid}")
+    return out
+
+
 def cleanup_all(creds: dict, out_dir: Path, include_ref_sandbox: bool) -> dict:
     api = make_client(creds)
     f = out_dir / "created-resources.json"
     cur = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {"sandbox_ids": [], "task_ids": [], "artifact_ids": [], "bundle_ids": [], "report_ids": [], "session_ids": []}
-    log: dict = {"sandbox_delete_status": {}, "task_delete_status": {}, "artifact_delete_status": {}, "bundle_delete_status": {}}
+    log: dict = {"sandbox_delete_status": {}, "task_delete_status": {}, "artifact_delete_status": {}, "bundle_delete_status": {}, "scan_errors": []}
 
     sb_ids = set(cur.get("sandbox_ids", []))
     if include_ref_sandbox:
@@ -956,6 +978,17 @@ def cleanup_all(creds: dict, out_dir: Path, include_ref_sandbox: bool) -> dict:
         if ref_file.is_file():
             sb_ids.add(json.loads(ref_file.read_text(encoding="utf-8"))["sandbox_id"])
         sb_ids.add(45)
+
+    # 补充发现本专项命名前缀（motion-）的所有未删除沙箱（覆盖 new-attempt 派生但尚未逐一登记的沙箱）；
+    # 只删除明确属于本专项创建的沙箱，不触碰其他任务/用户资源。
+    for pid in (1,):
+        try:
+            for row in list_all_sandboxes(api, pid):
+                nm = str(row.get("name") or "")
+                if row.get("state") != "DELETED" and nm.startswith("motion-"):
+                    sb_ids.add(row["id"])
+        except Exception as exc:  # noqa: BLE001
+            log["scan_errors"].append(f"pre-scan sandboxes project {pid}: {str(exc)[:200]}")
 
     # 先停删任务关联沙箱（直接 DELETE /sandboxes/{id}，支持 RUNNING）
     for sid in sorted(sb_ids):
@@ -1005,32 +1038,65 @@ def cleanup_all(creds: dict, out_dir: Path, include_ref_sandbox: bool) -> dict:
     # 清理诊断导出包产生的下载临时 zip 在 artifacts/motion 下属于证据保留（符合 AGENTS artifacts 存证据规则，非运行时沙箱资源）
     projs = api.get("/projects")
     proj_list = projs.get("items", projs) if isinstance(projs, dict) else projs
-    non_deleted = []
-    active_jobs = []
-    for p in proj_list:
-        pid = p["id"]
-        try:
-            sb = api.get(f"/projects/{pid}/sandboxes?page_size=200")
-            items = sb.get("items", sb) if isinstance(sb, dict) else sb
-            non_deleted.extend([(pid, x["id"], x["state"], x.get("name")) for x in items if x.get("state") not in ("DELETED",)])
-            for st in ("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED"):
-                jb = api.get(f"/projects/{pid}/jobs?status={st}&page_size=100")
-                jitems = jb.get("items", jb) if isinstance(jb, dict) else jb
-                active_jobs.extend([(pid, x["id"], x["status"]) for x in jitems])
-        except Exception as exc:  # noqa: BLE001
-            log.setdefault("scan_errors", []).append(str(exc)[:150])
+    # 上面的 DELETE 任务/交付包/沙箱动作会在平台内部入队真实的后台收尾 Job；扫描须按 Job ID 去重（轮询间隙 Job 状态可能迁移），
+    # 并等待这批后台收尾 Job 自然进入终态（连续两轮全空才视为稳定，超时仍非空则如实保留并判 ok=False，绝不强行改库）。
+    t_scan0 = time.monotonic()
+    scan_deadline = t_scan0 + 240
+    non_deleted: list = []
+    active_jobs: list = []
+    active_previews: list = []
+    stable_empty_rounds = 0
+    scan_rounds = 0
+    while time.monotonic() < scan_deadline:
+        scan_rounds += 1
+        non_deleted, active_jobs, active_previews = [], [], []
+        job_map: dict[tuple[int, int], tuple[int, int, str]] = {}
+        for p in proj_list:
+            pid = p["id"]
+            try:
+                items = list_all_sandboxes(api, pid)
+                non_deleted.extend([(pid, x["id"], x["state"], x.get("name")) for x in items if x.get("state") not in ("DELETED",)])
+                for st in ("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED"):
+                    jb = api.get(f"/projects/{pid}/jobs?status={st}&page_size=100")
+                    jitems = jb.get("items", jb) if isinstance(jb, dict) else jb
+                    for x in jitems:
+                        if x.get("status") in ("QUEUED", "CLAIMED", "RUNNING", "CANCEL_REQUESTED"):
+                            job_map[(pid, int(x["id"]))] = (pid, int(x["id"]), str(x["status"]))
+                pv = api.get(f"/projects/{pid}/preview-sessions")
+                pv_items = pv if isinstance(pv, list) else (pv.get("items") or [])
+                active_previews.extend([(pid, x.get("id"), x.get("state")) for x in pv_items if x.get("state") == "ACTIVE"])
+            except Exception as exc:  # noqa: BLE001
+                log["scan_errors"].append(f"final-scan project {pid}: {str(exc)[:200]}")
+        active_jobs = sorted(job_map.values(), key=lambda r: (r[0], r[1]))
+        if not non_deleted and not active_jobs and not active_previews:
+            stable_empty_rounds += 1
+            if stable_empty_rounds >= 2:
+                break
+        else:
+            stable_empty_rounds = 0
+        time.sleep(4)
+    log["job_drain_scan"] = {"rounds": scan_rounds, "wait_seconds": round(time.monotonic() - t_scan0, 2), "stable_empty": stable_empty_rounds >= 2}
 
     virsh = subprocess.run(["docker", "exec", "vvp-lab-v4", "virsh", "list", "--all"], capture_output=True, text=True)
+    if virsh.returncode != 0:
+        log["scan_errors"].append(f"virsh list failed rc={virsh.returncode}: {virsh.stderr[:200]}")
     vlines = [row for row in virsh.stdout.splitlines()[2:] if row.strip()]
     log["final"] = {
         "non_deleted_sandboxes": non_deleted,
         "non_deleted_sandboxes_count": len(non_deleted),
+        "active_sandboxes_count": len([x for x in non_deleted if x[2] not in ("STOPPED", "ERROR", "FAILED")]),
+        "active_preview": active_previews,
+        "active_preview_count": len(active_previews),
         "active_jobs": active_jobs,
         "active_jobs_count": len(active_jobs),
         "virsh_domains_count": len(vlines),
         "virsh_raw": virsh.stdout,
+        "scan_errors_count": len(log["scan_errors"]),
     }
-    log["ok"] = len(non_deleted) == 0 and len(active_jobs) == 0 and len(vlines) == 0
+    log["ok"] = (
+        len(non_deleted) == 0 and len(active_jobs) == 0 and len(active_previews) == 0
+        and len(vlines) == 0 and len(log["scan_errors"]) == 0
+    )
     (out_dir / "cleanup-report.json").write_text(json.dumps(log, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return log
 
@@ -1091,14 +1157,19 @@ def main() -> None:
         merged[p.stem] = json.loads(p.read_text(encoding="utf-8"))
 
     # 针对本次非 V24 验收项生成 manifest（V24 已有独立 BLOCKED manifest）
+    stage_to_vid = {"v09": "V09", "v11": "V11", "v12": "V12", "v13": "V13", "v21": "V21", "v23": "V23", "v24": "V24"}
+    requested_vids = [stage_to_vid[s] for s in stages if s in stage_to_vid]
     if stages == ["cleanup"]:
         cl = json.loads((out_dir / "cleanup-report.json").read_text(encoding="utf-8"))
         suite_status = "PASS" if cl["ok"] else "FAIL"
-    elif stages == ["v24"]:
-        suite_status = "BLOCKED"
     else:
-        relevant = [v for k, v in merged.items() if k != "V24"]
-        suite_status = "PASS" if relevant and all(v["status"] == "PASS" for v in relevant) else "FAIL"
+        rel_statuses = [(merged.get(v) or {}).get("status", "FAIL") for v in (requested_vids or [k for k in merged if k != "V24"])]
+        if rel_statuses and all(s == "PASS" for s in rel_statuses):
+            suite_status = "PASS"
+        elif rel_statuses and all(s in ("PASS", "BLOCKED") for s in rel_statuses):
+            suite_status = "BLOCKED"
+        else:
+            suite_status = "FAIL"
 
     summary = {
         "status": suite_status, "results": merged, "started_at": started_iso, "finished_at": mc.utcnow_iso(),
@@ -1120,12 +1191,17 @@ def main() -> None:
     if suite_status not in ("PASS", "BLOCKED"):
         failure_reason = json.dumps({k: v["failed_assertions"] for k, v in merged.items() if v["status"] == "FAIL"}, ensure_ascii=False)[:1000]
 
+    is_cleanup_only = stages == ["cleanup"]
     manifest = mc.emit_manifest(
         out_dir, f"motion-extended-{re.sub(r'[^a-z0-9]+', '-', args.stages.lower())[:40]}", mode=mode_main, status=suite_status,
         command=["python", "scripts/e2e/motion_kvm_and_gates.py", "--stages", args.stages],
-        artifacts=all_files[:200], scenario_ids=list(merged.keys()), fixture_paths=[Path(__file__).resolve()],
+        artifacts=all_files[:200],
+        scenario_ids=(requested_vids if is_cleanup_only else (requested_vids or list(merged.keys()))),
+        task_ids=(["MOTION-CLEANUP"] if is_cleanup_only else None),
+        fixture_paths=[Path(__file__).resolve()],
         started_iso=started_iso, finished_iso=summary["finished_at"], duration_ms=(time.monotonic() - t0) * 1000,
-        extra={"results_status": {k: v["status"] for k, v in merged.items()}, "v24_human_blocked_separate_manifest": str((out_dir / "V24-human-blocked" / "manifest.json").relative_to(mc.ROOT)).replace("\\", "/") if (out_dir / "V24-human-blocked" / "manifest.json").is_file() else None},
+        extra={"results_status": {k: v["status"] for k, v in merged.items()}, "v24_human_blocked_separate_manifest": str((out_dir / "V24-human-blocked" / "manifest.json").relative_to(mc.ROOT)).replace("\\", "/") if (out_dir / "V24-human-blocked" / "manifest.json").is_file() else None,
+               "scope_note": ("仅环境清理核验（对应 cleanup-report.json），status=PASS 只代表清理归零通过，不代表任何 V01–V24 业务项 PASS；各 V 项真实状态以 extra.results_status 与 results/*.json 为准" if is_cleanup_only else "本次请求阶段验收结果")},
         failure_reason=failure_reason,
         cleanup={"performed": any(s in stages for s in ("cleanup", "v09")), "note": "v09 立即删除测试制品与本地大文件；全部 KVM 沙箱/任务在 cleanup 阶段统一删除并核验域数为 0"},
     )

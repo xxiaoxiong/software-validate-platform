@@ -344,7 +344,7 @@ def v04_drawer_and_log(browser, base_url: str, creds: dict, out_dir: Path) -> Ch
         page.wait_for_selector('[data-testid="event-detail-drawer"]', state="visible", timeout=5000)
         page.wait_for_timeout(100)
         r.check("抽屉打开且处于等待慢请求 A 详情状态", "EVENT_A_MESSAGE" not in page.locator('[data-testid="event-detail-drawer"]').inner_text())
-        row_b = page.locator('[data-testid="row-ev-B"]')
+        row_b = page.locator('tr[data-event-id="ev-B"]')
         # 点击 B 行最左侧时间列（未被抽屉遮挡，且不落在 code/button 上触发按钮冒泡忽略）切换事件
         row_b.locator("td").nth(0).click()
         page.wait_for_function("document.querySelector('[data-testid=\"event-detail-drawer\"]')?.innerText.includes('EVENT_B_MESSAGE_UNIQUE')", timeout=5000)
@@ -718,7 +718,7 @@ def v10_status_badges(browser, base_url: str, creds: dict, out_dir: Path) -> Che
         info = page.evaluate("""() => Array.from(document.querySelectorAll('.status-badge')).map(b => {
             const svg = b.querySelector('svg');
             return {
-                state: b.getAttribute('data-state'), busy: b.getAttribute('data-busy'),
+                state: b.getAttribute('title'), busy: b.getAttribute('data-busy'),
                 text: b.innerText.trim(),
                 anim: svg ? getComputedStyle(svg).animationName : null,
             };

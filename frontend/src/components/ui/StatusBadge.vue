@@ -23,10 +23,9 @@ const icon = computed(() => icons[presentation.value.iconKey])
     class="status-badge"
     :data-tone="presentation.tone"
     :data-busy="presentation.busy ? 'true' : 'false'"
-    :data-state="status || undefined"
     :title="status || undefined"
   >
-    <component :is="icon" :class="{ 'motion-spin': presentation.busy }" :size="13" aria-hidden="true" />
+    <component :is="icon" :class="presentation.busy ? 'motion-spin' : undefined" :size="13" aria-hidden="true" />
     <span>{{ presentation.label }}</span>
   </span>
 </template>

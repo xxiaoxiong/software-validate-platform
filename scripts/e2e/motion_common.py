@@ -300,21 +300,47 @@ def load_admin_creds() -> dict[str, str]:
     raise RuntimeError("无法使用本地凭据登录 vvpv4 网关")
 
 
+def compute_component_hashes() -> dict[str, str]:
+    """按组件目录汇总 SHA256（满足 AGENTS component_hashes 可核对要求）。"""
+    import hashlib
+
+    out: dict[str, str] = {}
+    for rel_dir in ("frontend/src", "backend/app", "shared/schemas", "scripts/e2e"):
+        d = ROOT / rel_dir
+        lines = []
+        for f in sorted(d.rglob("*")):
+            if f.is_file() and "__pycache__" not in f.parts and ".pyc" not in f.name:
+                lines.append(f"{f.relative_to(ROOT).as_posix()}:{sha256_file(f)}")
+        out[rel_dir] = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+    return out
+
+
 def emit_manifest(
     out_dir: Path, suite_id: str, *, mode: str, status: str, command: list[str],
     artifacts: list[Path], scenario_ids: list[str], fixture_paths: list[Path],
     started_iso: str, finished_iso: str, duration_ms: float,
     extra: dict | None = None, failure_reason: str | None = None, cleanup: dict | None = None,
+    task_ids: list[str] | None = None,
 ) -> Path:
+    merged_extra = dict(extra or {})
+    norm_mode = "L2_BROWSER_SIMULATED" if mode == "MIXED" else mode
+    merged_extra.setdefault("mode", norm_mode)
+    merged_extra.setdefault("runner_type", mode)
+    merged_extra.setdefault("component_hashes", compute_component_hashes())
     manifest = write_manifest(
         out_dir, suite_id, mode=mode, status=status, command=command,
-        artifacts=artifacts, task_ids=[f"MOTION-{x}" for x in scenario_ids], scenario_ids=scenario_ids,
+        artifacts=artifacts, task_ids=task_ids or [f"MOTION-{x}" for x in scenario_ids], scenario_ids=scenario_ids,
         fixture_paths=fixture_paths, started_iso=started_iso, finished_iso=finished_iso,
-        duration_ms=duration_ms, extra=extra, failure_reason=failure_reason,
+        duration_ms=duration_ms, extra=merged_extra, failure_reason=failure_reason,
         cleanup=cleanup or {"performed": False},
     )
     import jsonschema
 
     schema = json.loads((ROOT / "shared" / "schemas" / "acceptance-manifest.schema.json").read_text(encoding="utf-8"))
-    jsonschema.validate(json.loads(manifest.read_text(encoding="utf-8")), schema)
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["mode"] = merged_extra["mode"]
+    data.setdefault("runner_type", data.get("runner", {}).get("type", mode))
+    data.setdefault("component_hashes", {"relevant_files_sha256": data.get("relevant_files_sha256")})
+    manifest.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    jsonschema.validate(data, schema)
     return manifest

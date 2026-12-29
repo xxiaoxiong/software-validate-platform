@@ -48,4 +48,12 @@ describe('状态与忙碌图标映射（C07 / V10）', () => {
     expect(online.find('svg').classes()).not.toContain('motion-spin')
     expect(online.text()).toContain('在线')
   })
+
+  it('StatusBadge 默认不注入冗余 data-state，语义由既有 title 表达且外部显式 attrs 仍透传', () => {
+    const b = mount(StatusBadge, { props: { status: 'RUNNING' } })
+    expect(b.attributes('title')).toBe('RUNNING')
+    expect(b.attributes('data-state')).toBeUndefined()
+    const external = mount(StatusBadge, { props: { status: 'RUNNING' }, attrs: { 'data-state': 'saving' } })
+    expect(external.attributes('data-state')).toBe('saving')
+  })
 })
