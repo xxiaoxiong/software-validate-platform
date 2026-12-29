@@ -6,6 +6,7 @@ import { api, openGuestDownload } from '../../api'
 import { formatTime } from '../../app/presentation'
 import { confirmAction } from '../../app/confirm'
 import StatePanel from '../../components/ui/StatePanel.vue'
+import ModalDialog from '../../components/ui/ModalDialog.vue'
 import DiagnosticId from '../../components/ui/DiagnosticId.vue'
 import MotionProgress from '../../components/ui/MotionProgress.vue'
 
@@ -29,6 +30,10 @@ const fileNotice = ref('')
 const fileBusy = ref('')
 const openedFile = ref<Record<string, any> | null>(null)
 const editContent = ref('')
+const fileModalOpen = ref(false)
+const fileModalPath = ref('')
+const fileModalError = ref('')
+const fileModalNotice = ref('')
 let listingRevision = 0
 let readingRevision = 0
 let mounted = true
@@ -99,37 +104,53 @@ async function loadFiles(path: string) {
 }
 
 async function openGuestEntry(entry: Record<string, any>) {
-  if (entry.is_dir) { openedFile.value = null; await loadFiles(entry.path); return }
+  if (entry.is_dir) { closeFileModal(); await loadFiles(entry.path); return }
   const revision = ++readingRevision
+  fileModalOpen.value = true
+  fileModalPath.value = entry.path
+  fileModalError.value = ''
+  fileModalNotice.value = ''
+  openedFile.value = null
+  editContent.value = ''
   fileBusy.value = 'read'
   fileError.value = ''
   try {
     const data = await api.readFile(props.projectId, sandboxId.value, entry.path)
-    if (revision !== readingRevision || !mounted) return
+    if (revision !== readingRevision || !mounted || !fileModalOpen.value) return
     openedFile.value = data
     editContent.value = data.content
   } catch (failure: any) {
-    if (revision === readingRevision) { fileError.value = failure.message; fileErrorRequestId.value = failure.requestId || '' }
+    if (revision === readingRevision && fileModalOpen.value) fileModalError.value = failure.message
   } finally {
     if (revision === readingRevision) fileBusy.value = ''
   }
+}
+
+function closeFileModal() {
+  fileModalOpen.value = false
+  readingRevision += 1
+  if (fileBusy.value === 'read') fileBusy.value = ''
+  openedFile.value = null
+  editContent.value = ''
+  fileModalError.value = ''
+  fileModalNotice.value = ''
 }
 
 async function saveGuestFile() {
   if (!openedFile.value || !props.canWrite || fileBusy.value) return
   if (!await confirmAction(`保存会覆盖 Guest 文件 ${openedFile.value.path}，确认写入？`, { title: '保存 Guest 文件', confirmLabel: '确认覆盖保存' })) return
   fileBusy.value = 'write'
-  fileError.value = ''
+  fileModalError.value = ''
+  fileModalNotice.value = ''
   try {
     const receipt = await api.writeFile(props.projectId, sandboxId.value, {
       path: openedFile.value.path, content: editContent.value, expected_sha256: openedFile.value.sha256,
     })
     openedFile.value = { ...openedFile.value, sha256: receipt.sha256 || openedFile.value.sha256 }
-    fileNotice.value = `已保存 Guest 文件 ${openedFile.value.path}`
+    fileModalNotice.value = `已保存 Guest 文件 ${openedFile.value.path}`
     await loadFiles(filePath.value)
   } catch (failure: any) {
-    fileError.value = failure.message
-    fileErrorRequestId.value = failure.requestId || ''
+    fileModalError.value = failure.message
   } finally {
     fileBusy.value = ''
   }
@@ -417,17 +438,20 @@ onBeforeUnmount(() => {
     </div>
     <StatePanel v-else-if="sandboxRunning" title="目录为空或不可读" detail="可切换到其它目录，或通过「传输文件」上传制品到该目录。" />
 
-    <div v-if="openedFile" class="file-viewer">
-      <header class="row between wrap">
-        <div><strong>{{ openedFile.path }}</strong><span class="muted small"> SHA-256 {{ String(openedFile.sha256 || '').slice(0, 16) }}…</span></div>
-        <div class="row">
+    <ModalDialog v-model:open="fileModalOpen" :title="'Guest 文件 · ' + (openedFile?.path || fileModalPath)" close-text="关闭" width="min(980px, calc(100vw - 32px))" data-testid="guest-file-modal" @close="closeFileModal">
+      <p v-if="fileModalError" class="inline-error" role="alert">{{ fileModalError }}</p>
+      <StatePanel v-if="fileBusy === 'read' && !openedFile && !fileModalError" kind="loading" title="正在读取 Guest 文件…" />
+      <div v-if="openedFile" class="file-modal-body">
+        <p class="muted small file-meta">SHA-256 {{ String(openedFile.sha256 || '').slice(0, 16) }}…</p>
+        <p v-if="fileModalNotice" class="muted" role="status">{{ fileModalNotice }}</p>
+        <textarea v-model="editContent" rows="16" spellcheck="false" :readonly="!canWrite" aria-label="Guest 文件内容"></textarea>
+        <p v-if="!canWrite" class="muted small">当前角色只读；修改 Guest 文件需要工程师或管理员权限。</p>
+        <div class="dialog-actions">
           <button v-if="canWrite" type="button" class="primary" :disabled="fileBusy === 'write'" @click="saveGuestFile">{{ fileBusy === 'write' ? '保存中…' : '保存修改' }}</button>
-          <button type="button" @click="openedFile = null">关闭</button>
+          <button type="button" @click="closeFileModal">关闭</button>
         </div>
-      </header>
-      <textarea v-model="editContent" rows="14" spellcheck="false" :readonly="!canWrite" aria-label="Guest 文件内容"></textarea>
-      <p v-if="!canWrite" class="muted small">当前角色只读；修改 Guest 文件需要工程师或管理员权限。</p>
-    </div>
+      </div>
+    </ModalDialog>
 
     <dialog ref="transferDialog" class="confirm-dialog ws-modal" aria-labelledby="ws-transfer-title" @cancel.prevent="closeTransfer">
       <form class="dialog-form" @submit.prevent="transferFilesNow">
@@ -491,3 +515,9 @@ onBeforeUnmount(() => {
     </dialog>
   </section>
 </template>
+
+<style scoped>
+.file-modal-body { display: grid; gap: 8px; }
+.file-meta { margin: 0; }
+.file-modal-body textarea { width: 100%; box-sizing: border-box; font-family: var(--font-code); font-size: 12px; line-height: 1.55; }
+</style>

@@ -8,6 +8,7 @@ import DataTable from '../components/ui/DataTable.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import Pagination from '../components/ui/Pagination.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
+import ModalDialog from '../components/ui/ModalDialog.vue'
 import { formatTime, jobLabel, jobStage } from '../app/presentation'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, waitJob } from '../api'
@@ -25,6 +26,10 @@ const busy = ref('')
 const error = ref('')
 const notice = ref('')
 const reconciliation = ref(null)
+const reconcileOpen = ref(false)
+const reconcileNodeName = ref('')
+const reconcileError = ref('')
+let reconcileSeq = 0
 const job = ref(null)
 
 const images = ref([])
@@ -409,25 +414,37 @@ async function syncNode(node) {
 
 async function reconcileNode(node) {
   if (!await confirmAction(`对账节点 ${node.name}：将比对数据库与实际域列表，缺失的域会被标记 ERROR。确认执行？`)) return
+  const mySeq = ++reconcileSeq
   error.value = ''
   notice.value = ''
-  busy.value = `对账节点 ${node.name}`
-  job.value = null
+  reconcileError.value = ''
+  reconcileNodeName.value = node.name
   reconciliation.value = null
+  reconcileOpen.value = true
+  const busyLabel = `对账节点 ${node.name}`
+  busy.value = busyLabel
+  job.value = null
   try {
     const data = await api.reconcileNode(node.id, props.projectId)
     job.value = await waitJob(data.job_id, { timeoutMs: 600000, intervalMs: 2000 })
-    if (jobFailed(job.value)) {
-      error.value = `对账任务失败：${jobErrorText(job.value) || job.value.status}`
-    } else {
-      reconciliation.value = { nodeId: node.id, ...(job.value.result || {}) }
+    if (mySeq === reconcileSeq) {
+      if (jobFailed(job.value)) reconcileError.value = `对账任务失败：${jobErrorText(job.value) || job.value.status}`
+      else reconciliation.value = { nodeId: node.id, ...(job.value.result || {}) }
     }
     await loadNodes()
   } catch (e) {
-    error.value = e.message
+    if (mySeq === reconcileSeq) reconcileError.value = e.message
+    else error.value = ''
   } finally {
-    busy.value = ''
+    if (busy.value === busyLabel) busy.value = ''
   }
+}
+
+function closeReconcile() {
+  reconcileSeq += 1
+  reconcileOpen.value = false
+  reconciliation.value = null
+  reconcileError.value = ''
 }
 
 async function changeAdmission(node) {
@@ -504,6 +521,31 @@ watch(section, value => {
       <nav class="section-nav" aria-label="系统管理栏目">
         <button v-for="item in sections" :key="item.id" :aria-pressed="section === item.id" @click="chooseSection(item.id)">{{ item.label }}</button>
       </nav>
+      <ModalDialog v-model:open="reconcileOpen" title="节点对账结果" data-testid="node-reconciliation-modal" @close="closeReconcile">
+        <p v-if="reconcileError" class="inline-error" role="alert">{{ reconcileError }}</p>
+        <StatePanel v-else-if="!reconciliation" kind="loading" title="正在执行节点对账…" detail="正在比对数据库与实际域列表，完成后在此显示结果。" />
+        <div v-else class="reconcile-body">
+          <p class="muted">执行节点：{{ reconcileNodeName }}</p>
+          <p>缺失域 {{ reconciliation.missing?.length || 0 }} · 孤儿域 {{ reconciliation.orphans?.length || 0 }} · 待清理沙箱 {{ reconciliation.pending_cleanup?.length || 0 }}</p>
+          <dl v-if="reconciliation.missing?.length || reconciliation.orphans?.length ||
+            reconciliation.orphan_overlays?.length || reconciliation.orphan_networks?.length">
+            <template v-for="[key, title] in [['missing', '缺失域'], ['orphans', '孤儿域'],
+              ['orphan_overlays', '未登记覆盖盘'], ['orphan_networks', '未登记网络']]" :key="key">
+              <template v-if="reconciliation[key]?.length">
+                <dt>{{ title }}</dt>
+                <dd v-for="name in reconciliation[key]" :key="name"><code>{{ name }}</code></dd>
+              </template>
+            </template>
+          </dl>
+          <ul v-if="reconciliation.pending_cleanup?.length">
+            <li v-for="item in reconciliation.pending_cleanup" :key="item.sandbox_id">
+              <RouterLink :to="{ name: 'sandbox-detail', params: { projectId: item.project_id, sandboxId: item.sandbox_id } }" @click="closeReconcile">沙箱 #{{ item.sandbox_id }}</RouterLink>
+              · {{ item.domain_present ? '域仍存在' : '未观测到域' }}
+              · {{ { PENDING: '待清理', FAILED: '清理失败' }[item.cleanup_status] || (item.manual_recovery ? '需人工恢复' : '清理中') }}
+            </li>
+          </ul>
+        </div>
+      </ModalDialog>
       <dialog ref="nodeDialog" class="confirm-dialog" aria-labelledby="node-create-title" @close="nodeForm.agent_token = ''">
         <form class="dialog-form" @submit.prevent="registerNode">
           <h2 id="node-create-title">登记执行节点</h2>
@@ -724,27 +766,7 @@ watch(section, value => {
               <button :disabled="!!busy" @click="changeAdmission(node)">{{ node.enabled ? '暂停准入' : '恢复准入' }}</button>
             </div>
           </div>
-          <section v-if="reconciliation?.nodeId === node.id" class="surface node-reconciliation" aria-label="节点对账结果">
-            <h4>节点对账结果</h4>
-            <p role="status">缺失域 {{ reconciliation.missing?.length || 0 }} · 孤儿域 {{ reconciliation.orphans?.length || 0 }} · 待清理沙箱 {{ reconciliation.pending_cleanup?.length || 0 }}</p>
-            <dl v-if="reconciliation.missing?.length || reconciliation.orphans?.length ||
-              reconciliation.orphan_overlays?.length || reconciliation.orphan_networks?.length">
-              <template v-for="[key, title] in [['missing', '缺失域'], ['orphans', '孤儿域'],
-                ['orphan_overlays', '未登记覆盖盘'], ['orphan_networks', '未登记网络']]" :key="key">
-                <template v-if="reconciliation[key]?.length">
-                  <dt>{{ title }}</dt>
-                  <dd v-for="name in reconciliation[key]" :key="name"><code>{{ name }}</code></dd>
-                </template>
-              </template>
-            </dl>
-            <ul v-if="reconciliation.pending_cleanup?.length">
-              <li v-for="item in reconciliation.pending_cleanup" :key="item.sandbox_id">
-                <RouterLink :to="{ name: 'sandbox-detail', params: { projectId: item.project_id, sandboxId: item.sandbox_id } }">沙箱 #{{ item.sandbox_id }}</RouterLink>
-                · {{ item.domain_present ? '域仍存在' : '未观测到域' }}
-                · {{ { PENDING: '待清理', FAILED: '清理失败' }[item.cleanup_status] || (item.manual_recovery ? '需人工恢复' : '清理中') }}
-              </li>
-            </ul>
-          </section>
+
           <dl class="admin-node-facts">
             <div><dt>架构</dt><dd>{{ node.arch || node.capabilities?.arch || '待同步' }}</dd></div>
             <div><dt>KVM</dt><dd>{{ node.capabilities?.kvm ? '可用' : '未确认可用' }}</dd></div>
@@ -893,7 +915,7 @@ watch(section, value => {
 .admin-node-facts dt { color: var(--muted); font-size: 12px; }
 .admin-node-facts dd { margin: 4px 0 0; }
 .admin-node-details summary { cursor: pointer; color: var(--brand-text); }
-.node-reconciliation { padding: var(--space-3); overflow-wrap: anywhere; }
+.reconcile-body { overflow-wrap: anywhere; display: grid; gap: var(--space-3); }
 .admin-audit-table table { min-width: 46rem; }
 .migration-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--brand-line); background: var(--brand-soft); border-radius: 6px; margin-bottom: 10px; }
 .code-error-text { color: var(--code-error-text); }

@@ -22,7 +22,7 @@ def reconcile(page, client, artifact_name):
     job_id = submitted.value.json()["job_id"]
     job = wait_job(client, job_id, timeout=75)
     assert job["status"] == "SUCCEEDED"
-    result = panel.get_by_role("region", name="节点对账结果", exact=True)
+    result = page.get_by_role("dialog", name="节点对账结果", exact=True)
     expect(result).to_be_visible()
     expect(page.get_by_role("link", name=f"执行节点对账 #{job_id}", exact=True)).to_be_visible()
     no_overflow(page)

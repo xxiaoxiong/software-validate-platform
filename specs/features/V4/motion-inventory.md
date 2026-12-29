@@ -18,7 +18,7 @@
 | 主题与构建版本 | 账号菜单内版本与构建指纹展示 | `tokens.css`、`styles/*` | 基线仅浅色 `color-scheme: light` |
 | 验证工作台 | `/projects/:projectId/dashboard` | `views/Workbench.vue`、`views/ValidationTasks.vue` | 看板/全部任务视图切换、筛选、批量选择/删除、轮询自动刷新、行内进度条、深链 query |
 | 环境资产（画像/快照/详情） | `/environments`、`/environments/:snapshotId` | `views/Environments.vue`、`EnvironmentSnapshotFacts.vue` | 客户/模板左右布局、导入/新建 dialog、导入进度/错误、拖拽导入 JSON、画像事实表 |
-| 软件交付（产品/制品/上传） | `/products`、`/products/:productId` | `views/Products.vue`、`ArtifactAnalysis.vue` | 产品/制品清单、批量删除、上传卡（hash/upload/verify/finalize/done）、暂停/取消、分析侧块 |
+| 软件交付（产品/制品/上传） | `/products`、`/products/:productId` | `views/Products.vue`、`ArtifactAnalysis.vue` | 产品/制品清单、批量删除、上传卡（hash/upload/verify/finalize/done）、暂停/取消、制品分析弹窗（ModalDialog 原生模态） |
 | 三步新建验证 | `/validation/new` | `views/NewValidation.vue`、`features/validation/{EnvTargetStep,DeliveryStep,DeployConfirmStep}.vue` | `v-show` 三步、草稿保存/冲突/恢复、拖拽区、分文件上传队列、预览 dialog、自动预检、预检过期/风险确认滚动 |
 | 任务工作区 | `/validation/:taskId`、`/validation/:taskId/attempts/:attemptId` | `views/TaskWorkspace.vue`、`features/workspace/*` | 11 个 `ws-tabs` 标签、阶段条、唯一主操作、失败卡、日志 SSE、文件上传/下载与传输 dialog、手工模式、入口、验收、证据、诊断嵌入、新建尝试/导出诊断 dialog、`ws-more-menu` |
 | 沙箱与终端 | `/sandboxes`、`/sandboxes/:sandboxId` | `views/Sandboxes.vue`、`views/SandboxDetail.vue`、`GuestTerminal.vue` | 列表生命周期 `details` 菜单、创建/快照/传输 dialog、下载进度、终端 WS/xterm、应用预览面板 |

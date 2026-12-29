@@ -4,6 +4,7 @@ import { Download, Plus, RotateCw, XCircle } from '@lucide/vue'
 import StatusBadge from '../../components/ui/StatusBadge.vue'
 import MotionProgress from '../../components/ui/MotionProgress.vue'
 import StatePanel from '../../components/ui/StatePanel.vue'
+import ModalDialog from '../../components/ui/ModalDialog.vue'
 import DiagnosticId from '../../components/ui/DiagnosticId.vue'
 import {
   cancelExport, createExport, downloadExport, fetchExportDetail, fetchExports, previewExport,
@@ -54,7 +55,9 @@ const historyLoading = ref(false)
 const historyError = ref('')
 const downloadingId = ref('')
 const downloadNotice = ref('')
-const expandedId = ref('')
+const coverageRow = ref<ExportItem | null>(null)
+const coverageLoading = ref(false)
+let coverageSeq = 0
 const detailCache = ref<Record<string, ExportItem>>({})
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -238,17 +241,23 @@ async function onDownload(row: ExportItem) {
   }
 }
 
-async function toggleExpand(row: ExportItem) {
-  if (expandedId.value === row.id) {
-    expandedId.value = ''
-    return
-  }
-  expandedId.value = row.id
+async function openCoverage(row: ExportItem) {
+  const seq = ++coverageSeq
+  coverageRow.value = row
+  coverageLoading.value = true
   try {
     detailCache.value[row.id] = await fetchExportDetail(props.systemScope ? null : props.projectId, row.id, props.systemScope)
   } catch {
     // 详情加载失败时仍展示列表内已有字段
+  } finally {
+    if (seq === coverageSeq) coverageLoading.value = false
   }
+}
+
+function closeCoverage() {
+  coverageSeq += 1
+  coverageRow.value = null
+  coverageLoading.value = false
 }
 
 function stateLabel(state: string) {
@@ -385,16 +394,7 @@ onBeforeUnmount(() => {
                   <button v-if="['FAILED', 'CANCELLED', 'EXPIRED'].includes(row.state) && canExport" type="button" class="link-button" :disabled="creating" @click="onRetry(row)">
                     <RotateCw :size="13" aria-hidden="true" />重试
                   </button>
-                  <button type="button" class="link-button" @click="toggleExpand(row)">覆盖/缺失</button>
-                </td>
-              </tr>
-              <tr v-if="expandedId === row.id" class="expand-row">
-                <td colspan="7">
-                  <div class="coverage-detail v4-mono">
-                    <div>export_id：{{ row.id }} · 文件 SHA256：{{ row.file_sha256 || '—' }}</div>
-                    <div v-if="row.error?.message" class="bad-text">错误：{{ row.error.message }}</div>
-                    <pre>{{ JSON.stringify(coverageSummary(row), null, 2) }}</pre>
-                  </div>
+                  <button type="button" class="link-button" :data-testid="'export-coverage-' + row.id" @click="openCoverage(row)">覆盖/缺失</button>
                 </td>
               </tr>
             </template>
@@ -402,6 +402,16 @@ onBeforeUnmount(() => {
         </table>
       </div>
     </section>
+    <ModalDialog :open="Boolean(coverageRow)" :title="'导出覆盖与缺失 · ' + (coverageRow?.id || '')" close-text="关闭" data-testid="export-coverage-modal" @update:open="v => { if (!v) closeCoverage() }">
+      <template v-if="coverageRow">
+        <p v-if="coverageLoading" class="muted small-note" role="status">正在读取最新覆盖详情…</p>
+        <div class="coverage-detail v4-mono">
+          <div>export_id：{{ coverageRow.id }} · 文件 SHA256：{{ (detailCache[coverageRow.id] || coverageRow).file_sha256 || coverageRow.file_sha256 || '—' }}</div>
+          <div v-if="coverageRow.error?.message" class="bad-text">错误：{{ coverageRow.error.message }}</div>
+          <pre>{{ JSON.stringify(coverageSummary(coverageRow), null, 2) }}</pre>
+        </div>
+      </template>
+    </ModalDialog>
   </div>
 </template>
 

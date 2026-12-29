@@ -117,7 +117,7 @@ def main():
         with page.expect_response(re.compile(rf"/artifacts/{target['id']}$")) as opened:
             action.click()
         assert opened.value.status == 200 and opened.value.json()["analysis"] == target["analysis"]
-        detail = page.get_by_role("region", name=re.compile(rf"制品分析 · #{target['id']} "))
+        detail = page.get_by_role("dialog", name=re.compile(rf"制品分析 · #{target['id']} "))
         expect(detail).to_be_focused()
         detail.get_by_role("button", name="关闭分析", exact=True).click()
         expect(action).to_be_focused()

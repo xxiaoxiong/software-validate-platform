@@ -61,7 +61,7 @@ def open_analysis(page, artifact):
     name = page.get_by_role("rowheader", name=artifact["name"], exact=True).or_(page.get_by_role("cell", name=artifact["name"], exact=True))
     row = page.get_by_role("row").filter(has=name)
     row.get_by_role("button", name="查看分析", exact=True).click()
-    section = page.get_by_role("region", name=re.compile(rf"制品分析 · #{artifact['id']}\b"))
+    section = page.get_by_role("dialog", name=re.compile(rf"制品分析 · #{artifact['id']}\b"))
     expect(section).to_be_visible()
     return section
 

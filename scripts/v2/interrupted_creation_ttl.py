@@ -46,7 +46,7 @@ def check_reconciliation(client, settings, scope, sandbox, *, retained):
         result = job["result"]
         assert sandbox["domain_name"] not in result["orphans"] and sandbox["domain_name"] not in result["missing"]
         matches = [row for row in result["pending_cleanup"] if row["sandbox_id"] == sandbox["id"]]
-        panel = card.get_by_role("region", name="节点对账结果", exact=True)
+        panel = page.get_by_role("dialog", name="节点对账结果", exact=True)
         expect(panel).to_be_visible()
         if retained:
             assert len(matches) == 1 and matches[0]["domain_present"] and matches[0]["manual_recovery"]

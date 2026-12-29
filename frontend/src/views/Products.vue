@@ -11,6 +11,7 @@ import { confirmAction } from '../app/confirm'
 import ChecklistEditor from '../components/domain/ChecklistEditor.vue'
 import RecipeEditor from '../components/domain/RecipeEditor.vue'
 import ArtifactAnalysis from '../components/domain/ArtifactAnalysis.vue'
+import ModalDialog from '../components/ui/ModalDialog.vue'
 import ArtifactFilePicker from '../components/domain/ArtifactFilePicker.vue'
 import ProductValidationHistory from '../components/domain/ProductValidationHistory.vue'
 import DataTable from '../components/ui/DataTable.vue'
@@ -130,9 +131,14 @@ const canCancelUpload = computed(() => !cancellingUpload.value && uploadProgress
   (uploading.value || Boolean(uploadSession.value)))
 
 const analyzingId = ref(null)
+const analysisOpen = ref(false)
 const analysisArtifact = ref(null)
 const requestedAnalysis = ref(null)
 const analysisError = ref('')
+const analysisModalTitle = computed(() => {
+  if (analysisArtifact.value) return `制品分析 · #${analysisArtifact.value.id} ${analysisArtifact.value.name || ''}`.trim()
+  return `制品分析${requestedAnalysis.value ? ' · #' + requestedAnalysis.value : ''}`
+})
 let analysisRequest
 let analysisTrigger
 
@@ -176,29 +182,32 @@ async function showAnalysis(artifact, trigger) {
   analysisRequest?.abort()
   const request = new AbortController()
   analysisRequest = request
+  analysisOpen.value = true
   requestedAnalysis.value = artifact.id
   analysisArtifact.value = null
   analysisError.value = ''
-  analysisTrigger = trigger
+  if (trigger) analysisTrigger = trigger
   try {
     const detail = await api.artifact(props.projectId, artifact.id, request.signal)
-    if (!request.signal.aborted) analysisArtifact.value = detail
+    if (!request.signal.aborted && analysisOpen.value && requestedAnalysis.value === artifact.id) analysisArtifact.value = detail
   } catch (e) {
-    if (!request.signal.aborted) analysisError.value = e.message
+    if (!request.signal.aborted && analysisOpen.value && requestedAnalysis.value === artifact.id) analysisError.value = e.message
   }
 }
 
 function clearAnalysis() {
   analysisRequest?.abort()
+  analysisOpen.value = false
   analysisArtifact.value = null
   requestedAnalysis.value = null
   analysisError.value = ''
 }
 
 function closeAnalysis() {
+  const t = analysisTrigger
   clearAnalysis()
-  analysisTrigger?.focus()
   analysisTrigger = null
+  if (t?.isConnected && typeof t.focus === 'function') t.focus({ preventScroll: true })
 }
 
 function versionOptions() {
@@ -510,23 +519,27 @@ onBeforeUnmount(() => {
 
 async function analyze(artifact, trigger) {
   if (analyzingId.value) return
-  const list = inventoryRequest
+  analysisRequest?.abort()
+  const request = new AbortController()
+  analysisRequest = request
   error.value = ''
   message.value = ''
   permissionDenied.value = false
   analyzingId.value = artifact.id
+  analysisOpen.value = true
+  requestedAnalysis.value = artifact.id
+  analysisArtifact.value = null
+  analysisError.value = ''
+  if (trigger) analysisTrigger = trigger
   try {
     const result = await api.analyzeArtifact(props.projectId, artifact.id)
-    if (list === inventoryRequest && inventory.value === 'artifact') {
-      clearAnalysis()
-      analysisTrigger = trigger
-      analysisArtifact.value = result
-    }
     const index = inventoryRows.value.findIndex((a) => a.id === result.id)
     if (inventory.value === 'artifact' && index >= 0) inventoryRows.value[index] = { ...inventoryRows.value[index], ...result }
+    if (analysisOpen.value && requestedAnalysis.value === artifact.id) analysisArtifact.value = result
     message.value = `制品 #${result.id} 分析完成：${result.state}`
   } catch (e) {
-    handleError(e)
+    if (analysisOpen.value && requestedAnalysis.value === artifact.id) analysisError.value = e.message || '制品重新分析失败'
+    else handleError(e)
   } finally {
     analyzingId.value = null
   }
@@ -775,12 +788,13 @@ onMounted(loadAll)
       </div>
     </div>
 
-    <ArtifactAnalysis v-if="inventory === 'artifact' && analysisArtifact" :artifact="analysisArtifact" @close="closeAnalysis" />
-    <StatePanel v-else-if="inventory === 'artifact' && requestedAnalysis" :kind="analysisError ? 'error' : 'loading'"
-      :title="analysisError ? '制品分析加载失败' : '正在读取制品分析'" :detail="analysisError">
-      <button v-if="analysisError" @click="showAnalysis({ id: requestedAnalysis }, analysisTrigger)">重试分析读取</button>
-      <button @click="closeAnalysis">关闭分析</button>
-    </StatePanel>
+    <ModalDialog v-model:open="analysisOpen" :title="analysisModalTitle" close-text="关闭分析" data-testid="artifact-analysis-modal" @close="closeAnalysis">
+      <StatePanel v-if="analysisError" kind="error" title="制品分析加载失败" :detail="analysisError">
+        <button type="button" @click="showAnalysis({ id: requestedAnalysis }, analysisTrigger)">重试分析读取</button>
+      </StatePanel>
+      <StatePanel v-else-if="!analysisArtifact" kind="loading" title="正在读取制品分析…" />
+      <ArtifactAnalysis v-else :artifact="analysisArtifact" />
+    </ModalDialog>
     <section v-if="inventory" ref="inventorySection" class="surface list-card" :aria-label="inventory === 'product' ? '产品清单' : '制品清单'" tabindex="-1">
       <header class="section-heading">
         <h2>{{ inventoryLabel }}列表</h2>

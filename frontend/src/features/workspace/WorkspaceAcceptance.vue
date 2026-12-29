@@ -6,6 +6,7 @@ import { formatTime } from '../../app/presentation'
 import { confirmAction } from '../../app/confirm'
 import StatusBadge from '../../components/ui/StatusBadge.vue'
 import StatePanel from '../../components/ui/StatePanel.vue'
+import ModalDialog from '../../components/ui/ModalDialog.vue'
 import DiagnosticId from '../../components/ui/DiagnosticId.vue'
 import ArtifactEvidencePicker from '../../components/domain/ArtifactEvidencePicker.vue'
 import type { SignoffInfo } from './types'
@@ -332,14 +333,10 @@ async function previewEvidence(entry: Record<string, any>) {
           </table>
         </div>
 
-        <div v-if="previewRow" class="file-viewer">
-          <div class="row between">
-            <strong>证据预览：{{ previewRow.item }}</strong>
-            <button type="button" @click="previewRow = null">关闭预览</button>
-          </div>
+        <ModalDialog :open="Boolean(previewRow)" :title="'证据预览 · ' + (previewRow?.item || '')" close-text="关闭预览" data-testid="evidence-preview-modal" @update:open="v => { if (!v) previewRow = null }">
           <StatePanel v-if="previewLoading" kind="loading" title="正在读取证据预览" />
-          <pre v-else class="log-viewer" tabindex="0">{{ previewText }}</pre>
-        </div>
+          <pre v-else class="log-viewer evidence-preview-text" tabindex="0">{{ previewText }}</pre>
+        </ModalDialog>
 
         <div v-if="canWrite" class="info-card">
           <h4>填写单项验收记录</h4>
@@ -393,3 +390,7 @@ async function previewEvidence(entry: Record<string, any>) {
     </section>
   </div>
 </template>
+
+<style scoped>
+.evidence-preview-text { max-height: 62vh; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>

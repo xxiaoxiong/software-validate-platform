@@ -1,12 +1,10 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { artifactArchitectures } from '../../app/presentation'
 import DataTable from '../ui/DataTable.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 
 const props = defineProps({ artifact: { type: Object, required: true } })
-defineEmits(['close'])
-const area = ref(null)
 const analysis = computed(() => props.artifact.analysis || {})
 const details = computed(() => analysis.value.details || {})
 const architectures = computed(() => artifactArchitectures(props.artifact))
@@ -21,19 +19,10 @@ const format = computed(() => {
   if (details.value.machine) return 'ELF'
   return valid.value ? labels[props.artifact.kind] || '未识别' : '未识别'
 })
-
-watch(() => props.artifact.id, async () => {
-  await nextTick()
-  area.value?.focus()
-}, { immediate: true })
 </script>
 
 <template>
-  <section ref="area" class="surface artifact-analysis" aria-labelledby="artifact-analysis-title" tabindex="-1">
-    <header class="section-heading">
-      <h2 id="artifact-analysis-title">制品分析 · #{{ artifact.id }} {{ artifact.name }}</h2>
-      <button type="button" @click="$emit('close')">关闭分析</button>
-    </header>
+  <div class="artifact-analysis-body" data-testid="artifact-analysis-body">
     <dl class="analysis-summary">
       <div><dt>架构</dt><dd>{{ architectures.length ? architectures.join('、') : '未识别' }}</dd></div>
       <div><dt>格式</dt><dd>{{ format }}</dd></div>
@@ -66,12 +55,11 @@ watch(() => props.artifact.id, async () => {
       <p class="muted">分析器 v{{ analysis.analyzer_version || '未知' }} · SHA-256 <code>{{ artifact.sha256 }}</code></p>
       <pre tabindex="0" aria-label="静态分析明细">{{ JSON.stringify(details, null, 2) }}</pre>
     </details>
-  </section>
+  </div>
 </template>
 
 <style scoped>
-.artifact-analysis { display: grid; gap: var(--space-4); padding: var(--space-4); min-width: 0; }
-.artifact-analysis h2 { overflow-wrap: anywhere; }
+.artifact-analysis-body { display: grid; gap: var(--space-4); min-width: 0; }
 .analysis-summary { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: var(--space-2); }
 .analysis-summary > div { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--r); }
 .analysis-summary dt { color: var(--muted); }
