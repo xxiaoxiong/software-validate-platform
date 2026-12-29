@@ -25,3 +25,11 @@
 - G12–G21 查询/聚合/导出/日志中心/自诊断：`app/diagnostics/{query,logs,export,retention,catalog,emit}.py`、`app/api/diagnostics.py`、`frontend/src/views/Diagnostics*.vue`、`TaskWorkspace` 诊断标签 → `backend/tests/v4/test_diagnostics_*.py`、前端 Vitest 与 `scripts/e2e/` Playwright。
 - B01–B15 与 CG04–CG06：前端设计系统 tokens、3 步新建、任务详情、共享领域组件、Wizard 兼容重定向 → `frontend/src/**/*.spec.ts` + `scripts/e2e/` Playwright 多尺寸截图与流程。
 - CG01–CG12 与 C01–C13 工程化：治理扫描、CI 多层、SBOM/校验和/provenance、威胁模型 → `scripts/ci/` 自检测试 `scripts/ci/test_governance_and_evidence.py`。
+
+## 5. 后续专项规格索引（独立台账，不覆盖本文件 §1–§4 与 `tasks.md` 的 V4.1 历史记录）
+- 动效与交互体验深度升级专项（来源 `docs/software-validate-platform_Trae动效与交互体验深度升级任务书.md`）：
+  - [Motion / Interaction 设计规范](motion-spec.md)（`specs/features/V4/motion-spec.md`）
+  - [全站状态变化审查台账 A01](motion-inventory.md)（`specs/features/V4/motion-inventory.md`）
+  - [专项任务状态追踪 MOTION_TASKS](motion-tasks.md)（`specs/features/V4/motion-tasks.md`）
+  - [V01–V24 验收记录](motion-acceptance.md)（`specs/features/V4/motion-acceptance.md`）
+  - [动效专项结项交付报告](motion-final-report.md)（`specs/features/V4/motion-final-report.md`）
