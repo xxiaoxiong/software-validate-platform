@@ -28,6 +28,9 @@ const checkFilter = ref('')
 const search = ref('')
 const liveLines = ref<string[]>([])
 const livePaused = ref(false)
+const liveFollow = ref(true)
+const livePendingCount = ref(0)
+const liveOverflow = ref(0)
 const reconnecting = ref(false)
 const liveLogEl = ref<HTMLElement | null>(null)
 const copyFeedback = ref('')
@@ -213,21 +216,99 @@ async function inspectRecovery() {
   }
 }
 
+function toggleLivePause() {
+  if (!livePaused.value) {
+    flushLiveNow()
+    livePaused.value = true
+  } else {
+    livePaused.value = false
+    flushLiveNow()
+    liveFollow.value = true
+    scrollLiveToBottom()
+  }
+}
+
+let flushLiveFn: (() => void) | null = null
+let scrollLiveFn: (() => void) | null = null
+
+function flushLiveNow() {
+  flushLiveFn?.()
+}
+
+function scrollLiveToBottom() {
+  scrollLiveFn?.()
+}
+
+function onLiveScroll() {
+  const el = liveLogEl.value
+  if (!el) return
+  liveFollow.value = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+}
+
 watch(() => [props.projectId, tailJobId.value], (_next, _prev, onCleanup) => {
   const jobId = tailJobId.value
   const projectId = props.projectId
   liveLines.value = []
   livePaused.value = false
+  liveFollow.value = true
+  livePendingCount.value = 0
+  liveOverflow.value = 0
   reconnecting.value = false
+  flushLiveFn = null
+  scrollLiveFn = null
   if (!jobId) return
   const control = new AbortController()
-  onCleanup(() => control.abort())
   const { signal } = control
+  const MAX_LINES = 4000
+  const buffer: string[] = []
+  const pending: string[] = []
   let cursor = 0
+  let flushTimer: ReturnType<typeof setTimeout> | null = null
+  let disposed = false
+
+  const flush = (force = false) => {
+    if (disposed) return
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer)
+      flushTimer = null
+    }
+    // 暂停显示期间新行进入有界暂存，不被丢弃；恢复时一次性并入显示
+    if ((!livePaused.value || force) && pending.length) {
+      for (const l of pending) buffer.push(l)
+      pending.length = 0
+    }
+    if (buffer.length > MAX_LINES) buffer.splice(0, buffer.length - MAX_LINES)
+    liveLines.value = buffer.slice()
+    livePendingCount.value = pending.length
+    liveOverflow.value = livePendingCount.value >= MAX_LINES ? 1 : 0
+    if (liveFollow.value && liveLogEl.value) {
+      nextTick(() => { if (!disposed && liveLogEl.value) liveLogEl.value.scrollTop = liveLogEl.value.scrollHeight })
+    }
+  }
+  const scheduleFlush = () => {
+    if (disposed || flushTimer !== null) return
+    flushTimer = setTimeout(() => flush(false), 80)
+  }
+  const scrollBottom = () => {
+    if (liveLogEl.value) liveLogEl.value.scrollTop = liveLogEl.value.scrollHeight
+  }
+  flushLiveFn = () => flush(false)
+  scrollLiveFn = scrollBottom
+
+  onCleanup(() => {
+    disposed = true
+    control.abort()
+    if (flushTimer !== null) clearTimeout(flushTimer)
+    flushTimer = null
+    pending.length = 0
+    buffer.length = 0
+    livePendingCount.value = 0
+    liveOverflow.value = 0
+  })
+
   const accept = (event: Record<string, any>) => {
-    if (signal.aborted || (typeof event.seq === 'number' && event.seq <= cursor)) return
+    if (signal.aborted || disposed || (typeof event.seq === 'number' && event.seq <= cursor)) return
     if (typeof event.seq === 'number') cursor = event.seq
-    if (livePaused.value) return
     reconnecting.value = false
     const payload = event.payload || {}
     const stageTag = payload.stage || event.stage || ''
@@ -235,10 +316,17 @@ watch(() => [props.projectId, tailJobId.value], (_next, _prev, onCleanup) => {
     const body = payload.stdout || (payload.stderr ? `[stderr] ${payload.stderr}` : '') || event.message || ''
     if (!body && !stageTag && !stepTag) return
     const line = `${formatLineTime(event.created_at)} ${stageTag ? `[${STAGE_LABELS[stageTag] || stageTag}] ` : ''}${stepTag ? stepTag + ' ' : ''}${body}`.trim()
-    const prev = liveLogEl.value
-    const followTail = !prev || prev.scrollHeight - prev.scrollTop - prev.clientHeight < 40
-    liveLines.value = [...liveLines.value.slice(-3999), line]
-    if (followTail) nextTick(() => { if (liveLogEl.value) liveLogEl.value.scrollTop = liveLogEl.value.scrollHeight })
+    if (livePaused.value) {
+      if (pending.length >= MAX_LINES) {
+        pending.shift()
+        liveOverflow.value = 1
+      }
+      pending.push(line)
+      livePendingCount.value = pending.length
+      return
+    }
+    buffer.push(line)
+    scheduleFlush()
   }
   void (async () => {
     while (!signal.aborted) {
@@ -262,7 +350,7 @@ watch(() => props.deployment?.id, () => {
   recoveryError.value = ''
 })
 
-onBeforeUnmount(() => { liveLines.value = [] })
+onBeforeUnmount(() => { liveLines.value = []; livePendingCount.value = 0 })
 </script>
 
 <template>
@@ -308,9 +396,10 @@ onBeforeUnmount(() => { liveLines.value = [] })
           <button type="button" :disabled="bulkLoading || !deployment?.steps?.some((s: any) => s.has_log)" @click="loadAllStepLogs">
             {{ bulkLoading ? '正在汇总历史日志…' : '汇总加载历史步骤日志' }}
           </button>
-          <button type="button" :disabled="!tailJobId" @click="livePaused = !livePaused">
-            <component :is="livePaused ? Play : Pause" :size="14" />{{ livePaused ? '继续追踪' : '暂停显示' }}
+          <button type="button" :disabled="!tailJobId" @click="toggleLivePause">
+            <component :is="livePaused ? Play : Pause" :size="14" />{{ livePaused ? `继续追踪${livePendingCount ? `（${livePendingCount} 条新日志）` : ''}` : '暂停显示' }}
           </button>
+          <button v-if="!liveFollow" type="button" class="link-button" data-testid="log-follow-latest" @click="liveFollow = true; flushLiveNow(); scrollLiveToBottom()">回到底部</button>
           <button type="button" @click="copyVisibleLogs"><Clipboard :size="14" />复制日志</button>
           <button type="button" @click="downloadVisibleLogs"><Download :size="14" />下载 .log</button>
         </div>
@@ -320,8 +409,8 @@ onBeforeUnmount(() => { liveLines.value = [] })
       <p v-if="diagRequestId" class="muted small">最近诊断关联 ID：<code>{{ diagRequestId }}</code> <DiagnosticId :request-id="diagRequestId" /></p>
 
       <section v-if="tailJobId || liveLines.length" class="info-card">
-        <h4>实时增量事件流（{{ liveLines.length }} 条，已脱敏）</h4>
-        <pre ref="liveLogEl" class="log-viewer" tabindex="0" aria-label="实时增量日志">{{ liveText || (livePaused ? '显示已暂停，点击「继续追踪」恢复。' : '等待新的步骤输出…') }}</pre>
+        <h4>实时增量事件流（{{ liveLines.length }} 条，已脱敏）<template v-if="livePaused"> · 显示已冻结{{ livePendingCount ? `，暂存 ${livePendingCount} 条新日志` : '' }}<template v-if="liveOverflow">（暂存已达 4000 条上限，超出部分仅保留最新）</template></template><template v-else-if="!liveFollow"> · 正在查看历史位置（自动跟随已暂停）</template></h4>
+        <pre ref="liveLogEl" class="log-viewer" tabindex="0" aria-label="实时增量日志" @scroll.passive="onLiveScroll">{{ liveText || (livePaused ? '显示已暂停，点击「继续追踪」恢复并查看暂存输出。' : '等待新的步骤输出…') }}</pre>
       </section>
 
       <template v-if="deployment">

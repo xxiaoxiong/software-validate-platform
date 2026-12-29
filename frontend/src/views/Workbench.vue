@@ -9,6 +9,7 @@ import { validationTaskRoute } from '../app/task-routes'
 import PageHeader from '../components/ui/PageHeader.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
+import MotionProgress from '../components/ui/MotionProgress.vue'
 import Pagination from '../components/ui/Pagination.vue'
 import ValidationTasks from './ValidationTasks.vue'
 
@@ -235,9 +236,11 @@ useAutoRefresh(() => { if (view.value === 'board') return load() }, { interval: 
                 <time class="wb-time" :datetime="item.updated_at">{{ shortTime(item.updated_at) }}</time>
               </p>
               <p v-if="item.hint" class="wb-item-hint" :title="item.hint">{{ item.hint }}</p>
-              <div v-if="item.active_job" class="wb-progress" role="progressbar" :aria-valuenow="item.stage_progress" aria-valuemin="0" aria-valuemax="100">
-                <span :style="{ width: item.stage_progress + '%' }"></span>
-              </div>
+              <MotionProgress
+                v-if="item.active_job" size="sm" label="当前任务执行进度"
+                :value="typeof item.stage_progress === 'number' && Number.isFinite(item.stage_progress) ? item.stage_progress : 0"
+                :max="100" :indeterminate="!(typeof item.stage_progress === 'number' && Number.isFinite(item.stage_progress))"
+              />
               <a v-if="item.app_url" class="wb-fixed-url" :href="item.app_url" target="_blank" rel="noopener noreferrer" :title="item.app_url">固定入口（授权隔离）</a>
               <div class="wb-item-actions">
                 <a v-if="item.app_url" class="button primary" :href="item.app_url" :data-busy="openingAppId === item.id" target="_blank" rel="noopener noreferrer" @click="openBoardApp(item, $event)">
@@ -264,8 +267,8 @@ useAutoRefresh(() => { if (view.value === 'board') return load() }, { interval: 
 <style scoped>
 .wb-page { display: flex; flex-direction: column; min-height: 0; }
 .wb-view-switch { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel-muted); }
-.wb-view-switch button { min-height: 28px; padding: 2px 10px; border-color: transparent; background: transparent; box-shadow: none; font-size: 12px; color: var(--muted); }
-.wb-view-switch button.active { background: var(--panel); color: var(--brand-text); border-color: var(--line); font-weight: 650; }
+.wb-view-switch button { min-height: 28px; padding: 2px 10px; border-color: transparent; background: transparent; box-shadow: none; font-size: 12px; color: var(--muted); font-weight: 600; transition: background-color var(--motion-dur-tab, 130ms) cubic-bezier(.2, .8, .2, 1), color var(--motion-dur-tab, 130ms) cubic-bezier(.2, .8, .2, 1), border-color var(--motion-dur-tab, 130ms) cubic-bezier(.2, .8, .2, 1); }
+.wb-view-switch button.active { background: var(--panel); color: var(--brand-text); border-color: var(--line); font-weight: 600; }
 .wb-page :deep(.page-header) { margin-bottom: 10px; }
 .wb-page :deep(.page-header h1) { font-size: 22px; }
 .wb-page :deep(.page-header p) { margin-top: 2px; }
@@ -283,9 +286,9 @@ useAutoRefresh(() => { if (view.value === 'board') return load() }, { interval: 
 .replay-control select { width: 230px; max-width: 100%; min-height: 32px; padding-block: 4px; }
 .wb-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); align-items: stretch; flex: 1 1 auto; min-height: 0; }
 .wb-column { min-width: 0; margin-bottom: 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.wb-column-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #b9c6d8 transparent; }
+.wb-column-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
 .wb-column-body::-webkit-scrollbar { width: 8px; }
-.wb-column-body::-webkit-scrollbar-thumb { background: #c3cfdf; border-radius: 999px; }
+.wb-column-body::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 999px; }
 .wb-column-body::-webkit-scrollbar-track { background: transparent; }
 .wb-column-body > .state-panel { margin: var(--space-2); }
 .wb-column-head { flex: none; display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel-muted); border-radius: var(--r) var(--r) 0 0; }
@@ -303,8 +306,6 @@ useAutoRefresh(() => { if (view.value === 'board') return load() }, { interval: 
 .wb-meta-sub { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-time { flex: none; color: var(--muted); margin-inline-start: auto; }
 .wb-item-hint { margin: 0; color: var(--warn); font-size: 12px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wb-progress { height: 4px; background: var(--panel-muted); border-radius: 999px; overflow: hidden; border: 1px solid var(--line); }
-.wb-progress span { display: block; height: 100%; background: var(--brand); }
 .wb-item-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 3px; }
 .wb-item-actions .button { min-height: 28px; padding: 3px 10px; font-size: 12px; gap: 5px; }
 .wb-fixed-url { display: inline-block; font-size: 11px; color: var(--muted); text-decoration: none; padding: 0 0 2px; }

@@ -1,5 +1,6 @@
 <script setup>
 import PageHeader from "../components/ui/PageHeader.vue"
+import { timeoutSignal } from '../app/request-scope'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { FileUp, Plus } from '@lucide/vue'
@@ -510,7 +511,7 @@ async function saveSnapshot() {
   snapshotDetailError.value = ''
   snapshotDownloading.value = true
   try {
-    await downloadSnapshot(props.projectId, snapshotDetail.value, AbortSignal.timeout(45000))
+    await downloadSnapshot(props.projectId, snapshotDetail.value, timeoutSignal(45000))
   } catch (failure) {
     snapshotDetailError.value = describeError(failure)
   } finally {

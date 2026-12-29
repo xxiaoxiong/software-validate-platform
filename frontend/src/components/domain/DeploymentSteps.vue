@@ -7,6 +7,7 @@ import { delay } from '../../app/request-scope'
 import DataTable from '../ui/DataTable.vue'
 import StatePanel from '../ui/StatePanel.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
+import MotionProgress from '../ui/MotionProgress.vue'
 
 const props = defineProps({ projectId: { type: Number, required: true }, run: { type: Object, required: true }, canInspectRecovery: Boolean })
 const open = ref(null)
@@ -65,7 +66,58 @@ function stepTitle(name) {
 }
 
 function transferSize(bytes) {
-  return bytes >= 1024 ** 2 ? `${(bytes / 1024 ** 2).toFixed(1)} MiB` : `${(bytes / 1024).toFixed(1)} KiB`
+  const n = Number(bytes)
+  if (!Number.isFinite(n) || n < 0) return '—'
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)} GiB`
+  if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MiB`
+  return `${(n / 1024).toFixed(1)} KiB`
+}
+
+const MAX_LIVE_CHARS = 256 * 1024
+let pendingChunk = ''
+let pendingNotice = ''
+let pendingSeq = null
+let flushTimer = null
+
+function clearLiveFlush() {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+  pendingChunk = ''
+  pendingNotice = ''
+}
+
+function flushLiveOutput() {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+  if (!liveStep.value || pendingSeq !== liveStep.value.sequence) {
+    pendingChunk = ''
+    pendingNotice = ''
+    return
+  }
+  if (!pendingChunk && !pendingNotice) return
+  const prev = liveLog.value
+  const followTail = !prev || prev.scrollHeight - prev.scrollTop - prev.clientHeight < 24
+  const combined = liveStep.value.text + pendingChunk
+  const overflowed = combined.length > MAX_LIVE_CHARS
+  liveStep.value.text = overflowed ? combined.slice(combined.length - MAX_LIVE_CHARS) : combined
+  if (pendingNotice) liveStep.value.notice = pendingNotice
+  if (overflowed && !liveStep.value.notice) liveStep.value.notice = '实时窗口仅保留最近输出，完整日志请点击下方步骤「查看日志」。'
+  pendingChunk = ''
+  pendingNotice = ''
+  if (followTail) {
+    nextTick(() => {
+      if (liveLog.value && liveStep.value) liveLog.value.scrollTop = liveLog.value.scrollHeight
+    })
+  }
+}
+
+function scheduleLiveFlush() {
+  if (flushTimer !== null) return
+  flushTimer = setTimeout(flushLiveOutput, 80)
 }
 
 function close(returnFocus = false) {
@@ -117,6 +169,8 @@ watch([() => props.projectId, () => props.run.id, () => props.run.job_id, active
     onCleanup(() => control.abort())
     liveStep.value = null
     reconnecting.value = false
+    clearLiveFlush()
+    onCleanup(() => clearLiveFlush())
     if (!jobId || !running) return
     const { signal } = control
     let cursor = 0
@@ -127,18 +181,22 @@ watch([() => props.projectId, () => props.run.id, () => props.run.job_id, active
       const { step_seq: sequence, stdout, stderr, notice, output_hidden: hidden,
         bytes_processed: processed, total_bytes: total } = event.payload || {}
       if (event.type === 'step_started') {
+        clearLiveFlush()
         liveStep.value = { sequence, name: event.message, hidden, text: '', notice: '', progress: null }
       } else if (liveStep.value?.sequence === sequence) {
-        if (event.type === 'step_finished') liveStep.value = null
         if (event.type === 'step_progress' && Number.isFinite(processed) && total > 0) {
           liveStep.value.progress = { processed, total }
         }
         if (event.type === 'step_output') {
-          const previous = liveLog.value
-          const followTail = !previous || previous.scrollHeight - previous.scrollTop - previous.clientHeight < 12
-          liveStep.value.text += (stdout || '') + (stderr ? `[stderr] ${stderr}` : '')
-          if (notice) liveStep.value.notice = notice
-          if (followTail) nextTick(() => { if (liveLog.value) liveLog.value.scrollTop = liveLog.value.scrollHeight })
+          pendingSeq = sequence
+          pendingChunk += (stdout || '') + (stderr ? `[stderr] ${stderr}` : '')
+          if (notice) pendingNotice = notice
+          scheduleLiveFlush()
+        }
+        if (event.type === 'step_finished') {
+          flushLiveOutput()
+          liveStep.value = null
+          clearLiveFlush()
         }
       }
     }
@@ -155,6 +213,7 @@ watch([() => props.projectId, () => props.run.id, () => props.run.job_id, active
     }
   }, { immediate: true })
 onBeforeUnmount(() => {
+  clearLiveFlush()
   request?.abort()
   recoveryRequest?.abort()
 })
@@ -186,7 +245,7 @@ onBeforeUnmount(() => {
       <p v-if="liveStep.hidden" class="muted">此步骤使用项目凭据，已隐藏命令输出。</p>
       <template v-else>
         <div v-if="liveStep.progress" class="step-progress">
-          <progress :value="liveStep.progress.processed" :max="liveStep.progress.total" :aria-label="stepTitle(liveStep.name) + '进度'" />
+          <MotionProgress :value="liveStep.progress.processed" :max="liveStep.progress.total" :label="stepTitle(liveStep.name) + '进度'" />
           <span>{{ transferSize(liveStep.progress.processed) }} / {{ transferSize(liveStep.progress.total) }}</span>
         </div>
         <pre v-if="liveStep.text" ref="liveLog" tabindex="0" aria-label="实时脱敏日志内容">{{ liveStep.text }}</pre>
@@ -240,5 +299,5 @@ onBeforeUnmount(() => {
 .recovery-panel { padding: var(--space-3); overflow-wrap: anywhere; }
 .recovery-panel p { padding: 0; }
 .step-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); padding: 0 var(--space-3) var(--space-3); }
-.step-progress progress { width: 100%; accent-color: var(--brand); }
+.step-progress .motion-progress { width: 100%; }
 </style>

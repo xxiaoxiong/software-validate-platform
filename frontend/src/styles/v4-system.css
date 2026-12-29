@@ -1,4 +1,4 @@
-/* V4 设计系统扩展：4/8 间距、低噪声工业面板、局部滚动、可访问反馈与骨架 */
+/* V4 设计系统扩展：4/8 间距、低噪声工业面板、局部滚动、可访问反馈与静态骨架 */
 :root {
   --v4-space-1: 4px;
   --v4-space-2: 8px;
@@ -9,9 +9,6 @@
   --v4-radius-sm: 4px;
   --v4-radius: 6px;
   --v4-radius-lg: 8px;
-  --v4-border: 1px solid #dde4ee;
-  --v4-shadow-sm: 0 1px 2px rgba(24, 35, 53, 0.06);
-  --v4-shadow-md: 0 4px 14px rgba(24, 35, 53, 0.08);
   --v4-title-size: clamp(20px, 1.6vw, 26px);
   --v4-body-size: 14px;
 }
@@ -24,15 +21,16 @@
   margin: -1px !important;
   overflow: hidden !important;
   clip: rect(0, 0, 0, 0) !important;
+  clip-path: inset(50%) !important;
   white-space: nowrap !important;
   border: 0 !important;
 }
 
 .v4-card {
-  background: var(--panel, #fff);
-  border: 1px solid var(--line, #dde4ee);
+  background: var(--panel);
+  border: 1px solid var(--line);
   border-radius: var(--v4-radius);
-  box-shadow: var(--v4-shadow-sm);
+  box-shadow: var(--shadow-sm);
   padding: 14px 16px;
   min-width: 0;
 }
@@ -68,7 +66,7 @@
 }
 
 .v4-mono {
-  font-family: var(--font-code, "Cascadia Code", Consolas, monospace);
+  font-family: var(--font-code);
   font-size: 12.5px;
   line-height: 1.55;
 }
@@ -85,26 +83,11 @@
   padding: 8px 0;
 }
 
+/* 静态骨架：避免每条 background-position 无限重绘；加载语义由 role=status 与文字承载 */
 .v4-skeleton-line {
   height: 13px;
   border-radius: 4px;
-  background: linear-gradient(90deg, #edf1f7 0%, #f6f8fc 50%, #edf1f7 100%);
-  background-size: 200% 100%;
-  animation: v4-skeleton-shimmer 1.4s ease-in-out infinite;
-}
-
-@keyframes v4-skeleton-shimmer {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .v4-skeleton-line {
-    animation: none !important;
-  }
-  *, *::before, *::after {
-    scroll-behavior: auto !important;
-  }
+  background: var(--skeleton-bg);
 }
 
 .v4-tag {
@@ -115,28 +98,28 @@
   border-radius: 4px;
   font-size: 12px;
   font-weight: 600;
-  background: var(--panel-muted, #f8fafc);
-  border: 1px solid var(--line, #dde4ee);
-  color: var(--muted, #4b5d75);
+  background: var(--panel-muted);
+  border: 1px solid var(--line);
+  color: var(--muted);
 }
 
-.v4-tag[data-tone="good"] { background: var(--pass-soft); color: var(--pass); border-color: #bcdcc9; }
-.v4-tag[data-tone="warn"] { background: var(--warn-soft); color: var(--warn); border-color: #ecd09d; }
-.v4-tag[data-tone="bad"] { background: var(--fail-soft); color: var(--fail); border-color: #edc2c8; }
-.v4-tag[data-tone="active"] { background: var(--brand-soft); color: var(--brand-text); border-color: #c8d8f8; }
+.v4-tag[data-tone="good"] { background: var(--pass-soft); color: var(--pass); border-color: var(--pass-line); }
+.v4-tag[data-tone="warn"] { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
+.v4-tag[data-tone="bad"] { background: var(--fail-soft); color: var(--fail); border-color: var(--fail-line); }
+.v4-tag[data-tone="active"] { background: var(--brand-soft); color: var(--brand-text); border-color: var(--brand-line); }
 
 .v4-inline-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 14px;
-  color: var(--muted, #4b5d75);
+  color: var(--muted);
   font-size: 12.5px;
 }
 
 .v4-empty-hint {
   padding: 18px 12px;
   text-align: center;
-  color: var(--muted, #4b5d75);
+  color: var(--muted);
   font-size: 13px;
 }

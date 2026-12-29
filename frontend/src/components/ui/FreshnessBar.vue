@@ -23,7 +23,7 @@ const showBanner = computed(() => Boolean(props.stale || props.offline || props.
     <WifiOff v-if="offline" :size="15" aria-hidden="true" />
     <TriangleAlert v-else :size="15" aria-hidden="true" />
     <span>
-      <strong>{{ offline ? '网络连接已断开' : '状态已过期 · 正在重连' }}</strong>
+      <strong>{{ offline ? '网络连接已断开（保留当前已显示数据）' : '状态已过期 · 正在重连（保留当前已显示数据）' }}</strong>
       <small>最后成功更新 {{ formatted }}<template v-if="error"> · {{ error }}</template></small>
     </span>
     <button type="button" class="freshness-retry" :disabled="reconnecting" @click="emit('retry')">
@@ -36,9 +36,10 @@ const showBanner = computed(() => Boolean(props.stale || props.offline || props.
 </template>
 
 <style scoped>
-.freshness-bar { display: flex; align-items: center; gap: 8px; padding: 7px 11px; border: 1px solid #e6c785; background: #fff8e7; color: #6b410b; border-radius: 6px; font-size: 13px; }
+.freshness-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 11px; border: 1px solid var(--warn-line); background: var(--warn-soft); color: var(--warn); border-radius: 6px; font-size: 13px; margin-bottom: 10px; }
 .freshness-bar span { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; flex: 1; min-width: 0; }
-.freshness-bar small { color: #7a531a; font-size: 12px; overflow-wrap: anywhere; }
-.freshness-retry { min-height: 28px; padding: 2px 8px; border: 1px solid #c9973f; background: #fff; color: #6b410b; border-radius: 5px; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
-.freshness-ok { font-size: 12px; color: var(--muted, #4b5d75); white-space: nowrap; }
+.freshness-bar strong { color: var(--warn); font-size: 12.5px; }
+.freshness-bar small { color: var(--text); font-size: 12px; overflow-wrap: anywhere; }
+.freshness-retry { min-height: 28px; padding: 2px 8px; border: 1px solid var(--warn-line); background: var(--panel); color: var(--warn); border-radius: 5px; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.freshness-ok { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 </style>

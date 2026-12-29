@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { CircleAlert, CircleCheck, Loader, Play, Plus, RefreshCw, Trash2 } from '@lucide/vue'
+import { CircleAlert, CircleCheck, LoaderCircle, Play, Plus, RefreshCw, Trash2 } from '@lucide/vue'
 import { api } from '../../api'
 import StatusBadge from '../../components/ui/StatusBadge.vue'
 import { formatBytes } from '../diagnostics/filterCodec'
@@ -312,12 +312,12 @@ function provenanceText(rule: Record<string, unknown>): string {
         <header class="sec-head">
           <div><h2 id="preflight-title">就绪预检与确认依据</h2><p class="muted small">草稿变更会自动使旧预检失效并触发重新检查；只显示当前仍存在的阻断/风险项。</p></div>
           <button type="button" :disabled="preflightBusy" data-testid="rerun-preflight-btn" @click="emit('run-preflight')">
-            <RefreshCw :size="14" :class="{ spin: preflightBusy }" />{{ preflightBusy ? '正在预检…' : '重新预检' }}
+            <RefreshCw :size="14" aria-hidden="true" />{{ preflightBusy ? '正在预检…' : '重新预检' }}
           </button>
         </header>
 
-        <div class="status-banner" :data-state="preflightBusy && preflightStale ? 'loading' : (ready ? 'ready' : (preflight ? 'blocked' : 'none'))" role="status">
-          <Loader v-if="preflightBusy" :size="18" class="spin" aria-hidden="true" />
+        <div class="status-banner" :data-state="preflightBusy ? 'loading' : (ready ? 'ready' : (preflight ? 'blocked' : 'none'))" role="status">
+          <LoaderCircle v-if="preflightBusy" :size="18" class="motion-spin" aria-hidden="true" />
           <CircleCheck v-else-if="ready" :size="18" aria-hidden="true" />
           <CircleAlert v-else :size="18" aria-hidden="true" />
           <div>
@@ -469,22 +469,23 @@ function provenanceText(rule: Record<string, unknown>): string {
 .endpoint-editor { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
 .row-between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
 .suggest-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.suggest-chip { min-height: 28px; font-size: 12px; padding: 2px 8px; background: var(--brand-soft); color: var(--brand-text); border-color: #c8d8f8; }
+.suggest-chip { min-height: 28px; font-size: 12px; padding: 2px 8px; background: var(--brand-soft); color: var(--brand-text); border-color: var(--brand-line); }
 .ep-row { display: grid; grid-template-columns: minmax(90px, 1.2fr) 88px 86px minmax(80px, 1fr) auto auto; gap: 6px; align-items: center; }
 @media (max-width: 760px) { .ep-row { grid-template-columns: 1fr 80px 80px; } }
 .adv-details { border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; }
 .adv-details summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--brand-text); }
 .adv-body { padding-top: 10px; display: grid; grid-template-columns: 1fr 180px; gap: 10px; }
 .status-banner { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 6px; background: var(--panel-muted); border: 1px solid var(--line); font-size: 13px; }
-.status-banner[data-state="ready"] { background: var(--pass-soft); color: var(--pass); border-color: #bfe3d0; }
-.status-banner[data-state="blocked"] { background: var(--fail-soft); color: var(--fail); border-color: #f3c9ce; }
+.status-banner[data-state="ready"] { background: var(--pass-soft); color: var(--pass); border-color: var(--pass-line); }
+.status-banner[data-state="blocked"] { background: var(--fail-soft); color: var(--fail); border-color: var(--fail-line); }
+.status-banner[data-state="loading"] { background: var(--brand-soft); color: var(--brand-text); border-color: var(--brand-line); }
 .status-banner p { margin: 2px 0 0; color: var(--text); }
 .group-block { display: grid; gap: 8px; }
 .group-block h3 { font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
 .count-pill { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; font-size: 11px; }
 .item-card { border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; font-size: 12.5px; display: grid; gap: 4px; }
 .item-card.bad { border-left: 3px solid var(--fail); }
-.item-card.warn { border-left: 3px solid var(--warn); background: #fffdf7; }
+.item-card.warn { border-left: 3px solid var(--warn); background: var(--warn-soft); }
 .item-card p { margin: 0; color: var(--text); }
 .item-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; font-size: 11px; color: var(--muted); }
 .ack-row { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; font-weight: 500; background: var(--warn-soft); padding: 8px 10px; border-radius: 5px; color: var(--warn); }
@@ -495,7 +496,7 @@ function provenanceText(rule: Record<string, unknown>): string {
 .summary-aside { display: grid; gap: 12px; padding: 14px; }
 .summary-aside h3 { font-size: 15px; }
 .sum-dl { display: grid; gap: 8px; margin: 0; font-size: 12.5px; }
-.sum-dl div { border-bottom: 1px dashed #edf1f7; padding-bottom: 6px; }
+.sum-dl div { border-bottom: 1px dashed var(--line); padding-bottom: 6px; }
 .sum-dl dt { color: var(--muted); font-size: 11.5px; margin-bottom: 2px; }
 .sum-dl dd { margin: 0; font-weight: 550; color: var(--text); overflow-wrap: anywhere; }
 .block { display: block; font-weight: 400; }
@@ -503,6 +504,5 @@ function provenanceText(rule: Record<string, unknown>): string {
 .aside-status-line { display: flex; gap: 6px; }
 .confirm-btn { width: 100%; min-height: 42px; font-size: 14px; font-weight: 650; justify-content: center; }
 .tiny-note { font-size: 11.5px; line-height: 1.45; }
-.spin { animation: spin 1s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
+
 </style>

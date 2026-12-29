@@ -2,6 +2,7 @@
 import { confirmAction } from "../app/confirm"
 import PageHeader from "../components/ui/PageHeader.vue"
 import StatusBadge from '../components/ui/StatusBadge.vue'
+import MotionProgress from '../components/ui/MotionProgress.vue'
 import { errorMessage, formatTime, jobLabel, jobStage, remainingTime } from '../app/presentation'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, openGuestDownload, waitJob } from '../api'
@@ -66,7 +67,7 @@ const transferProgress = ref(null)
 const transferSession = ref(null)
 const localUploadInput = ref(null)
 const completedLocal = new Map()
-const transferPhases = { hash: '计算文件 SHA-256', upload: '发送缺失分片', verify: '写入 Guest 并核对 SHA-256', done: '已核对 Guest 文件' }
+const transferPhases = { hash: '本地计算文件 SHA-256', upload: '发送缺失分片', verify: '写入 Guest 并核对 SHA-256', finalize: '写入 Guest 并核对 SHA-256', done: '已完成并核对 Guest 文件' }
 const downloadName = ref('')
 const downloadProgress = ref(null)
 const downloadPaused = ref(false)
@@ -814,8 +815,8 @@ onMounted(async () => {
         <button v-if="downloading || downloadPaused" type="button" @click="cancelDownload">取消下载</button>
       </div>
       <div v-if="downloadProgress" class="step-download-progress">
-        <progress :value="downloadProgress.bytes" :max="downloadProgress.total || 1" aria-label="Guest 下载进度" />
-        <span>{{ transferByteLabel(downloadProgress.bytes) }} / {{ transferByteLabel(downloadProgress.total) }}</span>
+        <MotionProgress :value="downloadProgress.bytes" :max="downloadProgress.total > 0 ? downloadProgress.total : 1" :indeterminate="!(downloadProgress.total > 0)" label="Guest 下载进度" />
+        <span>{{ transferByteLabel(downloadProgress.bytes) }}<template v-if="downloadProgress.total > 0"> / {{ transferByteLabel(downloadProgress.total) }}</template></span>
       </div>
       <dialog ref="transferPanel" class="confirm-dialog" aria-labelledby="guest-transfer-title" @cancel.prevent="!transferRunning && !transferCancelling && transferPanel.close()">
         <form class="dialog-form" @submit.prevent="transfer">
@@ -839,11 +840,13 @@ onMounted(async () => {
           <div v-if="transferMode === 'local' && transferProgress" class="guest-upload-progress" role="status">
             <strong>{{ transferProgress.index }} / {{ transferProgress.count }} · {{ transferProgress.name }}</strong>
             <span>{{ transferPhases[transferProgress.phase] }}</span>
-            <progress v-if="transferProgress.phase === 'verify'" aria-label="等待 Guest 文件校验"></progress>
-            <template v-else>
-              <progress :value="transferProgress.bytes" :max="transferProgress.total" aria-label="当前文件上传进度"></progress>
-              <span class="muted">{{ transferByteLabel(transferProgress.bytes) }} / {{ transferByteLabel(transferProgress.total) }}</span>
-            </template>
+            <MotionProgress
+              :value="transferProgress.bytes" :max="transferProgress.total > 0 ? transferProgress.total : 1"
+              :indeterminate="transferProgress.phase === 'verify' || transferProgress.phase === 'finalize' || !(transferProgress.total > 0)"
+              :instant="transferProgress.phase === 'verify' || transferProgress.phase === 'done'"
+              :label="transferProgress.phase === 'verify' ? '写入 Guest 并核对 SHA-256' : '当前文件上传进度'"
+            />
+            <span class="muted">{{ transferByteLabel(transferProgress.bytes) }}<template v-if="transferProgress.total > 0"> / {{ transferByteLabel(transferProgress.total) }}</template><template v-if="transferProgress.phase === 'verify' || transferProgress.phase === 'finalize'"> · 字节已传完，核对通过后才计完成</template></span>
             <span v-if="transferProgress.resumed" class="muted">从已确认的分片继续。</span>
             <span v-if="transferProgress.replacement" class="muted">旧会话已失效，已开启新的上传。</span>
           </div>
@@ -996,9 +999,9 @@ onMounted(async () => {
 .offline-actions :is(code, pre) { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dependency-digest { max-width: 28rem; overflow-wrap: anywhere; }
 .guest-upload-progress { display: grid; gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
-.guest-upload-progress progress { width: 100%; accent-color: var(--brand); }
+.guest-upload-progress .motion-progress { width: 100%; }
 .step-download-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); }
-.step-download-progress progress { width: 100%; accent-color: var(--brand); }
+.step-download-progress .motion-progress { width: 100%; }
 .guest-file-editor { display: grid; gap: var(--space-3); margin-top: var(--space-4); }
 .guest-file-editor p { margin: 0; overflow-wrap: anywhere; }
 .guest-file-editor textarea { width: 100%; min-height: 14rem; font-family: ui-monospace, Consolas, monospace; }

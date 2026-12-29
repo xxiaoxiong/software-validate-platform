@@ -39,8 +39,8 @@ async function copyId() {
 </template>
 
 <style scoped>
-.diag-id-chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 8px; border: 1px solid var(--line, #dde4ee); border-radius: 5px; background: var(--panel-muted, #f8fafc); font-size: 12px; }
-.diag-id-chip code { font-family: var(--font-code, Consolas, monospace); color: var(--text, #182335); }
-.diag-copy-btn { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 1px 6px; border: 1px solid transparent; background: transparent; color: var(--brand-text, #204c9f); font-size: 12px; cursor: pointer; border-radius: 4px; }
-.diag-copy-btn:hover { background: var(--brand-soft, #e9f0fd); }
+.diag-id-chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel-muted); font-size: 12px; }
+.diag-id-chip code { font-family: var(--font-code); color: var(--text); }
+.diag-copy-btn { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 1px 6px; border: 1px solid transparent; background: transparent; color: var(--brand-text); font-size: 12px; cursor: pointer; border-radius: 4px; }
+.diag-copy-btn:hover { background: var(--brand-soft); }
 </style>

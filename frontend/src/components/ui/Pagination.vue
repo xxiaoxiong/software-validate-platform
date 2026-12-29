@@ -162,40 +162,37 @@ function changeSize(event) {
 .range-label { padding-inline-start: 10px; border-inline-start: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .pagination-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-inline-start: auto; }
 .page-size-select {
-  height: 30px; min-height: 30px; padding: 0 26px 0 8px; margin: 0;
+  height: 30px; min-height: 30px; padding: 0 8px; margin: 0;
   font-size: 12px; font-weight: 500; line-height: 30px;
-  border: 1px solid #cfd8e3; border-radius: 6px; background-color: #fff;
+  border: 1px solid var(--line); border-radius: 6px; background-color: var(--panel);
   color: var(--text); cursor: pointer; box-shadow: none;
-  appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat; background-position: right 8px center;
 }
-.page-size-select:hover:not(:disabled) { border-color: #8ea6cf; }
+.page-size-select:hover:not(:disabled) { border-color: var(--btn-hover-line); }
 .page-size-select:disabled { opacity: .55; cursor: not-allowed; }
-.page-buttons { display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 4px; }
+.page-buttons { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .page-btn {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 30px; width: auto; height: 30px; min-height: 30px;
   padding: 0 9px; margin: 0; gap: 0;
-  border: 1px solid #cfd8e3; border-radius: 6px;
-  background: #fff; color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--text);
   font-size: 12px; font-weight: 550; line-height: 1;
   box-shadow: none; cursor: pointer; white-space: nowrap;
 }
-.page-btn:hover:not(:disabled):not(.is-active) { background: #f2f6ff; border-color: #7c9ee8; color: var(--brand-text); }
-.page-btn.is-active { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 650; box-shadow: 0 1px 2px rgba(25, 77, 169, 0.2); }
-.page-btn:disabled { opacity: .45; cursor: not-allowed; background: #f8fafc; border-color: #dde4ee; color: var(--muted); box-shadow: none; }
+.page-btn:hover:not(:disabled):not(.is-active) { background: var(--brand-soft); border-color: var(--brand-line-strong); color: var(--brand-text); }
+.page-btn.is-active { background: var(--btn-primary-bg); border-color: var(--btn-primary-bg); color: var(--btn-primary-text); font-weight: 650; box-shadow: none; }
+.page-btn:disabled { opacity: .45; cursor: not-allowed; background: var(--panel-muted); border-color: var(--line); color: var(--muted); box-shadow: none; }
 .page-number { font-variant-numeric: tabular-nums; padding-inline: 6px; }
 .page-ellipsis { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 30px; color: var(--subtle); user-select: none; }
 .page-jump { display: inline-flex; align-items: center; gap: 5px; margin-inline-start: 2px; color: var(--muted); white-space: nowrap; }
 .jump-input {
   width: 50px; height: 30px; min-height: 30px; padding: 0 4px; margin: 0;
   text-align: center; font-size: 12px; font-variant-numeric: tabular-nums;
-  border: 1px solid #cfd8e3; border-radius: 6px; background: #fff; color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text);
   appearance: textfield; -moz-appearance: textfield;
 }
 .jump-input::-webkit-outer-spin-button, .jump-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.jump-input:hover:not(:disabled) { border-color: #8ea6cf; }
+.jump-input:hover:not(:disabled) { border-color: var(--btn-hover-line); }
 .jump-input:disabled { opacity: .55; cursor: not-allowed; }
 .pagination-bar.is-compact { padding: 6px 10px; gap: 6px; justify-content: space-between; }
 .pagination-bar.is-compact .pagination-controls { gap: 6px; }

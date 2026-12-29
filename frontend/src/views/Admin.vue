@@ -531,7 +531,7 @@ watch(section, value => {
           <span class="muted" v-if="job.stage && !job.finished_at">{{ jobStage(job) }}</span>
           <span class="muted" v-if="job.progress !== undefined && job.progress !== null">{{ job.progress }}%</span>
         </div>
-        <pre v-if="jobFailed(job) && jobErrorText(job)" style="color: #fca5a5">{{ jobErrorText(job) }}</pre>
+        <pre v-if="jobFailed(job) && jobErrorText(job)" class="code-error-text">{{ jobErrorText(job) }}</pre>
       </div>
 
       <section v-show="section === 'images'" class="surface list-card image-card">
@@ -895,7 +895,8 @@ watch(section, value => {
 .admin-node-details summary { cursor: pointer; color: var(--brand-text); }
 .node-reconciliation { padding: var(--space-3); overflow-wrap: anywhere; }
 .admin-audit-table table { min-width: 46rem; }
-.migration-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid #c9d9f8; background: var(--brand-soft); border-radius: 6px; margin-bottom: 10px; }
+.migration-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--brand-line); background: var(--brand-soft); border-radius: 6px; margin-bottom: 10px; }
+.code-error-text { color: var(--code-error-text); }
 .migration-banner p { margin: 3px 0 0; font-size: 12px; }
 .migration-banner a { font-size: 12.5px; text-decoration: none; }
 .audit-detail-cell summary { cursor: pointer; font-size: 12px; color: var(--brand-text); }

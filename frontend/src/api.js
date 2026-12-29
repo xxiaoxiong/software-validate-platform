@@ -1,5 +1,5 @@
 import { hashFile } from './app/hash-file'
-import { combineSignals, delay, requestScope } from './app/request-scope'
+import { combineSignals, createTimeoutSignal, delay, requestScope, throwIfAborted, timeoutSignal } from './app/request-scope'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 
@@ -37,8 +37,9 @@ export async function request(path, options = {}) {
   }
   const signal = combineSignals(options.signal, method === 'GET' ? requestScope() : undefined)
   for (let attempt = 0; ; attempt++) {
+    const timeoutHandle = createTimeoutSignal(options.timeoutMs ?? 45000)
     try {
-      const requestSignal = combineSignals(signal, AbortSignal.timeout(options.timeoutMs ?? 45000))
+      const requestSignal = combineSignals(signal, timeoutHandle.signal)
       const resp = await fetch(`${BASE}${path}`, { method, body, headers, signal: requestSignal, cache: 'no-store' })
       if (resp.status === 204) return null
       if (resp.ok && options.binary) return resp
@@ -64,7 +65,7 @@ export async function request(path, options = {}) {
         status: resp.status, requestId, code: data?.error_code,
       })
     } catch (error) {
-      if (signal?.aborted) throw signal.reason
+      if (signal?.aborted) throwIfAborted(signal)
       const transient = error instanceof TypeError || error.name === 'TimeoutError' || [502, 503, 504].includes(error.status)
       if (method === 'GET' && attempt === 0 && transient) {
         await delay(300, signal)
@@ -72,6 +73,8 @@ export async function request(path, options = {}) {
       }
       if (error instanceof ApiError) throw error
       throw new ApiError(error.name === 'TimeoutError' ? '等待服务响应超时。' : '无法连接服务，请检查网络后重试。', { cause: error })
+    } finally {
+      timeoutHandle.cancel()
     }
   }
 }
@@ -137,7 +140,7 @@ async function pollArtifactFinalize(projectId, sessionId, {
   const deadline = Date.now() + timeoutMs
   let lastStatus = null
   while (Date.now() < deadline) {
-    signal?.throwIfAborted()
+    throwIfAborted(signal)
     const current = await get(`/projects/${projectId}/artifacts/upload-sessions/${sessionId}`, signal)
     lastStatus = current
     onProgress?.({
@@ -218,7 +221,7 @@ async function uploadWithSession(projectId, file, options = {}) {
     localStorage.setItem(key, session.id)
   }
   onSession?.({ id: session.id, key })
-  signal?.throwIfAborted()
+  throwIfAborted(signal)
   const metadata = { digest, resumed, replacement }
   const received = new Set(session.received_chunks || [])
   const total = Math.ceil(file.size / session.chunk_size)
@@ -294,7 +297,7 @@ async function uploadWithSession(projectId, file, options = {}) {
       throw failure
     }
   }
-  signal?.throwIfAborted()
+  throwIfAborted(signal)
   if (guest) {
     report('verify', file.size, metadata)
     const complete = await request(endpoint + '/' + session.id + '/complete', {
@@ -727,7 +730,7 @@ export async function downloadDiagnosticExport(projectId, exportId, { system = f
 export async function downloadReport(projectId, reportId, version) {
   await downloadFile(projectId, 'report.download', reportId, `/projects/${projectId}/reports/${reportId}/download`, {
     name: `report-${reportId}-v${version}.html`
-  }, { signal: AbortSignal.timeout(45000) })
+  }, { signal: timeoutSignal(45000) })
 }
 
 export async function downloadSnapshot(projectId, snapshot, signal) {
@@ -757,7 +760,7 @@ export async function openGuestDownload(projectId, sandboxId, row) {
   let expected = ''
 
   async function finish(signal) {
-    signal.throwIfAborted()
+    throwIfAborted(signal)
     if (bytesToHex(checksum.digest()) !== expected) throw new ApiError('Guest 文件摘要校验失败，请重新下载。', { code: 'DOWNLOAD_HASH_MISMATCH' })
     if (writable) await writable.close()
     else saveBlob(new Blob(pieces), row.name)
@@ -796,7 +799,7 @@ export async function openGuestDownload(projectId, sandboxId, row) {
       const reader = response.body.getReader()
       try {
         for (;;) {
-          signal.throwIfAborted()
+          throwIfAborted(signal)
           const { value, done } = await reader.read().catch(failure => {
             if (failure.name === 'TypeError') throw new ApiError('下载连接中断，可以继续。', { code: 'DOWNLOAD_INTERRUPTED' })
             throw failure

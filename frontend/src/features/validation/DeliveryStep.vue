@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Eye, FolderOpen, Loader, Plus, Trash2, Upload } from '@lucide/vue'
+import { Eye, FolderOpen, LoaderCircle, Plus, Trash2, Upload } from '@lucide/vue'
 import { api } from '../../api'
 import StatusBadge from '../../components/ui/StatusBadge.vue'
+import MotionProgress from '../../components/ui/MotionProgress.vue'
+import { useDragDrop } from '../../app/dragDrop'
 import { formatBytes } from '../diagnostics/filterCodec'
 import {
   GROUP_LABELS, collectDroppedFiles, groupForBackendRole, inferArtifactKind, toPlannedFile,
@@ -23,6 +25,8 @@ interface DeliveryRow {
   sensitive: boolean
   selected: boolean
   status: 'queued' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'
+  phaseKey: string
+  sizeBytes: number
   phaseText: string
   percent: number
   bytesDone: number
@@ -53,7 +57,10 @@ const bundleError = ref('')
 const rows = ref<DeliveryRow[]>([])
 const queueMap = new Map<string, string>() // queueId -> rowKey
 const chunkConcurrency = ref(3)
-const dragging = ref(false)
+const { dragging, onDragEnter, onDragOver, onDragLeave, onDrop: onDropEvent } = useDragDrop({
+  disabled: () => Boolean(props.disabled),
+  onFiles: (_files, e) => { void onDrop(e) },
+})
 const searchQuery = ref('')
 const onlyPending = ref(false)
 const groupFilter = ref<UiRoleGroup | ''>('')
@@ -112,14 +119,16 @@ const engine = createUploadQueue({
         : qi.state === 'paused' ? 'paused'
         : qi.state === 'cancelled' ? 'cancelled'
         : ['hashing', 'uploading', 'finalizing'].includes(qi.state) ? 'running' : 'queued'
+      row.phaseKey = qi.state
+      row.sizeBytes = qi.sizeBytes || row.sizeBytes || 0
       row.phaseText = qi.phaseText
       row.error = qi.error || ''
       if (qi.state === 'completed') {
         row.artifactId = qi.artifactId
         row.percent = 100
-        row.bytesDone = row.file?.size || qi.sizeBytes
+        row.bytesDone = qi.sizeBytes || row.file?.size || row.bytesDone
       } else if (qi.sizeBytes) {
-        row.percent = Math.min(99, Math.round((qi.bytesDone / qi.sizeBytes) * 100))
+        row.percent = Math.floor(Math.min(1, Math.max(0, qi.bytesDone / qi.sizeBytes)) * 100)
         row.bytesDone = qi.bytesDone
       }
       row.speedBps = qi.speedBps
@@ -153,7 +162,7 @@ async function loadBundleDetail(id: number | null) {
           relativePath: String(f.logical_path || ''), logicalPath: String(f.logical_path || ''),
           kind: String(f.kind || 'other'), role: (f.role || 'other') as BackendBundleRole,
           group: groupForBackendRole((f.role || 'other') as BackendBundleRole),
-          sensitive: false, selected: false, status: 'done', phaseText: '已在交付集合中',
+          sensitive: false, selected: false, status: 'done', phaseKey: 'completed', sizeBytes: Number(f.size_bytes || 0), phaseText: '已在交付集合中',
           percent: 100, bytesDone: Number(f.size_bytes || 0), speedBps: null, etaSeconds: null,
           artifactId: Number(f.artifact_id), error: '',
         })
@@ -235,7 +244,7 @@ async function ingestFiles(entries: Array<{ file: File; relativePath: string }>)
       rowKey, queueId: qItem.id, file, name: file.name,
       relativePath: planned.relativePath, logicalPath: planned.logicalPath,
       kind: planned.kind, role: planned.role, group: planned.group, sensitive: planned.sensitive,
-      selected: false, status: 'queued', phaseText: '等待上传',
+      selected: false, status: 'queued', phaseKey: 'pending', sizeBytes: file.size, phaseText: '等待上传',
       percent: 0, bytesDone: 0, speedBps: null, etaSeconds: null, artifactId: null, error: '',
     }
     if (existing) {
@@ -259,7 +268,7 @@ async function onPick(e: Event) {
 }
 
 async function onDrop(e: DragEvent) {
-  dragging.value = false
+  if (props.disabled) return
   const dt = e.dataTransfer
   if (!dt) return
   try {
@@ -512,11 +521,12 @@ onBeforeUnmount(() => engine.dispose())
     </template>
 
     <template v-else>
-      <div class="dropzone" :data-active="dragging" data-testid="delivery-dropzone" @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false" @drop.prevent="onDrop">
+      <div class="dropzone" :data-active="dragging && !disabled" :class="{ 'drop-disabled': disabled }" data-testid="delivery-dropzone" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDropEvent">
         <Upload :size="20" aria-hidden="true" />
         <div class="drop-text">
           <strong>拖入交付目录、多个文件或压缩归档</strong>
           <span class="muted small">自动保留相对路径；上传完成自动做后台哈希核验与安全分析并保存交付集合草稿</span>
+          <span v-if="disabled" class="muted small">当前账号或角色不可新增交付文件（只读查看）</span>
         </div>
         <div class="drop-btns">
           <button type="button" :disabled="disabled" @click="fileInput?.click()"><Plus :size="14" />选择文件</button>
@@ -542,17 +552,23 @@ onBeforeUnmount(() => engine.dispose())
         <div class="queue-summary">
           <strong>文件清单 {{ rows.length }} 个</strong>
           <span class="v4-inline-meta">
-            <span>已完成 {{ stats.counts.completed || 0 }}</span>
-            <span>上传/校验中 {{ (stats.counts.hashing || 0) + (stats.counts.uploading || 0) + (stats.counts.finalizing || 0) }}</span>
+            <span>已完成 {{ stats.counts.completed || 0 }}/{{ stats.total || rows.length }} 个</span>
+            <span v-if="(stats.counts.finalizing || 0) > 0">服务端校验/分析中 {{ stats.counts.finalizing }}</span>
+            <span v-if="(stats.counts.hashing || 0) + (stats.counts.uploading || 0) > 0">传输中 {{ (stats.counts.hashing || 0) + (stats.counts.uploading || 0) }}</span>
             <span>失败 {{ stats.counts.failed || 0 }}</span>
-            <span>总进度 {{ stats.percent }}%</span>
+            <span>已传字节 {{ formatBytes(stats.uploadedBytes || 0) }} / {{ formatBytes(stats.totalBytes || 0) }}</span>
             <span v-if="stats.speedBps">速度 {{ formatBytes(stats.speedBps) }}/s</span>
             <span v-if="stats.etaSeconds !== null">预计剩余约 {{ stats.etaSeconds }}s</span>
           </span>
           <button type="button" class="primary" :disabled="uploadsPending || !canUploadNew(rows)" @click="startUploads">
-            <Loader v-if="uploadsPending" :size="14" class="spin" /><Upload v-else :size="14" />{{ uploadsPending ? '正在上传…' : '继续/重试未完成上传' }}
+            <LoaderCircle v-if="uploadsPending" :size="14" class="motion-spin" /><Upload v-else :size="14" />{{ uploadsPending ? '正在上传/校验…' : '继续/重试未完成上传' }}
           </button>
         </div>
+        <MotionProgress
+          v-if="(stats.total || rows.length) > 0"
+          :value="stats.counts.completed || 0" :max="stats.total || rows.length"
+          :label="'交付集合整体完成进度（按已完成文件数计）'" size="sm"
+        />
 
         <div v-if="sensitiveRows.length" class="sensitive-alert" role="note" data-testid="sensitive-notice">
           检测到 <strong>{{ sensitiveRows.length }}</strong> 个密码/密钥类文件（{{ sensitiveRows.slice(0, 4).map(r => r.name).join('、') }}{{ sensitiveRows.length > 4 ? ' 等' : '' }}）。平台不会明文展示内容，请在确认前核对其角色（建议 env/config）与 Guest 挂载/权限要求。
@@ -608,9 +624,17 @@ onBeforeUnmount(() => engine.dispose())
                     <td class="progress-cell">
                       <template v-if="row.status === 'error'"><span class="inline-error">{{ row.error }}</span></template>
                       <template v-else-if="row.status === 'done'"><StatusBadge status="READY" label="已就绪" /></template>
+                      <template v-else-if="row.status === 'cancelled'"><StatusBadge status="CANCELLED" label="已取消" /></template>
                       <template v-else>
-                        <progress :value="row.percent" max="100" style="width:110px;height:8px" />
-                        <small class="block muted">{{ row.phaseText }} <template v-if="row.status === 'running'">{{ row.percent }}%</template><template v-if="row.etaSeconds"> · 约 {{ row.etaSeconds }}s</template></small>
+                        <MotionProgress
+                          :value="row.phaseKey === 'finalizing' ? 0 : row.bytesDone"
+                          :max="row.sizeBytes > 0 ? row.sizeBytes : 100"
+                          :indeterminate="row.phaseKey === 'finalizing' || row.status === 'queued'"
+                          :tone="row.status === 'paused' ? 'warn' : 'normal'"
+                          :instant="row.status !== 'running'"
+                          :reset-key="row.rowKey" size="sm" label="单文件上传与校验进度"
+                        />
+                        <small class="block muted">{{ row.phaseText }}<template v-if="row.status === 'running' && row.phaseKey !== 'finalizing' && row.sizeBytes > 0"> {{ Math.floor(Math.min(1, Math.max(0, row.bytesDone / row.sizeBytes)) * 100) }}%</template><template v-if="row.phaseKey === 'finalizing'"> · 字节已传完，等待校验完成</template><template v-if="row.etaSeconds && row.phaseKey !== 'finalizing'"> · 约 {{ row.etaSeconds }}s</template></small>
                       </template>
                     </td>
                     <td class="nowrap actions-cell">
@@ -670,22 +694,23 @@ onBeforeUnmount(() => engine.dispose())
 .field-label { display: grid; gap: 5px; font-size: 12.5px; }
 .bundle-meta { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .small { font-size: 12px; }
-.dropzone { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 16px; border: 1px dashed var(--control-line); border-radius: 6px; background: var(--panel-muted); }
+.dropzone { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 16px; border: 1px dashed var(--control-line); border-radius: 6px; background: var(--panel-muted); transition: border-color var(--motion-dur-feedback, 100ms) cubic-bezier(.2, .8, .2, 1), background-color var(--motion-dur-feedback, 100ms) cubic-bezier(.2, .8, .2, 1); }
 .dropzone[data-active="true"] { border-color: var(--brand); background: var(--brand-soft); }
+.dropzone.drop-disabled { opacity: .72; }
 .drop-text { flex: 1; min-width: 220px; display: grid; gap: 2px; }
 .drop-btns { display: flex; gap: 6px; flex-wrap: wrap; }
 .drop-btns button { font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; }
 .draft-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; background: var(--brand-soft); padding: 7px 10px; border-radius: 5px; font-size: 12.5px; }
-.confirm-inline { display: inline-flex; gap: 6px; align-items: center; background: #fff; padding: 4px 8px; border-radius: 4px; }
+.confirm-inline { display: inline-flex; gap: 6px; align-items: center; background: var(--panel); padding: 4px 8px; border-radius: 4px; }
 .queue-card { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; display: grid; gap: 10px; }
 .queue-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 13px; }
 .queue-summary > button { margin-left: auto; }
-.sensitive-alert { background: var(--warn-soft); color: var(--warn); border: 1px solid #ecd09d; padding: 8px 10px; border-radius: 5px; font-size: 12.5px; }
+.sensitive-alert { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-line); padding: 8px 10px; border-radius: 5px; font-size: 12.5px; }
 .filter-tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; }
 .filter-tools input[type="text"], .filter-tools > input { min-height: 32px; height: 32px; width: 220px; }
 .filter-tools select { height: 32px; min-height: 32px; font-size: 12px; }
 .inline-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 400; }
-.batch-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px; background: #f3f6fc; border: 1px solid #d7e2f8; border-radius: 5px; font-size: 12px; }
+.batch-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px; background: var(--panel-muted); border: 1px solid var(--brand-line); border-radius: 5px; font-size: 12px; }
 .batch-bar button, .batch-bar select, .batch-bar input { min-height: 30px; height: 30px; font-size: 12px; padding: 2px 8px; }
 .role-group details { border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
 .role-group summary { display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: var(--panel-muted); cursor: pointer; font-size: 13px; font-weight: 600; }
@@ -705,9 +730,7 @@ onBeforeUnmount(() => engine.dispose())
 .product-bar button { min-height: 36px; }
 .link-button { border: 0; background: transparent; color: var(--brand-text); cursor: pointer; font-size: 12px; }
 .link-button.danger { color: var(--fail); }
-.spin { animation: spin 1s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-.preview-dialog { width: min(760px, 95vw); border: 1px solid var(--line); border-radius: 8px; }
+.preview-dialog { width: min(760px, calc(100vw - 32px)); max-width: calc(100vw - 32px); max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); color: var(--text); }
 .preview-body { padding: 14px; display: grid; gap: 10px; }
 .preview-text { max-height: 50vh; overflow: auto; background: var(--code-bg); color: var(--code-text); padding: 10px; border-radius: 5px; white-space: pre-wrap; font-size: 12px; }
 .dialog-close { text-align: right; }

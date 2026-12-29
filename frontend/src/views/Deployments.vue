@@ -361,7 +361,8 @@ onBeforeUnmount(() => { listRequest?.abort(); stopStream() })
 .deployment-detail > .app-access { margin-bottom: 0; }
 .deployment-tabs { padding: 0; gap: 4px; border-bottom: 1px solid var(--line); background: transparent; border-top: 0; border-inline: 0; border-radius: 0; margin-bottom: calc(-1 * var(--space-4)); }
 .deployment-tabs a.button { border: 0; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; background: transparent; min-height: 40px; }
-.deployment-tabs [aria-current='page'] { background: transparent; color: var(--brand-text); border-bottom-color: var(--brand); font-weight: 650; }
+.deployment-tabs a, .deployment-tabs button { font-weight: 600; transition: color var(--motion-dur-tab, 130ms) cubic-bezier(.2, .8, .2, 1), background-color var(--motion-dur-tab, 130ms) cubic-bezier(.2, .8, .2, 1), border-color var(--motion-dur-tab, 130ms) cubic-bezier(.2, .8, .2, 1); }
+.deployment-tabs [aria-current='page'] { background: transparent; color: var(--brand-text); border-bottom-color: var(--brand); font-weight: 600; }
 .deployment-panel { padding: var(--space-5); margin-bottom: 0; }
 .deployment-search input { width: 8rem; }
 .deployment-list :deep(table) { min-width: 42rem; }

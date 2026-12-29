@@ -10,6 +10,7 @@ import Pagination from '../components/ui/Pagination.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import { api, waitJob } from '../api'
 import { confirmAction } from '../app/confirm'
+import { vMenuDismiss } from '../app/dismissibleMenu'
 import { formatTime, jobLabel, remainingTime } from '../app/presentation'
 
 const props = defineProps({ projectId: Number, user: Object, projectRole: String })
@@ -238,7 +239,7 @@ onBeforeUnmount(() => { disposed = true; listRequest?.abort(); clearInterval(tim
           <td>
             <div class="sandbox-actions">
               <RouterLink v-if="row.state === 'RUNNING'" class="preview-quick-link" :to="{ name: 'sandbox-detail', params: { projectId, sandboxId: row.id }, query: { panel: 'preview' } }">应用预览</RouterLink>
-              <details v-if="availableActions(row).length" class="row-actions">
+              <details v-if="availableActions(row).length" v-menu-dismiss class="row-actions">
                 <summary>生命周期</summary>
                 <div class="row-action-menu">
                   <button v-for="key in availableActions(row)" :key="key" type="button" class="text-button"
@@ -318,8 +319,6 @@ onBeforeUnmount(() => { disposed = true; listRequest?.abort(); clearInterval(tim
 .row-actions summary { cursor: pointer; color: var(--muted); font-size: 12px; list-style: none; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); white-space: nowrap; }
 .row-actions summary::-webkit-details-marker { display: none; }
 .row-actions[open] summary { color: var(--brand-text); border-color: var(--brand); }
-.row-action-menu { display: grid; gap: 2px; margin-top: 4px; min-width: 96px; }
-.row-action-menu button { justify-content: flex-start; min-height: 28px; padding: 2px 6px; font-size: 12px; }
 @media (max-width: 900px) {
   .filter-search { width: 100%; }
   .filter-search input { flex: 1; width: auto; }

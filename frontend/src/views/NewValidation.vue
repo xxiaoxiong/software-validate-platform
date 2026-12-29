@@ -490,7 +490,7 @@ async function onConfirmSubmit() {
     } else if (result.message) {
       startError.value = result.message
       if (result.stage === 'risk_ack') {
-        document.querySelector('.risk-group')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        document.querySelector('.risk-group')?.scrollIntoView({ behavior: 'auto', block: 'center' })
       }
     }
   } catch (failure: unknown) {
@@ -507,12 +507,14 @@ async function onConfirmSubmit() {
 }
 
 const linkCopied = ref(false)
+let copyTimer: ReturnType<typeof setTimeout> | null = null
 async function copyDraftLink() {
   const url = new URL(window.location.href)
   if (task.value?.id) url.searchParams.set('task', String(task.value.id))
   try { await navigator.clipboard.writeText(url.toString()) } catch { /* 忽略 */ }
   linkCopied.value = true
-  setTimeout(() => { linkCopied.value = false }, 2000)
+  if (copyTimer !== null) clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => { linkCopied.value = false; copyTimer = null }, 2000)
 }
 
 watch(draft, () => { scheduleSave() }, { deep: true })
@@ -525,6 +527,7 @@ watch(titleInput, () => {
 
 onMounted(() => { void init() })
 onBeforeUnmount(() => {
+  if (copyTimer !== null) { clearTimeout(copyTimer); copyTimer = null }
   if (saveTimer !== null) { clearTimeout(saveTimer); saveTimer = null }
   if (preflightTimer !== null) { clearTimeout(preflightTimer); preflightTimer = null }
   preflightSeq += 1
@@ -537,7 +540,7 @@ onBeforeUnmount(() => {
       <template #actions>
         <RouterLink class="button" :to="{ name: 'dashboard', params: { projectId } }"><ArrowLeft :size="15" />返回工作台</RouterLink>
         <button v-if="task" type="button" class="small-btn" @click="copyDraftLink"><Copy :size="13" />{{ linkCopied ? '已复制草稿链接' : '复制草稿链接' }}</button>
-        <span class="save-badge" :data-state="saveState" role="status">{{ saveText }}</span>
+        <StatusBadge class="save-badge" :data-state="saveState" :status="saveState === 'saved' ? 'SUCCEEDED' : (saveState === 'saving' ? 'RUNNING' : (saveState === 'dirty' ? 'PENDING' : 'FAILED'))" :label="saveState === 'saved' ? '草稿已持久化' : (saveState === 'saving' ? '正在保存草稿…' : (saveState === 'error' || saveState === 'conflict' ? '需处理保存状态' : '有未保存修改，将自动保存'))" />
       </template>
     </PageHeader>
 
@@ -554,12 +557,18 @@ onBeforeUnmount(() => {
             v-for="s in stepStates" :key="s.n" type="button" class="step-tab"
             :class="{ active: currentStep === s.n, done: s.done }"
             :aria-current="currentStep === s.n ? 'step' : undefined"
+            :data-status="currentStep === s.n ? 'current' : (s.done ? 'done' : 'todo')"
             :data-testid="'step-tab-' + s.n" @click="goStep(s.n)"
           >
             <span class="step-num"><Check v-if="s.done && currentStep !== s.n" :size="14" aria-hidden="true" /><template v-else>{{ s.n }}</template></span>
-            <span class="step-text"><strong>{{ s.label }}</strong><small>{{ s.hint }}</small></span>
+            <span class="step-text"><strong>{{ s.label }}</strong><small>{{ s.hint }} · {{ currentStep === s.n ? '当前步骤' : (s.done ? '已完成' : '待完善（可直接前往）') }}</small></span>
           </button>
         </div>
+        <p class="step-condition muted small" role="note" data-testid="step-next-condition">
+          {{ currentStep === 1 ? '下一步条件：选择客户环境画像快照（或勾选诊断模式）。步骤可随时前往，提交前系统会复核真实阻塞项。'
+            : currentStep === 2 ? '下一步条件：上传交付文件或选择已有交付集合。步骤可切换，已选文件与参数在返回时保留。'
+            : '下一步条件：预检就绪且无阻断项；涉及风险时需显式勾选风险确认后提交。' }}
+        </p>
         <div class="title-line">
           <label for="nv-title">验证名称</label>
           <input id="nv-title" v-model="titleInput" maxlength="160" placeholder="例如：客户 A · 资产系统 2.1 交付验证（可留空自动生成）" data-testid="task-title-input" />
@@ -627,7 +636,7 @@ onBeforeUnmount(() => {
         <button v-if="currentStep > 1" type="button" @click="goStep(currentStep - 1)">← 上一步</button>
         <span v-else class="muted small">第 1 步 · 目标环境准备</span>
         <div class="footer-right">
-          <StatusBadge :status="saveState === 'saved' ? 'SUCCEEDED' : (saveState === 'error' || saveState === 'conflict' ? 'FAILED' : 'RUNNING')" :label="saveState === 'saved' ? '草稿已持久化' : (saveState === 'error' || saveState === 'conflict' ? '需处理保存状态' : '未保存修改将自动保存')" />
+          <StatusBadge :status="saveState === 'saved' ? 'SUCCEEDED' : (saveState === 'saving' ? 'RUNNING' : (saveState === 'dirty' ? 'PENDING' : 'FAILED'))" :label="saveText" />
           <button v-if="currentStep < 3" type="button" class="primary" data-testid="next-step-btn" @click="goStep(currentStep + 1)">
             下一步：{{ stepStates[currentStep].label }} →
           </button>
@@ -643,20 +652,19 @@ onBeforeUnmount(() => {
 @media (max-width: 860px) { .stepper { grid-template-columns: 1fr; } }
 .step-tab { display: flex; align-items: center; gap: 10px; text-align: left; padding: 10px 12px; background: var(--panel-muted); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
 .step-tab.active { background: var(--brand-soft); border-color: var(--brand); box-shadow: inset 0 0 0 1px var(--brand); }
-.step-tab.done:not(.active) { border-color: #b9d8c7; background: #f5fbf8; }
-.step-num { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--panel); border: 1px solid var(--line); font-weight: 700; color: var(--brand-text); }
-.step-tab.active .step-num { background: var(--brand); color: #fff; border-color: var(--brand); }
+.step-tab.done:not(.active) { border-color: var(--pass-line); background: var(--pass-soft); }
+.step-num { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--panel); border: 1px solid var(--line); font-weight: 700; color: var(--brand-text); font-variant-numeric: tabular-nums; }
+.step-tab.active .step-num { background: var(--btn-primary-bg); color: var(--btn-primary-text); border-color: var(--btn-primary-bg); }
 .step-text { display: grid; gap: 2px; }
 .step-text strong { font-size: 13.5px; }
 .step-text small { font-size: 12px; color: var(--muted); }
 .title-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12.5px; }
 .title-line label { font-weight: 600; }
 .title-line input { flex: 1; min-width: 260px; min-height: 36px; }
-.save-badge { font-size: 12px; color: var(--muted); align-self: center; }
-.save-badge[data-state="saved"] { color: var(--pass); }
-.save-badge[data-state="error"], .save-badge[data-state="conflict"] { color: var(--fail); font-weight: 600; }
+.save-badge { align-self: center; }
+.step-condition { margin: 0; line-height: 1.45; }
 .small-btn { min-height: 32px; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; }
-.conflict-banner { border-color: #e7b8bf; background: #fff9fa; display: grid; gap: 8px; }
+.conflict-banner { border-color: var(--fail-line); background: var(--fail-soft); display: grid; gap: 8px; }
 .conflict-banner[data-kind="conflict"] { border-left: 4px solid var(--fail); }
 .conf-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--fail); }
 .conflict-banner p { margin: 0; font-size: 13px; }
@@ -664,6 +672,6 @@ onBeforeUnmount(() => {
 .conf-actions button { font-size: 12.5px; min-height: 32px; }
 .diff-table table code { font-size: 11.5px; word-break: break-all; }
 .preflight-tip { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); margin: 0 0 10px; }
-.step-footer { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; position: sticky; bottom: 0; z-index: 10; box-shadow: 0 -2px 10px rgba(24,35,53,0.05); }
+.step-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 10px 14px; position: sticky; bottom: 0; z-index: var(--z-sticky, 10); box-shadow: var(--shadow-md); }
 .footer-right { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 </style>

@@ -53,6 +53,13 @@ function outcomeLabel(o: string): string {
   return OUTCOME_LABELS[o] || o
 }
 
+function onRowClick(e: MouseEvent, row: DiagnosticEvent) {
+  // 点击行非交互区域打开/切换详情；内部按钮保持原有单次 emit（避免抽屉打开时行尾按钮被遮挡无法切换）
+  const target = e.target as HTMLElement | null
+  if (target && target.closest('button, a, input, select, textarea, label, summary, code')) return
+  emit('detail', row)
+}
+
 function titleText(row: DiagnosticEvent): string {
   return props.eventTitles[row.event_type] || props.eventTitles[row.action || ''] || row.event_type
 }
@@ -93,7 +100,7 @@ function onSizeChange(e: Event) {
             <span class="count-tag">{{ g.rows.length }} 条</span>
           </header>
           <ul class="timeline-list">
-            <li v-for="row in g.rows" :key="row.event_id" class="timeline-item" :data-outcome="row.outcome">
+            <li v-for="row in g.rows" :key="row.event_id" class="timeline-item" :data-outcome="row.outcome" :data-testid="'tl-row-' + row.event_id" @click="onRowClick($event, row)">
               <div class="tl-top">
                 <time :title="row.occurred_at + '（UTC）'">{{ formatLocalTime(row.occurred_at, true) }}</time>
                 <StatusBadge :status="row.outcome" :label="outcomeLabel(row.outcome)" />
@@ -127,7 +134,7 @@ function onSizeChange(e: Event) {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in events" :key="row.event_id" :data-outcome="row.outcome" :data-event-id="row.event_id">
+            <tr v-for="row in events" :key="row.event_id" :data-outcome="row.outcome" :data-event-id="row.event_id" :data-testid="'row-' + row.event_id" @click="onRowClick($event, row)">
               <td class="nowrap" :title="'UTC: ' + row.occurred_at + (row.observed_at ? ' / 入库: ' + row.observed_at : '')">
                 <time>{{ formatLocalTime(row.occurred_at, true) }}</time>
               </td>
@@ -177,7 +184,7 @@ function onSizeChange(e: Event) {
 <style scoped>
 .event-table-wrap { display: grid; gap: 8px; min-width: 0; }
 .live-bar { display: flex; align-items: center; gap: 12px; padding: 4px 0; flex-wrap: wrap; }
-.pending-btn { min-height: 28px; padding: 3px 10px; font-size: 12px; background: var(--brand-soft); color: var(--brand-text); border-color: #b9cdf7; }
+.pending-btn { min-height: 28px; padding: 3px 10px; font-size: 12px; background: var(--brand-soft); color: var(--brand-text); border-color: var(--brand-line); }
 .ev-title { font-weight: 560; color: var(--text); }
 .ev-code { display: block; font-size: 11px; color: var(--muted); font-family: var(--font-code); word-break: break-all; }
 .err-code { font-size: 11px; color: var(--fail); font-family: var(--font-code); }
@@ -192,12 +199,13 @@ function onSizeChange(e: Event) {
 .pager-buttons { display: flex; gap: 6px; }
 .pager-buttons button { min-height: 30px; padding: 3px 10px; font-size: 12px; }
 .timeline-groups { display: grid; gap: 10px; }
-.timeline-group { border: 1px solid var(--line); border-left: 3px solid #8ea9db; border-radius: 5px; background: var(--panel); overflow: hidden; }
+.timeline-group { border: 1px solid var(--line); border-left: 3px solid var(--brand-line-strong); border-radius: 5px; background: var(--panel); overflow: hidden; }
 .timeline-head { display: flex; align-items: baseline; gap: 8px; padding: 7px 11px; background: var(--panel-muted); border-bottom: 1px solid var(--line); font-size: 13px; }
 .timeline-head small { color: var(--muted); font-size: 11px; }
 .count-tag { margin-left: auto; font-size: 11px; color: var(--muted); }
 .timeline-list { list-style: none; margin: 0; padding: 0; }
-.timeline-item { padding: 7px 11px; border-bottom: 1px solid #edf1f7; }
+.timeline-item { padding: 7px 11px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.data-table tbody tr { cursor: pointer; }
 .timeline-item:last-child { border-bottom: 0; }
 .tl-top { display: flex; align-items: center; gap: 10px; font-size: 12px; flex-wrap: wrap; }
 .tl-top time { font-family: var(--font-code); color: var(--muted); }

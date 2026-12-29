@@ -173,6 +173,6 @@ function choosePreset(p: QuickRange) {
 .search-field input { width: 180px; }
 .spacer { flex: 1; }
 .filter-chip-btn { min-height: 30px; padding: 3px 10px; font-size: 12px; background: var(--panel-muted); }
-.filter-chip-btn.active { background: var(--fail-soft); border-color: #d89aa4; color: var(--fail); }
+.filter-chip-btn.active { background: var(--fail-soft); border-color: var(--danger-line-strong); color: var(--fail); }
 .filter-actions-row { border-top: 1px solid var(--line); padding-top: 8px; }
 </style>

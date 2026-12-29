@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { CircleAlert, CircleCheck, CircleDashed } from '@lucide/vue'
+import { CircleAlert, CircleCheck, CircleDashed, CirclePause, Clock, LoaderCircle } from '@lucide/vue'
+import { resolveStatusPresentation, type StatusIconKey } from '../../app/statusMap'
 
 defineProps<{
   items: Array<{ key: string; label: string; state: string; current: boolean; problem: boolean; detailText: string }>
@@ -8,6 +9,30 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{ 'view-diagnostics': [] }>()
+
+const iconMap: Record<StatusIconKey, unknown> = {
+  spin: LoaderCircle, check: CircleCheck, alert: CircleAlert, clock: Clock,
+  pause: CirclePause, help: CircleDashed, dot: CircleDashed, ban: CircleDashed,
+}
+
+function stageIcon(item: { state: string; problem: boolean }) {
+  if (item.problem) return CircleAlert
+  return iconMap[resolveStatusPresentation(item.state).iconKey]
+}
+
+function iconColor(item: { state: string; problem: boolean }) {
+  if (item.problem) return 'var(--fail)'
+  const p = resolveStatusPresentation(item.state)
+  if (p.tone === 'good') return 'var(--pass)'
+  if (p.tone === 'warn') return 'var(--warn)'
+  if (p.busy) return 'var(--brand)'
+  return 'var(--muted)'
+}
+
+function iconLabel(item: { state: string; problem: boolean }) {
+  if (item.problem) return '异常'
+  return resolveStatusPresentation(item.state).label
+}
 </script>
 
 <template>
@@ -20,9 +45,11 @@ const emit = defineEmits<{ 'view-diagnostics': [] }>()
       <li v-for="(item, idx) in items" :key="item.key" class="ws-stage-item" :data-state="item.state" :data-current="item.current">
         <div class="ws-stage-item-top">
           <strong>{{ idx + 1 }}. {{ item.label }}</strong>
-          <CircleCheck v-if="item.state === 'SUCCEEDED'" :size="15" color="var(--pass)" aria-label="已完成" />
-          <CircleAlert v-else-if="item.problem" :size="15" color="var(--fail)" aria-label="异常" />
-          <CircleDashed v-else :size="15" aria-label="待执行" />
+          <component
+            :is="stageIcon(item)" :size="15" :color="iconColor(item)"
+            :class="{ 'motion-spin': !item.problem && resolveStatusPresentation(item.state).busy }"
+            :aria-label="iconLabel(item)" :title="iconLabel(item)"
+          />
         </div>
         <span class="ws-stage-item-meta">{{ item.detailText }}</span>
         <button v-if="item.problem" type="button" class="link-button" @click="emit('view-diagnostics')">查看诊断</button>

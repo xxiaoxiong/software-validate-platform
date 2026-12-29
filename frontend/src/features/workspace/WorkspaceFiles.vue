@@ -7,6 +7,7 @@ import { formatTime } from '../../app/presentation'
 import { confirmAction } from '../../app/confirm'
 import StatePanel from '../../components/ui/StatePanel.vue'
 import DiagnosticId from '../../components/ui/DiagnosticId.vue'
+import MotionProgress from '../../components/ui/MotionProgress.vue'
 
 const props = defineProps<{
   projectId: number
@@ -383,14 +384,14 @@ onBeforeUnmount(() => {
 
     <div v-if="downloadName || downloadProgress" class="transfer-progress" role="status">
       <div class="row between">
-        <span>正在下载 {{ downloadName }}<template v-if="downloadProgress"> · {{ formatBytes(downloadProgress.bytes) }} / {{ formatBytes(downloadProgress.total) }}</template>{{ downloadPaused ? '（已暂停）' : '' }}</span>
+        <span>{{ downloadPaused ? '下载已暂停' : '正在下载' }} {{ downloadName }}<template v-if="downloadProgress"> · {{ formatBytes(downloadProgress.bytes) }}<template v-if="downloadProgress.total > 0"> / {{ formatBytes(downloadProgress.total) }}</template><template v-else>（总量未知）</template></template></span>
         <div class="row">
           <button v-if="!downloadPaused && downloading" type="button" @click="pauseDownload"><Pause :size="14" />暂停</button>
           <button v-if="downloadPaused" type="button" @click="continueDownload"><Play :size="14" />继续</button>
           <button type="button" @click="cancelDownload">取消</button>
         </div>
       </div>
-      <progress :value="downloadProgress?.bytes || 0" :max="downloadProgress?.total || 1" aria-label="文件下载进度" />
+      <MotionProgress :value="downloadProgress?.bytes || 0" :max="downloadProgress && downloadProgress.total > 0 ? downloadProgress.total : 1" :indeterminate="!downloadProgress || !(downloadProgress.total > 0)" :instant="downloadPaused" label="文件下载进度" />
     </div>
 
     <StatePanel v-if="filesLoading" kind="loading" title="正在读取 Guest 目录" />
@@ -461,9 +462,16 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="transferProgress" class="transfer-progress" role="status">
-          <strong>{{ transferProgress.index }} / {{ transferProgress.count }} · {{ transferProgress.name }}</strong>
-          <progress :value="transferProgress.bytes || 0" :max="transferProgress.total || 1" aria-label="当前文件上传进度" />
-          <span>{{ formatBytes(transferProgress.bytes) }} / {{ formatBytes(transferProgress.total) }}<template v-if="transferProgress.resumed"> · 从已确认分片续传</template></span>
+          <strong>第 {{ transferProgress.index }} / {{ transferProgress.count }} 个文件 · {{ transferProgress.name }}</strong>
+          <span class="muted small">{{ transferProgress.phase === 'verify' || transferProgress.phase === 'finalize' ? '服务端已收齐字节，正在写入 Guest 并核对 SHA-256（完成后才计完成）' : transferProgress.phase === 'hash' ? '正在本地计算文件 SHA-256' : transferProgress.phase === 'done' ? '当前文件已完成并核对' : '正在传输文件分片' }}</span>
+          <MotionProgress
+            :value="transferProgress.bytes || 0"
+            :max="transferProgress.total > 0 ? transferProgress.total : 1"
+            :indeterminate="transferProgress.phase === 'verify' || transferProgress.phase === 'finalize' || !(transferProgress.total > 0) && transferProgress.phase !== 'done'"
+            :instant="transferProgress.phase === 'verify' || transferProgress.phase === 'done'"
+            label="当前文件上传进度"
+          />
+          <span>{{ formatBytes(transferProgress.bytes) }}<template v-if="transferProgress.total > 0"> / {{ formatBytes(transferProgress.total) }}</template><template v-if="transferProgress.resumed"> · 从已确认分片续传</template></span>
         </div>
         <p v-if="transferError" class="inline-error" role="alert">{{ transferError }}</p>
         <p v-if="transferNotice" class="notice-ok-box" role="status">{{ transferNotice }}</p>

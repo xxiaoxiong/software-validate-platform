@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Download, Plus, RotateCw, XCircle } from '@lucide/vue'
 import StatusBadge from '../../components/ui/StatusBadge.vue'
+import MotionProgress from '../../components/ui/MotionProgress.vue'
 import StatePanel from '../../components/ui/StatePanel.vue'
 import DiagnosticId from '../../components/ui/DiagnosticId.vue'
 import {
@@ -174,6 +175,7 @@ async function loadHistory(silent = false) {
     return []
   } finally {
     if (!silent) historyLoading.value = false
+    ensurePolling()
   }
 }
 
@@ -181,8 +183,17 @@ function hasActiveExports() {
   return items.value.some(row => ['QUEUED', 'RUNNING'].includes(row.state))
 }
 
+/** 仅在存在排队/生成中的导出任务时保持定时轮询，全部终态或卸载后停止定时器（C08/V22）。 */
 function ensurePolling() {
-  if (pollTimer !== null || !mounted) return
+  if (!mounted) return
+  if (!hasActiveExports()) {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    return
+  }
+  if (pollTimer !== null) return
   pollTimer = setInterval(() => {
     if (typeof document !== 'undefined' && document.hidden) return
     void loadHistory(true)
@@ -356,7 +367,11 @@ onBeforeUnmount(() => {
                 <td>{{ row.detail === 'compact' ? '精简' : row.detail === 'detailed' ? '详细' : '标准' }}</td>
                 <td>
                   <StatusBadge :status="row.state" :label="stateLabel(row.state)" />
-                  <div v-if="['QUEUED', 'RUNNING'].includes(row.state)" class="mini-progress"><span :style="{ width: (row.progress || 0) + '%' }" /></div>
+                  <MotionProgress
+                    v-if="['QUEUED', 'RUNNING'].includes(row.state)" size="sm" label="导出包生成进度"
+                    :value="typeof row.progress === 'number' && Number.isFinite(row.progress) ? row.progress : 0" :max="100"
+                    :indeterminate="row.state === 'QUEUED' || !(typeof row.progress === 'number' && Number.isFinite(row.progress))"
+                  />
                 </td>
                 <td>{{ formatBytes(row.file_size || row.estimated_bytes) }}</td>
                 <td class="nowrap" :class="{ 'warn-text': isExpired(row) }">{{ formatLocalDateTime(row.expires_at) }}</td>
@@ -407,8 +422,7 @@ onBeforeUnmount(() => {
 .form-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .preview-box { margin-top: 8px; font-size: 12.5px; background: var(--brand-soft); color: var(--brand-text); padding: 6px 9px; border-radius: 4px; }
 .export-notice { padding: 8px 11px; border-radius: 5px; background: var(--pass-soft); color: var(--pass); font-size: 13px; }
-.mini-progress { width: 80px; height: 4px; background: #e2e8f0; border-radius: 2px; margin-top: 4px; overflow: hidden; }
-.mini-progress span { display: block; height: 100%; background: var(--brand); }
+.export-history .motion-progress { max-width: 96px; margin-top: 4px; }
 .actions button { display: inline-flex; align-items: center; gap: 3px; }
 .warn-text { color: var(--warn); }
 .bad-text { color: var(--fail); }

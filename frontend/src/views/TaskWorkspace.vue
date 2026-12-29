@@ -8,6 +8,7 @@ import PageHeader from '../components/ui/PageHeader.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import ConfirmDialog from '../components/ui/ConfirmDialog.vue'
+import { vMenuDismiss } from '../app/dismissibleMenu'
 import DiagnosticId from '../components/ui/DiagnosticId.vue'
 import FreshnessBar from '../components/ui/FreshnessBar.vue'
 import Skeleton from '../components/ui/Skeleton.vue'
@@ -273,7 +274,7 @@ watch(failureSignature, async sig => {
           </button>
           <button v-if="canAccept" type="button" data-testid="top-export-diag" @click="openExportDialog(true)"><Download :size="14" />导出诊断</button>
           <RouterLink class="button" :to="{ name: 'diagnostics', params: { projectId }, query: { task_id: taskId, attempt_id: attempt?.id || undefined } }">日志与诊断中心</RouterLink>
-          <details class="ws-more-menu">
+          <details v-menu-dismiss class="ws-more-menu">
             <summary>任务操作</summary>
             <div class="ws-more-items">
               <button v-if="canNewAttempt" type="button" :disabled="Boolean(actionBusy)" @click="executeAction(actionDesc('new-attempt'))">新建尝试</button>
@@ -322,7 +323,7 @@ watch(failureSignature, async sig => {
             {{ actionBusy && primary.kind !== 'tab' ? '正在提交…' : primary.label }}
           </button>
           <button v-for="item in directSecondary" :key="item.canonicalId" type="button" :disabled="Boolean(actionBusy)" @click="executeAction(item)">{{ item.label }}</button>
-          <details v-if="moreSecondary.length" class="ws-more-menu">
+          <details v-if="moreSecondary.length" v-menu-dismiss class="ws-more-menu">
             <summary>更多操作</summary>
             <div class="ws-more-items">
               <button v-for="item in moreSecondary" :key="item.canonicalId" type="button" :disabled="Boolean(actionBusy)" @click="executeAction(item)">{{ item.label }}</button>

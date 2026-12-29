@@ -16,6 +16,8 @@ import ProductValidationHistory from '../components/domain/ProductValidationHist
 import DataTable from '../components/ui/DataTable.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
+import MotionProgress from '../components/ui/MotionProgress.vue'
+import { deriveUploadProgress } from '../app/progressModel'
 import Pagination from '../components/ui/Pagination.vue'
 import { artifactArchitectures, formatTime, relativeTime, validationPhaseLabel } from '../app/presentation'
 
@@ -109,11 +111,20 @@ const uploadSession = ref(null)
 const cancellingUpload = ref(false)
 let uploadController
 let uploadOperation
-const transferPhases = { hash: '计算文件 SHA-256', upload: '发送缺失分片', verify: '服务端校验与分析', done: '已归档' }
+const transferPhases = { hash: '本地计算 SHA-256', upload: '发送缺失分片', verify: '服务端校验与分析', finalize: '服务端校验与分析', done: '已完成（已归档）' }
 const replacementMessages = { EXPIRED: '上次上传会话已过期，已开启新的上传。', ABORTED: '上次上传已取消，已开启新的上传。',
   MISSING: '上次暂存不可用，已开启新的上传。' }
 const uploading = ref(false)
 const uploadResult = ref(null)
+const uploadProgressModel = computed(() => deriveUploadProgress({
+
+  phase: uploadPaused.value ? 'paused' : uploadProgress.value?.phase || (uploadFailure.value ? 'failed' : 'upload'),
+  bytes: uploadProgress.value?.bytes,
+  total: uploadProgress.value?.total,
+  percent: uploadProgress.value?.percent,
+  paused: uploadPaused.value,
+  failed: Boolean(uploadFailure.value),
+}))
 const uploadLocked = computed(() => uploading.value || cancellingUpload.value)
 const canCancelUpload = computed(() => !cancellingUpload.value && uploadProgress.value?.phase !== 'verify' &&
   (uploading.value || Boolean(uploadSession.value)))
@@ -722,21 +733,32 @@ onMounted(loadAll)
           <option value="">不绑定产品版本</option><option v-for="v in versionOptions()" :key="v.id" :value="String(v.id)">{{ v.version }}</option>
         </select></div>
         <div class="row">
-          <button type="button" class="primary" :disabled="uploadLocked || !upload.file" @click="submitUpload">{{ uploading ? '上传中…' : uploadFailure ? '重试上传' : '上传' }}</button>
+          <button type="button" class="primary" :disabled="uploadLocked || !upload.file" @click="submitUpload">{{ uploading ? '上传中…' : uploadFailure ? '重试上传' : uploadPaused ? '继续上传' : '上传' }}</button>
           <button v-if="canCancelUpload" type="button" @click="cancelUpload">取消上传</button>
         </div>
       </div>
-      <div v-if="uploadProgress" class="transfer-progress" role="status">
-        <strong>{{ transferPhases[uploadProgress.phase] }}</strong>
-        <span v-if="uploadProgress.resumed" class="muted">从服务端已收分片继续</span>
-        <progress v-if="uploadProgress.phase !== 'verify'" :value="uploadProgress.bytes" :max="uploadProgress.total" aria-label="当前阶段进度"></progress>
-        <progress v-else aria-label="等待服务端检验"></progress>
-        <span v-if="uploadProgress.phase !== 'verify'" class="muted">{{ fmtSize(uploadProgress.bytes) }} / {{ fmtSize(uploadProgress.total) }}</span>
-        <button v-if="uploading && uploadProgress.phase !== 'verify'" type="button" @click="uploadController.abort()">暂停</button>
+      <div v-if="uploadProgress || uploadPaused || uploadFailure" class="transfer-progress upload-progress-panel" role="status" :data-phase="uploadProgressModel.phaseKey">
+        <div class="upload-progress-head">
+          <strong data-testid="upload-phase-title">{{ uploadProgressModel.phaseLabel }}</strong>
+          <span v-if="uploadProgress?.resumed" class="muted">从服务端已收分片续传</span>
+          <button v-if="uploading && ['hash', 'upload'].includes(uploadProgress?.phase)" type="button" class="small-pause-btn" title="中止当前本地传输并保留服务端已接收分片，之后可续传" @click="uploadController.abort()">暂停传输</button>
+        </div>
+        <MotionProgress
+          :value="uploadProgressModel.value" :max="uploadProgressModel.max" :indeterminate="uploadProgressModel.indeterminate"
+          :tone="uploadProgressModel.tone" :instant="uploadPaused || Boolean(uploadFailure) || uploadProgressModel.complete"
+          :reset-key="uploadSession?.id || uploadProgress?.digest || null" label="当前阶段进度"
+        />
+        <p class="upload-progress-detail muted" data-testid="upload-progress-detail">
+          <template v-if="uploadProgressModel.phaseKey === 'verify' || uploadProgressModel.phaseKey === 'finalize'">
+            字节已传完（{{ fmtSize(uploadProgress?.bytes || uploadProgressModel.bytesReceived) }}<template v-if="uploadProgressModel.bytesTotal"> / {{ fmtSize(uploadProgressModel.bytesTotal) }}</template>），服务端正在哈希核验、安全分析与归档，全部通过后才会显示完成。<template v-if="uploadProgressModel.finalizePercentText">（{{ uploadProgressModel.finalizePercentText }}）</template>
+          </template>
+          <template v-else-if="uploadProgressModel.phaseKey === 'hash'">正在本地分块计算 SHA-256（续传前核对）：{{ fmtSize(uploadProgressModel.bytesReceived) }}<template v-if="uploadProgressModel.bytesTotal"> / {{ fmtSize(uploadProgressModel.bytesTotal) }}</template><template v-if="uploadProgressModel.percentText">（{{ uploadProgressModel.percentText }}）</template></template>
+          <template v-else-if="uploadProgressModel.bytesTotal">已传 {{ fmtSize(uploadProgressModel.bytesReceived) }} / {{ fmtSize(uploadProgressModel.bytesTotal) }}<template v-if="uploadProgressModel.percentText">（{{ uploadProgressModel.percentText }}）</template><template v-if="uploadProgress?.speedBps"> · 速率约 {{ fmtSize(uploadProgress.speedBps) }}/s</template></template>
+        </p>
       </div>
       <p v-if="uploadProgress?.digest && !uploadResult" class="muted upload-digest">SHA-256 <code>{{ uploadProgress.digest }}</code></p>
       <p v-if="uploadProgress?.replacement && replacementMessages[uploadProgress.replacement]" class="muted" role="status">{{ replacementMessages[uploadProgress.replacement] }}</p>
-      <p v-if="uploadPaused" class="muted">上传已暂停，可用同一文件及相同绑定继续。</p>
+      <p v-if="uploadPaused" class="muted">本地传输已暂停，服务端已接收分片已保留。点击「继续上传」时会先重新计算本地文件 SHA-256，再跳过服务端已确认分片继续传输。</p>
       <p v-if="uploadNotice" class="muted" role="status">{{ uploadNotice }}</p>
       <p v-if="uploadFailure" class="inline-error" role="alert">{{ uploadFailure }}</p>
       <div v-if="uploadResult" style="margin-top: 8px">
@@ -975,4 +997,8 @@ onMounted(loadAll)
 .upload-options > :not(.row) { display: grid; gap: var(--space-2); }
 .upload-options :is(label, select) { min-width: 0; width: 100%; }
 .upload-digest { overflow-wrap: anywhere; }
+.upload-progress-panel { display: grid; gap: 6px; padding: 10px 12px; background: var(--panel-muted); border: 1px solid var(--line); border-radius: var(--r-sm); margin: 0; }
+.upload-progress-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.upload-progress-detail { margin: 0; font-size: 12px; line-height: 1.45; }
+.small-pause-btn { margin-left: auto; min-height: 28px; padding: 3px 10px; font-size: 12px; }
 </style>

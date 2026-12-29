@@ -5,6 +5,7 @@ import { api } from '../../api'
 import StatePanel from '../../components/ui/StatePanel.vue'
 import Pagination from '../../components/ui/Pagination.vue'
 import StatusBadge from '../../components/ui/StatusBadge.vue'
+import { useDragDrop } from '../../app/dragDrop'
 
 const props = defineProps<{
   projectId: number
@@ -31,7 +32,10 @@ const importing = ref(false)
 const importError = ref('')
 const importNotice = ref('')
 const envInput = ref<HTMLInputElement | null>(null)
-const dragging = ref(false)
+const { dragging, onDragEnter, onDragOver, onDragLeave, onDrop: onDropEvent } = useDragDrop({
+  disabled: () => Boolean(props.disabled),
+  onFiles: files => { const file = files?.[0]; if (file) void importFile(file) },
+})
 const detail = ref<Record<string, unknown> | null>(null)
 const detailLoading = ref(false)
 const rawOpen = ref(false)
@@ -117,11 +121,7 @@ function onPick(e: Event) {
   if (file) void importFile(file)
 }
 
-function onDrop(e: DragEvent) {
-  dragging.value = false
-  const file = e.dataTransfer?.files?.[0]
-  if (file) void importFile(file)
-}
+
 
 const keyFacts = computed(() => {
   const summary = (detail.value?.summary || {}) as Record<string, unknown>
@@ -187,7 +187,7 @@ onMounted(async () => {
           复用上次任务的环境画像（快照 #{{ lastSnapshotId }}）
         </button>
 
-        <div class="drop-import" :data-active="dragging" @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false" @drop.prevent="onDrop">
+        <div class="drop-import" :data-active="dragging && !disabled" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDropEvent">
           <FileText :size="18" aria-hidden="true" />
           <div class="drop-copy">
             <strong>拖入客户采集 JSON 立即导入</strong>
@@ -240,7 +240,7 @@ onMounted(async () => {
 .search-row input { flex: 1; min-height: 34px; }
 .search-row button { min-height: 34px; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
 .reuse-btn { min-height: 32px; font-size: 12px; background: var(--brand-soft); color: var(--brand-text); }
-.drop-import { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; border: 1px dashed var(--control-line); border-radius: 6px; padding: 12px; background: var(--panel-muted); }
+.drop-import { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; border: 1px dashed var(--control-line); border-radius: 6px; padding: 12px; background: var(--panel-muted); transition: border-color var(--motion-dur-feedback, 100ms) cubic-bezier(.2, .8, .2, 1), background-color var(--motion-dur-feedback, 100ms) cubic-bezier(.2, .8, .2, 1); }
 .drop-import[data-active="true"] { border-color: var(--brand); background: var(--brand-soft); }
 .drop-copy { display: grid; flex: 1; min-width: 160px; font-size: 12.5px; }
 .drop-copy small { font-size: 11.5px; }

@@ -732,12 +732,12 @@ onBeforeUnmount(() => {
 .head-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .viewer-scope-note { margin: 0; font-size: 12.5px; color: var(--muted); background: var(--panel-muted); padding: 7px 11px; border-radius: 5px; border: 1px solid var(--line); }
 .diag-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; border-bottom: 1px solid var(--line); padding-bottom: 0; }
-.diag-tabs button { border-radius: 5px 5px 0 0; border-bottom: 2px solid transparent; background: transparent; min-height: 36px; padding: 5px 12px; font-size: 13px; }
-.diag-tabs button.active { color: var(--brand-text); border-bottom-color: var(--brand); background: var(--brand-soft); font-weight: 650; }
+.diag-tabs button { border-radius: 5px 5px 0 0; border-bottom: 2px solid transparent; background: transparent; min-height: 36px; padding: 5px 12px; font-size: 13px; font-weight: 600; transition: color var(--motion-dur-tab, 130ms) cubic-bezier(.2, .8, .2, 1), background-color var(--motion-dur-tab, 130ms) cubic-bezier(.2, .8, .2, 1), border-color var(--motion-dur-tab, 130ms) cubic-bezier(.2, .8, .2, 1); }
+.diag-tabs button.active { color: var(--brand-text); border-bottom-color: var(--brand); background: var(--brand-soft); font-weight: 600; }
 .diag-tabs button small { font-size: 11px; font-weight: 400; margin-left: 3px; color: var(--muted); }
 .tabs-spacer { flex: 1; }
 .auto-refresh-note { font-size: 12px; padding-right: 4px; }
-.query-error { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--fail); font-size: 13px; border-color: #e7b8bf; background: #fff7f8; }
+.query-error { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--fail); font-size: 13px; border-color: var(--fail-line); background: var(--fail-soft); }
 .query-error button { margin-left: auto; min-height: 28px; font-size: 12px; }
 .list-card { display: grid; gap: 10px; }
 .list-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
@@ -748,7 +748,7 @@ onBeforeUnmount(() => {
 .task-diag-summary pre { background: var(--panel-muted); border: 1px solid var(--line); border-radius: 5px; padding: 8px; max-height: 200px; overflow: auto; white-space: pre-wrap; font-size: 11.5px; }
 .log-chip-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 .log-chip { min-height: 28px; font-size: 12px; padding: 2px 8px; }
-.ref-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; padding: 3px 0; border-bottom: 1px dashed #edf1f7; }
+.ref-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; padding: 3px 0; border-bottom: 1px dashed var(--line); }
 .evidence-pill { background: var(--panel-muted); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; font-size: 11px; font-family: var(--font-code); }
 .embedded-head { padding: 10px 12px; }
 .embedded-title-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
@@ -757,8 +757,7 @@ onBeforeUnmount(() => {
 .attempt-select-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: var(--muted); }
 .attempt-select-label select { min-height: 30px; height: 30px; font-size: 12px; padding: 2px 6px; }
 .small-btn { min-height: 30px; font-size: 12px; padding: 3px 9px; }
-.export-dialog { width: min(980px, 96vw); max-height: 90vh; border: 1px solid var(--line); border-radius: 8px; padding: 0; box-shadow: var(--shadow-popover); overflow: hidden; }
-.export-dialog::backdrop { background: rgba(15, 23, 42, 0.4); }
+.export-dialog { width: min(980px, calc(100vw - 32px)); max-width: calc(100vw - 32px); max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: var(--r); padding: 0; box-shadow: var(--shadow-popover); overflow: hidden; }
 .export-dialog-head { display: flex; align-items: center; justify-content: space-between; padding: 11px 16px; border-bottom: 1px solid var(--line); }
 .export-dialog-head h2 { font-size: 16px; }
 .export-dialog-body { padding: 12px 16px; max-height: calc(90vh - 56px); overflow: auto; }

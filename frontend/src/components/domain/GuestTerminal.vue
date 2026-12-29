@@ -19,13 +19,37 @@ const clipboardAvailable = Boolean(navigator.clipboard)
 let terminal
 let socket
 let observer
+let resizeRaf = null
+let lastSentCols = null
+let lastSentRows = null
+let lastFitWidth = 0
+let lastFitHeight = 0
 let sessionId
+
+function terminalTheme() {
+  const styles = typeof window !== 'undefined' && window.getComputedStyle ? window.getComputedStyle(document.documentElement) : null
+  const readVar = (name, fallback) => (styles?.getPropertyValue(name) || '').trim() || fallback
+  return {
+    background: readVar('--code-bg', '#142035'),
+    foreground: readVar('--code-text', '#e4edf9'),
+    cursor: readVar('--code-text', '#e4edf9'),
+    selectionBackground: readVar('--terminal-selection', '#335486'),
+  }
+}
 let requestId = 0
 const utf8 = new TextEncoder()
 
 function releaseUi() {
   observer?.disconnect()
   observer = null
+  if (resizeRaf !== null) {
+    cancelAnimationFrame(resizeRaf)
+    resizeRaf = null
+  }
+  lastSentCols = null
+  lastSentRows = null
+  lastFitWidth = 0
+  lastFitHeight = 0
   if (socket) {
     socket.onclose = null
     socket.close()
@@ -64,7 +88,7 @@ async function open() {
     if (current !== requestId || !host.value) return
     terminal = new Terminal({
       cursorBlink: true, scrollback: 3000, fontSize: 14, fontFamily: 'Consolas, monospace',
-      theme: { background: '#142035', foreground: '#e4edf9', cursor: '#e4edf9', selectionBackground: '#335486' },
+      theme: terminalTheme(),
     })
     const fit = new FitAddon()
     terminal.loadAddon(fit)
@@ -86,19 +110,39 @@ async function open() {
         connection.send(bytes.subarray(offset, offset + 16000))
       }
     }
-    function resize() {
-      if (!terminal || !host.value?.clientWidth) return
-      fit.fit()
+    function doResize() {
+      resizeRaf = null
+      if (!terminal || !host.value?.clientWidth || current !== requestId) return
+      const w = host.value.clientWidth
+      const h = host.value.clientHeight
+      // 宿主像素尺寸未变化时不重复 fit.fit()（避免高成本布局重测）
+      if (w !== lastFitWidth || h !== lastFitHeight) {
+        lastFitWidth = w
+        lastFitHeight = h
+        fit.fit()
+      }
       if (connection.readyState === WebSocket.OPEN) {
         const cols = Math.min(500, Math.max(2, terminal.cols))
         const rows = Math.min(250, Math.max(2, terminal.rows))
-        connection.send(JSON.stringify({ type: 'resize', cols, rows }))
+        // 仅当行列数真正变化时才向 Guest 发送 resize，杜绝 resize 风暴
+        if (cols !== lastSentCols || rows !== lastSentRows) {
+          lastSentCols = cols
+          lastSentRows = rows
+          connection.send(JSON.stringify({ type: 'resize', cols, rows }))
+        }
       }
+    }
+    function resize() {
+      if (resizeRaf !== null) return
+      if (typeof requestAnimationFrame === 'function') resizeRaf = requestAnimationFrame(doResize)
+      else doResize()
     }
     terminal.onData(send)
     connection.onopen = () => {
       if (current !== requestId) return
       state.value = 'open'
+      lastSentCols = null
+      lastSentRows = null
       resize()
       terminal.focus()
     }

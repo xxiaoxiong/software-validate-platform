@@ -1,0 +1,239 @@
+/* Motion Design System — 全站唯一动效 token / 曲线 / 关键帧与原语（最后引入，见 motion-spec.md） */
+:root {
+  --motion-dur-instant: 0ms;
+  --motion-dur-press: 90ms;
+  --motion-dur-feedback: 100ms;
+  --motion-dur-tab: 130ms;
+  --motion-dur-popover: 130ms;
+  --motion-dur-modal: 170ms;
+  --motion-dur-drawer: 210ms;
+  --motion-dur-exit: 120ms;
+  --motion-dur-progress: 140ms;
+
+  --motion-ease-standard: cubic-bezier(.2, .8, .2, 1);
+  --motion-ease-exit: cubic-bezier(.4, 0, .8, .4);
+  --motion-ease-linear: linear;
+
+  --motion-shift-popover: -4px;
+  --motion-shift-modal: 4px;
+  --motion-shift-drawer: 20px;
+
+  --z-nav-scrim: 4;
+  --z-nav-drawer: 5;
+  --z-topbar: 6;
+  --z-sticky: 10;
+  --z-popover: 30;
+  --z-drawer: 60;
+  --z-skip: 120;
+}
+
+/* 1. 唯一旋转动画：仅 busy=true 的状态图标使用 */
+@keyframes motion-spin {
+  to { transform: rotate(360deg); }
+}
+.motion-spin {
+  animation: motion-spin 900ms var(--motion-ease-linear) infinite;
+}
+
+/* 2. 局部标题/小提示轻显（仅文字标题，不包 input / 日志 / 终端） */
+@keyframes motion-fade-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+.motion-fade-in {
+  animation: motion-fade-in var(--motion-dur-tab) var(--motion-ease-standard);
+}
+.page-header h1 {
+  animation: motion-fade-in var(--motion-dur-tab) var(--motion-ease-standard);
+}
+
+/* 3. 原生模态入场（外壳 opacity 恒 1 仅 transform）与统一遮罩：纯 CSS keyframes，不依赖 JS 定时器或 starting-style */
+/* 模态外壳 opacity 恒为 1（任何时刻均不处于「零透明但可点击」中间态），仅做 transform 微位移/微缩放；
+   遮罩 opacity 淡入但始终存在于 top layer 拦截指针事件 */
+@keyframes motion-modal-in {
+  from { transform: translateY(var(--motion-shift-modal)) scale(.99); }
+  to { transform: none; }
+}
+@keyframes motion-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+dialog::backdrop {
+  background: var(--scrim);
+}
+dialog[open] {
+  animation: motion-modal-in var(--motion-dur-modal) var(--motion-ease-standard);
+}
+dialog[open]::backdrop {
+  animation: motion-backdrop-in 120ms var(--motion-ease-standard);
+}
+
+/* 4. 浮层菜单入场（<details> open 时子元素 display 恢复触发 keyframe；关闭由 details 原生即时隐藏） */
+@keyframes motion-popover-in {
+  from { opacity: 0; transform: translateY(var(--motion-shift-popover)) scale(.99); }
+  to { opacity: 1; transform: none; }
+}
+.account-menu[open] .account-popover,
+.ws-more-menu[open] .ws-more-items,
+.row-actions[open] .row-action-menu {
+  animation: motion-popover-in var(--motion-dur-popover) var(--motion-ease-standard);
+  transform-origin: top right;
+}
+.account-popover,
+.ws-more-items,
+.row-action-menu {
+  z-index: var(--z-popover);
+}
+.row-actions {
+  position: relative;
+}
+.row-action-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  min-width: 148px;
+  margin-top: 0;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow-popover);
+}
+.row-action-menu {
+  display: grid;
+  gap: 2px;
+}
+.row-action-menu button {
+  width: 100%;
+  white-space: nowrap;
+  justify-content: flex-start;
+  min-height: 28px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+/* 菜单项激活或收起即隐藏；details 原生在关闭时隐藏非 summary 子元素 */
+
+/* 5. 非模态抽屉过渡（Vue <Transition name="motion-drawer-right">） */
+.motion-drawer-right-enter-active {
+  transition: transform var(--motion-dur-drawer) var(--motion-ease-standard), opacity var(--motion-dur-drawer) var(--motion-ease-standard);
+}
+.motion-drawer-right-leave-active {
+  transition: transform var(--motion-dur-exit) var(--motion-ease-exit), opacity var(--motion-dur-exit) var(--motion-ease-exit);
+  pointer-events: none !important;
+}
+.motion-drawer-right-enter-from,
+.motion-drawer-right-leave-to {
+  transform: translateX(var(--motion-shift-drawer));
+  opacity: 0;
+}
+[data-inert-fallback="true"] {
+  pointer-events: none !important;
+  user-select: none !important;
+}
+
+/* 6. 进度原语（视觉层 transform scaleX / translateX，原生 <progress> 以 sr-only 提供语义） */
+.motion-progress {
+  position: relative;
+  flex: 1 1 140px;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 80px;
+}
+.motion-progress[data-size="sm"] {
+  min-width: 64px;
+}
+.mp-visual {
+  position: relative;
+  width: 100%;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--track-bg);
+  border: 1px solid var(--line);
+  pointer-events: none;
+}
+.motion-progress[data-size="sm"] .mp-visual {
+  height: 6px;
+}
+.mp-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--brand);
+  transform-origin: left center;
+  transform: scaleX(var(--mp-ratio, 0));
+  transition: transform var(--motion-dur-progress) var(--motion-ease-standard);
+}
+.mp-fill[data-instant="true"] {
+  transition: none;
+}
+.motion-progress[data-tone="good"] .mp-fill {
+  background: var(--pass);
+}
+.motion-progress[data-tone="bad"] .mp-fill {
+  background: var(--fail);
+}
+.motion-progress[data-tone="warn"] .mp-fill {
+  background: var(--warn);
+}
+.mp-indet {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 40%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand);
+  transform: translateX(-100%);
+  animation: mp-indet-slide 1.15s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+@keyframes mp-indet-slide {
+  0% { transform: translateX(-105%); }
+  100% { transform: translateX(255%); }
+}
+
+/* 7. 高对比（Windows 强制颜色）：保留原生边界与焦点语义 */
+@media (forced-colors: active) {
+  :where(button, a, summary, [tabindex], input, select, textarea, .xterm):focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+  input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid Highlight !important;
+    box-shadow: none !important;
+  }
+  .mp-visual {
+    border-color: CanvasText;
+    background: Canvas;
+  }
+  .mp-fill, .mp-indet {
+    background: Highlight;
+  }
+  .status-badge, .badge {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+}
+
+/* 8. 减少动态效果：关闭一切非必要位移/缩放/旋转/脉冲/进出场，静态文字与图标保持可理解 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+  .motion-spin {
+    animation: none !important;
+  }
+  .mp-indet {
+    animation: none !important;
+    transform: translateX(75%) !important;
+  }
+  .mp-fill {
+    transition: none !important;
+  }
+}

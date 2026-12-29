@@ -9,6 +9,10 @@ import { confirmation, finishConfirmation } from './confirm'
 import ConfirmDialog from '../components/ui/ConfirmDialog.vue'
 import StatePanel from '../components/ui/StatePanel.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
+import { vMenuDismiss } from './dismissibleMenu'
+import { shouldOverlayHandleEsc, pushOverlay, removeOverlay } from './overlay-stack'
+import { MOBILE_NAV_QUERY, subscribeMedia } from './motion'
+import { themePreference, setThemePreference } from './theme'
 
 const props = defineProps({ user: { type: Object, required: true }, projects: { type: Array, required: true } })
 const emit = defineEmits(['logout', 'project-created', 'password-changed'])
@@ -20,10 +24,15 @@ const isAdmin = computed(() => props.user.role === 'admin')
 const visibleGroups = computed(() => groups.map(group => ({ ...group, items: group.items.filter(item => !item.admin || isAdmin.value) })))
 const collapse = ref(localStorage.getItem('vvp-nav-collapsed') === 'true')
 const drawer = ref(false)
+const isMobile = ref(Boolean(typeof window !== 'undefined' && window.matchMedia?.(MOBILE_NAV_QUERY)?.matches))
+const navToggleBtn = ref(null)
+const sidebarRef = ref(null)
+const workspace = ref(null)
 const createDialog = ref(null)
 const form = ref({ key: '', name: '' })
 const formError = ref('')
 const creating = ref(false)
+const accountMenuRef = ref(null)
 const accountSummary = ref(null)
 const versionInfo = ref(null)
 const frontStamp = ref(null)
@@ -40,18 +49,43 @@ const routeError = computed(() => {
   return ''
 })
 
+let isPopstate = false
+const scrollMemory = new Map()
+const onPopstate = () => { isPopstate = true }
+const stopMobileSub = subscribeMedia(MOBILE_NAV_QUERY, matches => {
+  isMobile.value = matches
+  if (!matches && drawer.value) closeMobileDrawer('breakpoint')
+})
+
+function openMobileDrawer() {
+  if (!isMobile.value) return
+  if (accountMenuRef.value) accountMenuRef.value.open = false
+  drawer.value = true
+  pushOverlay('mobile-nav')
+  nextTick(() => {
+    const root = sidebarRef.value
+    const target = root?.querySelector('a.router-link-active') || root?.querySelector('nav a')
+    target?.focus({ preventScroll: true })
+  })
+}
+
+function closeMobileDrawer(reason = 'programmatic') {
+  const wasOpen = drawer.value
+  drawer.value = false
+  removeOverlay('mobile-nav')
+  if (wasOpen && (reason === 'esc' || reason === 'scrim')) {
+    nextTick(() => navToggleBtn.value?.focus({ preventScroll: true }))
+  }
+}
+
 function toggleNav() {
-  if (matchMedia('(max-width: 760px)').matches) {
-    drawer.value = !drawer.value
+  if (isMobile.value || window.matchMedia?.(MOBILE_NAV_QUERY)?.matches) {
+    if (drawer.value) closeMobileDrawer('toggle')
+    else openMobileDrawer()
     return
   }
   collapse.value = !collapse.value
   localStorage.setItem('vvp-nav-collapsed', String(collapse.value))
-}
-
-function closeAccount(event) {
-  const menu = event.target.closest('details')
-  if (menu) menu.open = false
 }
 
 function clearPasswordForm() {
@@ -107,37 +141,65 @@ async function createProject() {
   }
 }
 
-watch(() => route.fullPath, async () => {
+function onDocumentKeydown(e) {
+  if (e.key !== 'Escape') return
+  if (drawer.value && shouldOverlayHandleEsc('mobile-nav')) {
+    e.preventDefault()
+    closeMobileDrawer('esc')
+  }
+}
+
+watch(() => route.fullPath, async (_next, prev) => {
+  if (prev && workspace.value) {
+    scrollMemory.set(prev, workspace.value.scrollTop)
+    if (scrollMemory.size > 40) scrollMemory.delete(scrollMemory.keys().next().value)
+  }
   finishConfirmation(false)
   drawer.value = false
+  removeOverlay('mobile-nav')
   if (['home', 'login'].includes(route.name) && props.projects.length) {
     const last = props.projects.find(p => p.id === Number(localStorage.getItem(projectKey.value)))
     await router.replace({ name: 'dashboard', params: { projectId: (last || props.projects[0]).id } })
     return
   }
   if (selected.value && !routeError.value) localStorage.setItem(projectKey.value, String(selected.value.id))
+  const targetFullPath = route.fullPath
+  await nextTick()
+  if (route.fullPath !== targetFullPath || !workspace.value) return
+  const nextTop = isPopstate ? (scrollMemory.get(targetFullPath) || 0) : 0
+  workspace.value.scrollTop = nextTop
+  isPopstate = false
 }, { immediate: true })
+
 watch(() => [selected.value?.id, route.path], ([id, path]) => {
   activateRequestScope(id ? path : null)
   document.title = (route.meta.title || '验证工作台') + ' · 软件交付验证平台'
 }, { immediate: true, flush: 'sync' })
+
 onMounted(() => {
+  window.addEventListener('popstate', onPopstate)
+  document.addEventListener('keydown', onDocumentKeydown)
   if (!selected.value) activateRequestScope(null)
   api.versionInfo().then(v => { versionInfo.value = v }).catch(() => {})
   api.frontendBuildStamp().then(s => { frontStamp.value = s }).catch(() => {})
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('popstate', onPopstate)
+  document.removeEventListener('keydown', onDocumentKeydown)
+  stopMobileSub()
+  removeOverlay('mobile-nav')
+  scrollMemory.clear()
   finishConfirmation(false)
   activateRequestScope(null)
 })
 </script>
 
 <template>
-  <div class="workbench" :class="{ 'nav-collapsed': collapse, 'drawer-visible': drawer }" @keydown.esc="drawer = false">
-    <a class="skip-link" href="#workspace-main" @click.prevent="$refs.workspace?.focus()">跳到主内容</a>
+  <div class="workbench" :class="{ 'nav-collapsed': collapse && !isMobile, 'drawer-visible': drawer && isMobile }">
+    <a class="skip-link" href="#workspace-main" @click.prevent="workspace?.focus()">跳到主内容</a>
     <header class="app-topbar">
-      <button class="icon-button nav-toggle" type="button" aria-label="展开或收起导航" aria-controls="workbench-nav"
-        @click="toggleNav">
+      <button ref="navToggleBtn" class="icon-button nav-toggle" type="button" aria-label="展开或收起导航" aria-controls="workbench-nav"
+        :aria-expanded="isMobile ? drawer : !collapse" @click="toggleNav">
         <Menu class="mobile-menu" :size="20" aria-hidden="true" />
         <component :is="collapse ? PanelLeftOpen : PanelLeftClose" class="desktop-menu" :size="19" aria-hidden="true" />
       </button>
@@ -145,23 +207,31 @@ onBeforeUnmount(() => {
         <span class="brand-mark"><Layers3 :size="18" aria-hidden="true" /></span><strong>验证工作台</strong>
       </RouterLink>
       <div class="app-actions">
-        <details class="account-menu">
+        <details ref="accountMenuRef" v-menu-dismiss class="account-menu">
           <summary ref="accountSummary" class="top-action" :aria-label="'账号菜单 ' + user.username">
             <span class="account-avatar">{{ user.username.slice(0, 1).toUpperCase() }}</span>
             <span class="account-name">{{ user.username }}</span><ChevronDown :size="14" aria-hidden="true" />
           </summary>
           <div class="account-popover">
             <div class="account-summary"><strong>{{ user.display_name || user.username }}</strong><small>{{ { admin: '平台管理员', engineer: '研发工程师', delivery: '交付人员', viewer: '只读成员' }[user.role] || user.role }}</small><small v-if="versionInfo" class="version-note" data-testid="app-version-info">版本 {{ versionInfo.version }}<template v-if="versionInfo.commit"> · {{ String(versionInfo.commit).slice(0, 7) }}</template><template v-if="frontStamp?.stamp"> · 前端 {{ String(frontStamp.stamp).slice(0, 7) }}</template></small></div>
-            <button v-if="isAdmin" type="button" @click="closeAccount($event); launchProjectDialog()"><Plus :size="16" aria-hidden="true" />新建项目</button>
-            <button type="button" @click="closeAccount($event); passwordDialog.showModal()"><KeyRound :size="16" aria-hidden="true" />修改密码</button>
-            <button type="button" @click="closeAccount($event); emit('logout')"><LogOut :size="16" aria-hidden="true" />退出</button>
+            <div class="theme-row">
+              <label for="app-theme-select">界面主题</label>
+              <select id="app-theme-select" data-testid="theme-select" :value="themePreference" @change="setThemePreference($event.target.value)">
+                <option value="light">浅色</option>
+                <option value="dark">深色</option>
+                <option value="system">跟随系统</option>
+              </select>
+            </div>
+            <button v-if="isAdmin" type="button" @click="launchProjectDialog()"><Plus :size="16" aria-hidden="true" />新建项目</button>
+            <button type="button" @click="passwordDialog.showModal()"><KeyRound :size="16" aria-hidden="true" />修改密码</button>
+            <button type="button" @click="emit('logout')"><LogOut :size="16" aria-hidden="true" />退出</button>
           </div>
         </details>
       </div>
     </header>
 
-    <button v-if="drawer" class="nav-overlay" type="button" aria-label="关闭导航" @click="drawer = false"></button>
-    <aside id="workbench-nav" class="workbench-sidebar">
+    <div class="nav-overlay" aria-hidden="true" @click="closeMobileDrawer('scrim')"></div>
+    <aside id="workbench-nav" ref="sidebarRef" class="workbench-sidebar" :inert="isMobile && !drawer" :aria-hidden="isMobile && !drawer ? 'true' : undefined">
       <nav aria-label="主导航" v-if="selected">
         <section v-for="group in visibleGroups" :key="group.label" class="nav-group">
           <h2>{{ group.label }}</h2>
@@ -204,7 +274,7 @@ onBeforeUnmount(() => {
         </RouterView>
       </div>
     </main>
-    <ConfirmDialog v-bind="confirmation" @answer="finishConfirmation" />
+    <ConfirmDialog v-bind="confirmation" />
     <dialog ref="passwordDialog" class="confirm-dialog" aria-labelledby="password-change-title" @close="afterPasswordDialog" @cancel.prevent="!changingPassword && passwordDialog.close()">
       <form class="dialog-form" @submit.prevent="changePassword">
         <h2 id="password-change-title">修改密码</h2>

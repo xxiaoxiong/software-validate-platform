@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { DiagnosticSummary, EventFilters } from './types'
 import { STAGE_LABELS, formatLocalDateTime } from './filterCodec'
+import { clamp01 } from '../../app/progressModel'
 
 const props = defineProps<{ summary: DiagnosticSummary | null; loading?: boolean }>()
 const emit = defineEmits<{
@@ -22,6 +23,12 @@ const severityError = computed(() => {
 const maxErrorCode = computed(() => Math.max(1, ...(props.summary?.top_error_codes || []).map(x => x.count || 0)))
 const maxStage = computed(() => Math.max(1, ...(props.summary?.failed_stages || []).map(x => x.count || 0)))
 const maxBucket = computed(() => Math.max(1, ...(props.summary?.buckets || []).map(b => b.count || 0)))
+
+function barRatio(count: number | undefined, max: number): number {
+  const n = Number(count || 0)
+  if (!Number.isFinite(n) || n <= 0 || max <= 0) return 0
+  return clamp01(n / max)
+}
 </script>
 
 <template>
@@ -45,7 +52,9 @@ const maxBucket = computed(() => Math.max(1, ...(props.summary?.buckets || []).m
             :aria-label="`${formatLocalDateTime(b.t)} 共 ${b.count} 条事件，点击筛选此时间桶`"
             @click="emit('range', b.t, new Date(new Date(b.t).getTime() + Number(summary?.bucket_seconds || 60) * 1000).toISOString())"
           >
-            <span class="bar-fill" :style="{ height: Math.max(4, Math.round((b.count / maxBucket) * 52)) + 'px' }" />
+            <span class="bar-slot">
+              <span class="bar-fill" :data-zero="barRatio(b.count, maxBucket) === 0 ? 'true' : 'false'" :style="{ transform: `scaleY(${barRatio(b.count, maxBucket)})` }" />
+            </span>
             <small>{{ b.count }}</small>
           </button>
         </div>
@@ -61,7 +70,7 @@ const maxBucket = computed(() => Math.max(1, ...(props.summary?.buckets || []).m
             @click="emit('filter', { error_code: row.error_code })"
           >
             <code>{{ row.error_code }}</code>
-            <span class="bar-track"><span class="bar-seg" :style="{ width: Math.max(4, Math.round(row.count / maxErrorCode * 100)) + '%' }" /></span>
+            <span class="bar-track"><span class="bar-seg" :style="{ transform: `scaleX(${barRatio(row.count, maxErrorCode)})` }" /></span>
             <strong>{{ row.count }}</strong>
           </button>
         </div>
@@ -77,7 +86,7 @@ const maxBucket = computed(() => Math.max(1, ...(props.summary?.buckets || []).m
             @click="emit('filter', { stage: row.stage })"
           >
             <span>{{ STAGE_LABELS[row.stage] || row.stage || '未标注阶段' }}</span>
-            <span class="bar-track"><span class="bar-seg warn" :style="{ width: Math.max(4, Math.round(row.count / maxStage * 100)) + '%' }" /></span>
+            <span class="bar-track"><span class="bar-seg warn" :style="{ transform: `scaleX(${barRatio(row.count, maxStage)})` }" /></span>
             <strong>{{ row.count }}</strong>
           </button>
         </div>
@@ -88,26 +97,30 @@ const maxBucket = computed(() => Math.max(1, ...(props.summary?.buckets || []).m
 </template>
 
 <style scoped>
-.diag-summary { display: grid; gap: 10px; padding: 12px 14px; }
-.summary-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
-.stat-inline { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; color: var(--text); }
+.diag-summary { display: grid; gap: 10px; padding: 12px 14px; min-width: 0; }
+.summary-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.stat-inline { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; color: var(--text); font-variant-numeric: tabular-nums; }
 .stat-inline strong { font-size: 17px; margin-left: 3px; }
 .bad-text { color: var(--fail); }
-.denominator-note { color: var(--muted); font-size: 12px; }
-.summary-grid { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 14px; }
-@media (max-width: 1100px) { .summary-grid { grid-template-columns: 1fr; } }
-h3 { font-size: 13px; font-weight: 650; color: var(--text); margin-bottom: 6px; }
+.denominator-note { color: var(--muted); font-size: 12px; min-width: 0; overflow-wrap: anywhere; flex: 1 1 260px; }
+.summary-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); gap: 14px; min-width: 0; }
+@media (max-width: 1100px) { .summary-grid { grid-template-columns: minmax(0, 1fr); } }
+.bucket-panel, .top-panel { min-width: 0; max-width: 100%; }
+h3 { font-size: 13px; font-weight: 650; color: var(--text); margin-bottom: 6px; overflow-wrap: break-word; }
 h3 small { font-weight: 400; color: var(--muted); font-size: 11px; }
-.bucket-bars { display: flex; align-items: flex-end; gap: 3px; height: 74px; overflow-x: auto; padding-bottom: 2px; }
-.bucket-bar-btn { flex: 1; min-width: 24px; min-height: 70px; border: 0; background: transparent; padding: 2px 1px 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; cursor: pointer; }
-.bucket-bar-btn small { font-size: 10px; color: var(--muted); margin-top: 2px; }
-.bar-fill { width: 100%; max-width: 26px; background: #3b6fd4; border-radius: 2px 2px 0 0; display: block; }
+.bucket-bars { display: flex; align-items: flex-end; gap: 3px; height: 74px; max-width: 100%; overflow-x: auto; padding-bottom: 2px; }
+.bucket-bar-btn { flex: 1 0 24px; min-width: 24px; min-height: 70px; border: 0; background: transparent; padding: 2px 1px 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; cursor: pointer; box-shadow: none; }
+.bucket-bar-btn:hover { background: var(--panel-muted); }
+.bucket-bar-btn small { font-size: 10px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.bar-slot { display: flex; align-items: flex-end; justify-content: center; width: 100%; height: 52px; }
+.bar-fill { width: 100%; max-width: 26px; height: 52px; background: var(--chart-bar); border-radius: 2px 2px 0 0; display: block; transform-origin: bottom center; transition: transform var(--motion-dur-progress, 140ms) cubic-bezier(.2, .8, .2, 1); }
 .bar-list { display: grid; gap: 4px; }
-.hbar-btn { display: grid; grid-template-columns: minmax(80px, 1.2fr) 1fr auto; align-items: center; gap: 8px; min-height: 26px; padding: 2px 6px; border: 0; background: transparent; text-align: left; font-size: 12px; cursor: pointer; }
+.hbar-btn { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 26px; padding: 2px 6px; border: 0; background: transparent; text-align: left; font-size: 12px; cursor: pointer; box-shadow: none; }
 .hbar-btn:hover { background: var(--panel-muted); }
 .hbar-btn code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
-.bar-track { height: 8px; background: #eef2f8; border-radius: 3px; overflow: hidden; display: block; }
-.bar-seg { display: block; height: 100%; background: #c45b68; }
-.bar-seg.warn { background: #c78c2e; }
+.hbar-btn strong { font-variant-numeric: tabular-nums; font-weight: 650; }
+.bar-track { height: 8px; background: var(--track-bg); border-radius: 3px; overflow: hidden; display: block; }
+.bar-seg { display: block; width: 100%; height: 100%; background: var(--chart-fail); transform-origin: left center; transition: transform var(--motion-dur-progress, 140ms) cubic-bezier(.2, .8, .2, 1); }
+.bar-seg.warn { background: var(--chart-warn); }
 .empty-mini { font-size: 12px; color: var(--muted); padding: 8px 0; }
 </style>
